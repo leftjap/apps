@@ -21,6 +21,7 @@ import { Entries } from './features/entries.js';
 import { SidebarCal } from './features/sidebarCal.js';
 import { WritingTime } from './features/writingTime.js';
 import { Editor } from './features/editor.js';
+import { AiEdit } from './features/aiEdit.js';
 // 가계부 분류 자산 (Keep GAS 포팅) — window.todayClassifier 노출 (mocks IIFE 접근용)
 import Classifier from './services/expense-classifier.js';
 import { Expenses } from './features/expenses.js';
@@ -122,6 +123,7 @@ async function handleSession(session) {
     // 글쓰기 시간 측정 + 작가 눈금 띠 (캘린더 집계 재사용)
     WritingTime.mountWritingTime(user);
     Editor.mountEditorTools();
+    AiEdit.mountAiEdit(user);
     // 가계부 카테고리 사용자별 분리 — Keep USER_CONFIG 그대로 (leftjap 11 / soyoun 12)
     Classifier.setCurrentEmail(user.email);
     // Wave 11.8 — DB 사용자 매핑 로드 (Dexie 비어 있으면 freeze fallback 으로 안전 진행).
