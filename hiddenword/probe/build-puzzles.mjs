@@ -1,7 +1,7 @@
 // 채점 결과(grades/<정답>.<채점자>.tsv)를 합쳐 문제 데이터(site/data/puzzles.json)를 만든다.
 // - 카드의 기준 낱말은 카드에 적힌 점수와 묶음을 그대로 쓴다.
 // - 그 밖의 낱말은 채점자들 점수의 가운데 값을 쓴다(채점자가 짝수면 가운데 두 값의 평균).
-// - 묶음은 채점자들이 가장 많이 고른 것, 같으면 가운데 점수를 준 채점자의 것.
+// - 묶음은 채점자들이 가장 많이 고른 것이고 점수는 그 묶음의 범위 안에 둔다. 판정이 반반으로 갈리면 가운데 점수를 그대로 쓴다(settle).
 // - 95점 이상은 같은 말·한 가지·가장 좁은 갈래(S, K, G1)만 될 수 있다. 다른 묶음이면 94점으로 막는다.
 // - 가운데 값이 10점 미만이면 점수표에 넣지 않는다(화면에서 「관계없는 말」).
 // - 점수의 소수 첫째 자리는 단어 벡터(fastText)로 잰 정답과의 쓰임새 유사도가 같은 등급의 낱말 가운데 몇째인지로 정한다(0~9).
@@ -66,6 +66,18 @@ export function settle(votes, card) {
   const best = Math.max(...Object.values(count));
   const tied = Object.keys(count).filter((id) => count[id] === best);
   let id = tied.length === 1 ? tied[0] : (tied.includes(sorted[Math.floor(mid)][1]) ? sorted[Math.floor(mid)][1] : tied[0]);
+  if (tied.length > 1) {
+    // 판정이 반반으로 갈리면 가운데 점수를 그대로 쓴다(낮은 쪽 등급으로 내리지 않는다). 등급은 갈린 판정 가운데 그 점수에 맞는 것,
+    // 없으면 50점 이상은 묶음을 고른 쪽의 묶음(이름을 보여 주려고), 50점 미만은 점수에 맞는 X1·X2·N 이다.
+    const groupOf = (x) => card.groups.find((g) => g.id === x);
+    const bandOf = (x) => LEVELS[groupOf(x)?.lv ?? x]?.band;
+    if (score >= 95 && !tied.every((x) => TOP.has(groupOf(x)?.lv))) score = 94; // 한쪽만 95점 이상으로 본 낱말은 94점까지
+    const fit = tied.find((x) => bandOf(x) && score >= bandOf(x)[0] && score <= bandOf(x)[1]);
+    const named = [...votes].sort((a, b) => b[0] - a[0]).find(([, x]) => tied.includes(x) && groupOf(x))?.[1];
+    id = fit ?? (score >= 50 ? named ?? 'Z' : score >= 30 ? 'X1' : score >= 10 ? 'X2' : 'N');
+    if (score >= 95 && !TOP.has(groupOf(id)?.lv)) score = 94;
+    return [score, id];
+  }
   const group = card.groups.find((g) => g.id === id);
   if (group) {
     const [lo, hi] = LEVELS[group.lv].band;

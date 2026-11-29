@@ -40,6 +40,20 @@ test('묶음은 가장 많이 고른 것을 쓰고 점수는 그 묶음의 범�
   assert.deepEqual(settle([[60, 'T2'], [62, 'T2'], [40, 'X1']], card), [70, 'T2']);
 });
 
+test('판정이 반반으로 갈리면 낮은 쪽으로 내리지 않고 두 점수의 가운데를 쓴다', () => {
+  // 한 번은 장면 묶음(78점), 한 번은 기준 낱말을 거쳐 닿는 말(39점): 가운데 점수를 쓰고, 묶음 이름은 묶음을 고른 쪽 것을 남긴다
+  assert.deepEqual(settle([[78, 'T2'], [39, 'X1']], card), [59, 'T2']);
+  assert.deepEqual(settle([[74, 'T2'], [88, 'T1']], card), [81, 'T2']);
+  // 가운데 점수가 50점에 못 미치면 묶음에 들지 않는 말이고, 등급은 점수에 맞춘다
+  assert.deepEqual(settle([[72, 'T2'], [20, 'X2']], card), [46, 'X1']);
+  assert.deepEqual(settle([[42, 'X1'], [20, 'X2']], card), [31, 'X1']);
+  assert.deepEqual(settle([[40, 'X1'], [0, 'N']], card), [20, 'X2']);
+  assert.deepEqual(settle([[97, 'G1'], [90, 'T1']], card), [94, 'T1']);
+  // 95점 이상은 단서가 될 수 있는 낱말이므로, 한쪽만 가장 가까운 이웃으로 본 낱말은 94점까지다
+  assert.deepEqual(settle([[96, 'G1'], [94, 'T1']], card), [94, 'T1']);
+  assert.deepEqual(settle([[96, 'G1'], [95, 'G1'], [94, 'T1'], [93, 'T1']], card), [94, 'T1']);
+});
+
 test('장면 낱말은 95점을 넘지 못한다', () => {
   assert.deepEqual(settle([[96, 'T1'], [95, 'T1'], [96, 'G1']], card), [94, 'T1']);
   assert.deepEqual(settle([[96, 'G1'], [95, 'G1'], [90, 'T1']], card), [95, 'G1']);
