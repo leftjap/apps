@@ -35,7 +35,7 @@
   .picker { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 16px; }
   .picker button { padding: 4px 2px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.2; }
   .picker button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  .picker .mark { font-size: 11px; color: var(--muted); }
+  .picker .result { font-size: 11px; color: var(--muted); }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
   .clue-word { font-size: 32px; font-weight: 700; margin-right: 8px; }
   .clue-score { color: var(--accent); font-weight: 600; }
@@ -144,13 +144,9 @@ function renderPicker() {
     b.type = 'button';
     b.setAttribute('aria-pressed', String(i === current));
     b.textContent = `${g.puzzle.no}번`;
-    const level = document.createElement('small');
-    level.className = 'mark';
-    level.textContent = g.puzzle.level;
-    b.append(level);
     if (g.done) {
       const m = document.createElement('span');
-      m.className = 'mark';
+      m.className = 'result';
       m.textContent = g.solved ? '맞힘' : '못 맞힘';
       b.append(m);
     }

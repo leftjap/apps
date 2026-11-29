@@ -1,16 +1,20 @@
-// 모델의 추측으로 첫 단서를 고르고, 단서를 하나씩 열었을 때의 난이도를 검사한다.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// 단서를 하나씩 열 때 정답 순위가 좁혀지는지 재고, 통과한 단서 순서를 고른다.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { anchorsOf, loadCard } from './cards.mjs';
-import { ANSWERS } from './config.mjs';
-import { shuffled } from './grade.mjs';
+import { parseArgs } from 'node:util';
+import { anchorsOf, checkCard, loadCard } from './cards.mjs';
 
 const at = (p) => new URL(p, import.meta.url);
 const answersFile = at('answers.json');
 const readAnswers = () => JSON.parse(readFileSync(answersFile, 'utf8'));
-const sequenceQuestionsFile = (name) => at(`../tmp/seq-${name}-questions.json`);
-const LEVELS = ['쉬움', '보통', '어려움'];
-const TARGET = [1, 3, 1];
+const measuresDir = at('measures/');
+const measurementFile = (name) => new URL(`${encodeURIComponent(name)}.json`, measuresDir);
+const MODEL = 'haiku';
+const MIN_ATTEMPTS = 3;
+const sameItems = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length
+  && right.every((item, i) => item === left[i]);
 
 export function firstClueCandidates(card) {
   return card.groups.filter((g) => g.lv === 'K' || g.lv === 'G1').flatMap((g) =>
@@ -29,265 +33,360 @@ function hintsFrom(card, first) {
   return [first.word, ...[...later.keys()].sort((a, b) => a - b).slice(0, 3).map((s) => later.get(s))];
 }
 
-export function pickClues(cards, guesses) {
-  const ranks = [];
-  const options = cards.map((card) => {
-    const candidates = firstClueCandidates(card);
-    if (!candidates.length) throw new Error(`${card.word}: 첫 단서 후보가 없다`);
-    const assessed = candidates.map((first) => {
-      const words = guesses.get(first.word);
-      if (!words) throw new Error(`${first.word}: 추측 결과가 없다`);
-      const rank = words.slice(0, 5).indexOf(card.word) + 1;
-      const level = rank === 1 ? 0 : rank > 1 ? 1 : 2;
-      return { first, rank: rank || null, level };
-    });
-    ranks.push({ word: card.word, candidates: assessed.map(({ first, rank }) => ({ word: first.word, rank })) });
-    const byLevel = new Map();
-    for (const { first, level } of assessed) {
-      const hints = hintsFrom(card, first);
-      if (hints.length >= 3 && !byLevel.has(level)) byLevel.set(level, { word: card.word, level, hints });
-    }
-    if (!byLevel.size) throw new Error(`${card.word}: 단서를 세 개 이상 만들 수 없다`);
-    return [...byLevel.values()];
-  });
-
-  let best;
-  let distance = Infinity;
-  const counts = [0, 0, 0];
-  const chosen = [];
-  function search(i) {
-    if (i === options.length) {
-      const diff = counts.reduce((sum, count, j) => sum + Math.abs(count - TARGET[j]), 0);
-      if (diff < distance) {
-        best = { chosen: [...chosen], counts: [...counts] };
-        distance = diff;
-      }
-      return;
-    }
-    for (const option of options[i]) {
-      chosen.push(option);
-      counts[option.level]++;
-      search(i + 1);
-      counts[option.level]--;
-      chosen.pop();
-    }
-  }
-  search(0);
-  const answers = best.chosen.sort((a, b) => a.level - b.level)
-    .map(({ word, level, hints }) => ({ word, level: LEVELS[level], hints }));
-  return { answers, ranks, counts: best.counts, exact: distance === 0 };
-}
-
 export function assessSequence(ranks) {
   const passed = ranks.at(-1) === 1 && ranks.every((rank, i) =>
     i === 0 || (rank ?? Infinity) <= (ranks[i - 1] ?? Infinity));
-  const first = ranks.indexOf(1);
-  return { passed, level: first < 0 ? null : LEVELS[Math.min(first, 2)] };
+  return { passed };
 }
 
-export function checkSequences(answers, ranksByWord) {
-  const results = answers.map(({ word, hints }) => {
-    const ranks = ranksByWord.get(word);
-    if (ranks?.length !== hints.length) throw new Error(`${word}: 단서별 추측 결과가 빠졌다`);
-    return { word, ranks, ...assessSequence(ranks) };
-  });
-  const sorted = answers.map((answer, i) => ({ ...answer, level: results[i].level ?? answer.level }))
-    .sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
-  const counts = LEVELS.map((level) => sorted.filter((answer) => answer.level === level).length);
-  return {
-    answers: sorted, results, counts,
-    exact: counts.every((count, i) => count === TARGET[i]),
-    passed: results.every(({ passed }) => passed),
-  };
+function cluePrefixes(anchors, hints) {
+  const clues = hints.map((hint) => [hint, anchors[hint][0]]);
+  return clues.map((_, i) => clues.slice(0, i + 1));
 }
 
-export function sequenceQuestions(answers, name) {
-  const remaining = new Map(answers.filter(({ hints }) => hints.length)
-    .map(({ word, hints }) => [word, { hints, shown: 0 }]));
-  const questions = [];
-  while (remaining.size) {
-    const number = questions.length + 1;
-    const [word] = shuffled([...remaining.keys()], `seq:${name}:${number}:`);
-    const entry = remaining.get(word);
-    entry.shown++;
-    questions.push({ id: String(number), word, hints: entry.hints.slice(0, entry.shown) });
-    if (entry.shown === entry.hints.length) remaining.delete(word);
-  }
-  return questions;
-}
-
-function sequenceBrief(answers, name) {
-  const questions = sequenceQuestions(answers, name);
-  const anchors = new Map(answers.map(({ word }) => [word, anchorsOf(loadCard(word))]));
-  const lines = questions.map(({ id, word, hints }) => {
-    const clues = hints.map((hint) => {
-      const score = anchors.get(word)[hint]?.[0];
-      if (score === undefined) throw new Error(`${word}: 단서 ${hint}의 점수가 없다`);
-      return `${hint} ${score}점`;
-    });
-    return `${id}. ${clues.join(', ')}`;
-  });
-  const promptFile = `tmp/sol/prompt-seq-${name}.md`;
-  const briefFile = `tmp/sol/brief-seq-${name}.md`;
-  const outFile = `tmp/sol/seq-${name}-out.tsv`;
-  const questionsFile = sequenceQuestionsFile(name);
-  const questionList = JSON.stringify(questions, null, 2) + '\n';
-  const prompt = `# 단서 순서 검사
-
-각 문항에는 지금까지 열린 단서 낱말과 숨은 낱말에 대한 유사도 점수가 나온다.
-각 문항에 적힌 단서와 점수로 숨은 일상 명사를 그럴듯한 순서대로 다섯 개 추측한다. 고유명사는 쓰지 않는다.
-문항마다 그 문항에 적힌 단서와 점수만 쓰고 다른 문항은 참고하지 않는다.
-문항 번호와 추측을 탭으로 나누고, 추측 다섯 개는 쉼표로 나눈다. 머리 줄이나 설명은 쓰지 않는다.
-
-## 문항
-
-${lines.join('\n')}
-`;
-  const promptPath = at(`../${promptFile}`);
-  if (existsSync(at(`../${outFile}`)) && (!existsSync(questionsFile) || !existsSync(promptPath)
-    || readFileSync(questionsFile, 'utf8') !== questionList || readFileSync(promptPath, 'utf8') !== prompt)) {
-    throw new Error('이 이름으로 받은 추측 결과가 있다. 새 이름으로 seq-brief를 실행한다');
-  }
-  mkdirSync(at('../tmp/sol/'), { recursive: true });
-  writeFileSync(questionsFile, questionList);
-  writeFileSync(promptPath, prompt);
-  writeFileSync(at(`../${briefFile}`), `# 단서 순서 검사
-
-## 읽을 것
-
-- \`${promptFile}\` 하나만 읽는다.
-
-## 할 일
-
-1. 문항마다 그 문항에 적힌 단서 낱말과 점수만 써서 숨은 일상 명사를 그럴듯한 순서대로 다섯 개 직접 고른다. 다른 문항은 참고하지 않는다.
-2. \`${outFile}\` 에 머리 줄 없이 \`문항 번호<탭>추측1,추측2,추측3,추측4,추측5\` 꼴로 적는다.
-
-## 통과 조건
-
-- 문항 번호 ${questions.length}개가 각각 한 줄에 한 번씩 나오고 줄마다 추측이 다섯 개다.
-
-## 하지 않는 것
-
-- 카드(\`probe/cards/\`), 정답 목록(\`probe/answers.json\`), 다른 결과 파일이나 문서를 읽지 않는다. 검색하지 않는다.
-- 결과 파일 말고는 아무것도 고치지 않는다. 커밋하지 않는다.
-
-## 답의 꼴
-
-한 줄로 검사한 문항 수를 적는다.
-`);
-  console.log(promptFile);
-  console.log(briefFile);
-}
-
-function sequenceCheck(name) {
-  const answers = readAnswers();
-  const questionsFile = sequenceQuestionsFile(name);
-  if (!existsSync(questionsFile)) throw new Error('저장된 문항 목록이 없다. 새 이름으로 seq-brief를 실행한다');
-  const questions = JSON.parse(readFileSync(questionsFile, 'utf8'));
-  const finalHintsByWord = new Map(questions.map(({ word, hints }) => [word, hints]));
-  if (finalHintsByWord.size !== answers.length || answers.some(({ word, hints }) => {
-    const shown = finalHintsByWord.get(word);
-    return shown?.length !== hints.length || hints.some((hint, i) => hint !== shown[i]);
-  })) {
-    throw new Error('출제 뒤 정답이나 단서가 바뀌었다. 새 이름으로 seq-brief를 실행한다');
-  }
-  const guesses = readGuesses(name, 'seq');
-  const ranksByWord = new Map(answers.map(({ word }) => [word, []]));
-  for (const { id, word } of questions) {
-    const words = guesses.get(id);
-    if (!words) throw new Error(`${id}번 문항: 추측 결과가 없다`);
-    ranksByWord.get(word).push((words.indexOf(word) + 1) || null);
-  }
-  if (guesses.size !== questions.length) throw new Error('목록에 없는 문항 번호가 있다');
-
-  const result = checkSequences(answers, ranksByWord);
-  for (const { word, ranks, passed, level } of result.results) {
-    const order = ranks.map((rank) => rank === null ? '5위 밖' : `${rank}위`).join(' → ');
-    console.log(`${word}: ${order} / R7 ${passed ? '통과' : '탈락'} / R8 ${level ?? '미정 (기존 난이도 유지)'}`);
-  }
-  const mix = LEVELS.map((level, i) => `${level} ${result.counts[i]}개`).join(', ');
-  console.log(`하루치: ${mix}${result.exact ? '' : ' (현재 단서로 1·3·1을 맞출 수 없다)'}`);
-  writeFileSync(answersFile, JSON.stringify(result.answers, null, 2) + '\n');
-  if (!result.passed) process.exitCode = 1;
-}
-
-function solBrief(cards, name) {
-  const words = shuffled([...new Set(cards.flatMap((card) => firstClueCandidates(card).map(({ word }) => word)))], `clues:${name}:`);
-  const promptFile = `tmp/sol/prompt-clues-${name}.md`;
-  const briefFile = `tmp/sol/brief-clues-${name}.md`;
-  const outFile = `tmp/sol/clues-${name}-out.tsv`;
-  mkdirSync(at('../tmp/sol/'), { recursive: true });
-  writeFileSync(at(`../${promptFile}`), `# 첫 단서 검사
-
-아래 낱말마다 그 낱말과 유사도 95~96점인 숨은 일상 명사를 그럴듯한 순서로 다섯 개 적는다. 고유명사는 쓰지 않는다.
-한 줄에 단서와 추측을 탭으로 나누고, 추측 다섯 개는 쉼표로 나눈다. 머리 줄이나 설명은 쓰지 않는다.
-
-## 낱말
-
-${words.join('\n')}
-`);
-  writeFileSync(at(`../${briefFile}`), `# 첫 단서 검사
-
-## 읽을 것
-
-- \`${promptFile}\` 하나만 읽는다.
-
-## 할 일
-
-1. 낱말마다 유사도 95~96점인 숨은 일상 명사를 그럴듯한 순서로 다섯 개 직접 고른다.
-2. \`${outFile}\` 에 머리 줄 없이 \`단서<탭>추측1,추측2,추측3,추측4,추측5\` 꼴로 적는다.
-
-## 통과 조건
-
-- 낱말 ${words.length}개가 각각 한 줄에 한 번씩 나오고 줄마다 추측이 다섯 개다.
-
-## 하지 않는 것
-
-- 카드(\`probe/cards/\`), 정답 목록(\`probe/answers.json\`), 다른 결과 파일이나 문서를 읽지 않는다. 검색하지 않는다.
-- 결과 파일 말고는 아무것도 고치지 않는다. 커밋하지 않는다.
-
-## 답의 꼴
-
-한 줄로 검사한 낱말 수를 적는다.
-`);
-  console.log(briefFile);
-}
-
-function readGuesses(name, prefix = 'clues') {
-  const guesses = new Map();
-  const text = readFileSync(at(`../tmp/sol/${prefix}-${name}-out.tsv`), 'utf8');
-  for (const line of text.split('\n').filter((l) => l.trim())) {
-    const [word, rest, extra] = line.split('\t').map((part) => part.trim().normalize('NFC'));
-    const words = rest?.split(',').map((w) => w.trim());
-    if (!word || extra !== undefined || words?.length !== 5 || words.some((w) => !w) || guesses.has(word)) {
-      throw new Error(`${word}: 추측을 다섯 개씩 한 줄로 적어야 한다`);
+export function measurementQuestions(cards) {
+  const questions = new Map();
+  const sequences = [];
+  for (const card of cards) {
+    const anchors = anchorsOf(card);
+    for (const first of firstClueCandidates(card)) {
+      const hints = hintsFrom(card, first);
+      const prefixes = hints.length < 3 ? [] : cluePrefixes(anchors, hints);
+      const questionKeys = prefixes.map((prefix) => {
+        const key = JSON.stringify(prefix);
+        questions.set(key, prefix);
+        return key;
+      });
+      sequences.push({ word: card.word, hints, questionKeys });
     }
-    guesses.set(word, words);
   }
-  return guesses;
+  return { questions, sequences };
+}
+
+export function medianRank(guesses, word) {
+  const ranks = guesses.map((words) => (words.slice(0, 5).indexOf(word) + 1) || 6).sort((a, b) => a - b);
+  // 짝수 번 쟀으면 두 가운데 값 중 더 낮은 순위를 쓴다.
+  const rank = ranks[Math.floor(ranks.length / 2)];
+  return rank === 6 ? null : rank;
+}
+
+function validGuesses(words) {
+  return Array.isArray(words) && words.length === 5 && new Set(words).size === 5 && words.every((word) =>
+    typeof word === 'string' && /^[\p{L}\p{M}\p{N}]+$/u.test(word) && word === word.normalize('NFC'));
+}
+
+function measuredRanks(word, questionKeys, guesses, times) {
+  return questionKeys.map((key) => {
+    const runs = guesses.get(key)?.slice(0, times);
+    if (runs?.length === times && runs.every(validGuesses)) return medianRank(runs, word);
+  });
+}
+
+export function assessMeasuredSequences(sequences, guesses, times) {
+  return sequences.map(({ word, hints, questionKeys }) => {
+    const ranks = measuredRanks(word, questionKeys, guesses, times);
+    const assessment = ranks.includes(undefined) ? { passed: false } : assessSequence(ranks);
+    return { word, hints, ranks, ...assessment };
+  });
+}
+
+export function chooseSequence(sequences) {
+  // measurementQuestions가 카드 순서로 후보를 만들고, 안정 정렬이 동률인 후보의 순서를 유지한다.
+  const passing = sequences.filter(({ passed, hints }) => passed && hints.length >= 3);
+  passing.sort((a, b) => Number(a.ranks[0] === 1) - Number(b.ranks[0] === 1)
+    || a.ranks.indexOf(1) - b.ranks.indexOf(1));
+  return passing[0] ?? null;
+}
+
+function loadCards(words) {
+  const cards = new Map();
+  for (const word of words) {
+    try {
+      cards.set(word, loadCard(word));
+    } catch {
+      cards.set(word, null);
+    }
+  }
+  return cards;
+}
+
+function answerCardProblems(word, card) {
+  if (!card || card.word !== word) return ['정답 카드를 읽을 수 없거나 정답 이름이 다르다'];
+  try {
+    return checkCard(card);
+  } catch {
+    return ['정답 카드의 형식이 잘못됐다'];
+  }
+}
+
+export function verifyAnswers(answers, cards, measurements = []) {
+  const problems = [];
+  for (const { word, hints, ranks, rankedHints } of answers) {
+    const card = cards.get(word);
+    const cardProblems = answerCardProblems(word, card);
+    let validHints = false;
+    if (cardProblems.length) {
+      problems.push(`${word} 카드 검사(R2 포함): ${cardProblems.join(', ')}`);
+    } else {
+      const first = firstClueCandidates(card).find((candidate) => candidate.word === hints?.[0]);
+      validHints = Array.isArray(hints) && hints.length >= 3 && first && sameItems(hints, hintsFrom(card, first));
+      if (!validHints) problems.push(`${word} R4`);
+    }
+    if (!sameItems(rankedHints, hints) || !Array.isArray(ranks) || ranks.length !== hints.length
+      || !ranks.every((rank) => rank === null || (Number.isInteger(rank) && rank >= 1 && rank <= 5))) {
+      problems.push(`${word} R7`);
+      continue;
+    }
+    if (!assessSequence(ranks).passed) problems.push(`${word} R7`);
+    if (validHints) {
+      const keys = cluePrefixes(anchorsOf(card), hints).map((prefix) => JSON.stringify(prefix));
+      const supported = measurements.some((record) => qualifiedMeasurement(record)
+        && sameItems(ranks, measuredRanks(word, keys, record.guesses, record.times)));
+      if (!supported) problems.push(`${word} R10: 현재 단서와 순위에 일치하는 ${MODEL} ${MIN_ATTEMPTS}회 이상 측정 기록이 없다`);
+    }
+  }
+  return problems;
+}
+
+const wordList = (value = '') => value.split(',').map((word) => word.trim().normalize('NFC')).filter(Boolean);
+const validTimes = (times) => Number.isSafeInteger(times) && times > 0;
+export const formatClues = (clues) => clues.map(([word, score]) => `${word} ${score}점`).join(', ');
+
+function qualifiedMeasurement({ model, times }) {
+  return model === MODEL && validTimes(times) && times >= MIN_ATTEMPTS;
+}
+
+function readMeasurement(file) {
+  const { model, times, questions } = JSON.parse(readFileSync(file, 'utf8'));
+  if (typeof model !== 'string' || !model.trim() || !validTimes(times) || !Array.isArray(questions)) {
+    throw new Error('측정 기록의 형식이 잘못됐다');
+  }
+  const guesses = new Map();
+  for (const question of questions) {
+    const key = JSON.stringify(question?.clues);
+    if (!Array.isArray(question?.clues) || !Array.isArray(question.guesses) || guesses.has(key)) {
+      throw new Error('측정 기록의 문항 형식이 잘못됐거나 같은 문항이 두 번 적혀 있다');
+    }
+    guesses.set(key, question.guesses);
+  }
+  return { model, times, guesses };
+}
+
+function readMeasurements() {
+  if (!existsSync(measuresDir)) return [];
+  const records = [];
+  for (const file of readdirSync(measuresDir).filter((file) => file.endsWith('.json'))) {
+    try {
+      records.push(readMeasurement(new URL(encodeURIComponent(file), measuresDir)));
+    } catch {
+      // 다른 기록이 있더라도 잘못된 파일은 순위의 근거가 될 수 없다.
+    }
+  }
+  return records;
+}
+
+export function writeJson(file, data) {
+  const temporary = new URL(`${file.href}.${process.pid}.tmp`);
+  writeFileSync(temporary, JSON.stringify(data, null, 2) + '\n');
+  renameSync(temporary, file);
+}
+
+function parseClueGuesses(result) {
+  if (typeof result !== 'string') return null;
+  const line = result.trim().normalize('NFC');
+  if (/[\r\n\u2028\u2029]/u.test(line)) return null;
+  const words = line
+    .replace(/^[\p{P}\s]*(?:숨은\s*(?:낱말|단어)|추측(?:\s*후보)?|답변|정답|후보)[은는]?\s*[:：]\s*/u, '')
+    .split(/[,，]/u)
+    .map((word) => word.trim()
+      .replace(/^(?:\d+[.)、:]|\(\d+\))\s*/u, '')
+      .replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '')
+      .replace(/\s+/gu, '').normalize('NFC'));
+  return validGuesses(words) ? words : null;
+}
+
+export async function askClueQuestion(clues, model, effort = 'low') {
+  const prompt = '숨은 낱말은 누구나 아는 일상 명사이고 고유명사가 아니다. '
+    + '아래 낱말들은 숨은 낱말과의 유사도 점수(100점 만점)다. '
+    + '서로 다른 추측 다섯 개를 그럴듯한 순서로 쉼표로 이어 한 줄로만 적는다.\n\n'
+    + formatClues(clues);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const words = parseClueGuesses(await runClueQuestion(prompt, model, effort));
+    if (words) return words;
+  }
+  return null;
+}
+
+function runClueQuestion(prompt, model, effort) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('claude', ['-p', '--model', model, '--effort', effort, '--output-format', 'json',
+      '--system-prompt', '', '--setting-sources', '', '--tools', '', '--strict-mcp-config',
+      '--disable-slash-commands', '--no-session-persistence'], { cwd: tmpdir(), stdio: ['pipe', 'pipe', 'ignore'] });
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', (data) => { stdout += data; });
+    child.on('error', reject);
+    child.stdin.on('error', reject);
+    child.on('close', (code, signal) => {
+      try {
+        if (code !== 0) throw new Error(`claude 종료 (${signal ?? code})`);
+        const response = JSON.parse(stdout);
+        if (response.is_error) throw new Error('claude가 호출 오류를 반환했다');
+        resolve(response.result);
+      } catch (err) {
+        reject(err);
+      }
+    });
+    child.stdin.end(prompt);
+  });
+}
+
+async function measure(answers, name, args) {
+  const { values } = parseArgs({ args, options: {
+    also: { type: 'string' }, model: { type: 'string', default: MODEL },
+    times: { type: 'string', default: String(MIN_ATTEMPTS) }, dry: { type: 'boolean' },
+  } });
+  const { model, dry } = values;
+  if (!model.trim()) throw new Error('--model에 모델 이름을 적는다');
+  const times = Number(values.times);
+  if (!/^\d+$/.test(values.times) || !validTimes(times)) throw new Error('--times는 양의 정수여야 한다');
+  const file = measurementFile(name);
+  const saved = existsSync(file) ? readMeasurement(file) : null;
+  if (saved && saved.model !== model) throw new Error(`이 이름으로 ${saved.model} 측정 기록이 있다. 모델이 다르면 새 이름을 쓴다`);
+  if (saved && saved.times !== times) throw new Error(`이 이름으로 ${saved.times}회 측정 기록이 있다. --times가 다르면 새 이름을 쓴다`);
+
+  const words = [...new Set([...answers.map(({ word }) => word), ...wordList(values.also)])];
+  const { questions, sequences } = measurementQuestions(words.map((word) => loadCard(word)));
+  for (const sequence of sequences.filter(({ hints }) => hints.length < 3)) {
+    console.log(`${sequence.word} (${sequence.hints[0]}): ${sequenceProblem(sequence, times)}`);
+  }
+  if (dry) {
+    for (const clues of questions.values()) console.log(formatClues(clues));
+    return;
+  }
+
+  const guesses = saved?.guesses ?? new Map();
+  for (const [key, runs] of guesses) guesses.set(key, runs.filter(validGuesses));
+  const save = () => writeJson(file, { model, times, questions: [...guesses].map(([key, runs]) => ({
+    clues: JSON.parse(key), guesses: runs,
+  })) });
+  mkdirSync(measuresDir, { recursive: true });
+  if (!saved) save();
+
+  const pending = [...questions].filter(([key]) => (guesses.get(key)?.length ?? 0) < times);
+  const skipped = [];
+  let next = 0;
+  let failure;
+  async function worker() {
+    while (!failure && next < pending.length) {
+      const [key, clues] = pending[next++];
+      const runs = guesses.get(key) ?? [];
+      try {
+        while (!failure && runs.length < times) {
+          const words = await askClueQuestion(clues, model);
+          if (!words) {
+            skipped.push(clues);
+            break;
+          }
+          runs.push(words);
+          guesses.set(key, runs);
+          save();
+        }
+      } catch (err) {
+        failure ??= new Error(`${formatClues(clues)}: ${err.message}`);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, pending.length) }, worker));
+
+  if (!failure) {
+    for (const { word, hints, ranks, passed } of assessMeasuredSequences(sequences, guesses, times)) {
+      if (hints.length < 3) continue;
+      console.log(`${word} (${hints.join(' → ')}): ranks ${JSON.stringify(ranks)} / R7 ${passed ? '통과' : '탈락'}`);
+    }
+  }
+  const problems = failure ? [failure.message] : [];
+  if (skipped.length) {
+    problems.push(`형식 오류로 건너뛴 문항 (${skipped.length}개)`);
+    for (const clues of skipped) problems.push(`- ${formatClues(clues)} (3회 형식 오류)`);
+  }
+  if (problems.length) throw new Error(problems.join('\n'));
+}
+
+function sequenceProblem({ hints, ranks, passed }, times) {
+  if (hints.length < 3) return `R4 탈락 (단서 ${hints.length}개)`;
+  const missing = ranks.flatMap((rank, i) => rank === undefined ? [`${i + 1}번째`] : []);
+  if (missing.length) return `${missing.join(', ')} 문항의 측정 부족 (유효한 추측 ${times}회 필요)`;
+  if (!passed) {
+    const reason = ranks.at(-1) !== 1 ? '마지막 순위가 1위가 아님' : '단서를 더했을 때 순위가 내려감';
+    return `R7 탈락 (${reason}, 순위 ${JSON.stringify(ranks)})`;
+  }
+  return null;
+}
+
+function choose(name, args) {
+  const { values } = parseArgs({ args, options: { answers: { type: 'string' } } });
+  const words = wordList(values.answers);
+  if (!words.length || new Set(words).size !== words.length) {
+    throw new Error('--answers에 서로 다른 정답을 쉼표로 이어 적는다');
+  }
+  const measurement = readMeasurement(measurementFile(name));
+  if (!qualifiedMeasurement(measurement)) {
+    throw new Error(`${MODEL}로 ${MIN_ATTEMPTS}회 이상 잰 측정 기록이 필요하다`);
+  }
+  const { guesses, times } = measurement;
+  const cards = loadCards(words);
+  const rejectedCards = new Map();
+  const validCards = [];
+  for (const [word, card] of cards) {
+    const problems = answerCardProblems(word, card);
+    if (problems.length) rejectedCards.set(word, problems);
+    else validCards.push(card);
+  }
+  const { sequences } = measurementQuestions(validCards);
+  const assessed = assessMeasuredSequences(sequences, guesses, times);
+  const answers = [];
+  for (const word of words) {
+    if (rejectedCards.has(word)) {
+      console.log(`${word} 카드 검사(R2 포함): ${rejectedCards.get(word).join(', ')}`);
+      continue;
+    }
+    const candidates = assessed.filter((sequence) => sequence.word === word);
+    const selected = chooseSequence(candidates);
+    if (selected) {
+      const { hints, ranks } = selected;
+      answers.push({ word, hints, ranks, rankedHints: [...hints] });
+      continue;
+    }
+    if (!candidates.length) console.log(`${word} R4: 첫 단서 후보가 없다`);
+    for (const candidate of candidates) {
+      console.log(`${word} (${candidate.hints.join(' → ')}): ${sequenceProblem(candidate, times)}`);
+    }
+  }
+  if (answers.length !== words.length) throw new Error('R7을 통과한 단서 순서가 없는 정답이 있다');
+  const problems = verifyAnswers(answers, cards, [measurement]);
+  if (problems.length) throw new Error(problems.join('\n'));
+  writeJson(answersFile, answers);
+  for (const { word, hints, ranks } of answers) console.log(`${word}: ${hints.join(' → ')} / ranks ${JSON.stringify(ranks)}`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [cmd, name] = process.argv.slice(2);
-  if (!['brief', 'pick', 'seq-brief', 'seq-check'].includes(cmd) || !name || /[/\\]/.test(name)) {
-    console.error('쓰는 법: node probe/clues.mjs brief|pick|seq-brief|seq-check <이름>');
+  const [cmd, name, ...options] = process.argv.slice(2);
+  const validCommand = cmd === 'verify' ? name === undefined
+    : ['measure', 'choose'].includes(cmd) && name && !name.startsWith('--') && !/[/\\]/.test(name);
+  if (!validCommand) {
+    console.error('쓰는 법: node probe/clues.mjs verify');
+    console.error('  node probe/clues.mjs measure <이름> [--also 정답,정답] [--model haiku] [--times 3] [--dry]');
+    console.error('  node probe/clues.mjs choose <이름> --answers 정답,정답,…');
     process.exit(2);
   }
   try {
-    if (cmd === 'seq-brief') sequenceBrief(readAnswers(), name);
-    else if (cmd === 'seq-check') sequenceCheck(name);
+    if (cmd === 'measure') await measure(readAnswers(), name, options);
+    else if (cmd === 'choose') choose(name, options);
     else {
-      const cards = ANSWERS.map(({ word }) => loadCard(word));
-      if (cmd === 'brief') solBrief(cards, name);
-      else {
-        const { answers, ranks, counts, exact } = pickClues(cards, readGuesses(name));
-        for (const { word, candidates } of ranks) {
-          const picked = answers.find((a) => a.word === word);
-          console.log(`${word}: ${candidates.map((c) => `${c.word} ${c.rank ? `${c.rank}위` : '5위 밖'}`).join(', ')} → ${picked.hints[0]} (${picked.level})`);
-        }
-        console.log(`하루치: ${LEVELS.map((level, i) => `${level} ${counts[i]}개`).join(', ')}${exact ? '' : ' (1·3·1을 맞출 수 없어 가장 가까운 구성)'}`);
-        writeFileSync(answersFile, JSON.stringify(answers, null, 2) + '\n');
-      }
+      const answers = readAnswers();
+      const cards = loadCards(answers.map(({ word }) => word));
+      const problems = verifyAnswers(answers, cards, readMeasurements());
+      if (problems.length) throw new Error(problems.join('\n'));
     }
   } catch (err) {
     console.error(err.message);

@@ -18,7 +18,7 @@ test('95점 이상이 될 수 있는 등급은 같은 말, 한 가지, 가장 �
 test('하루치 문제 번호는 정답 목록의 순서를 따른다', () => {
   assert.equal(ANSWERS.length, 5);
   const listed = JSON.parse(readFileSync(new URL('../probe/answers.json', import.meta.url), 'utf8'));
-  assert.deepEqual(ANSWERS.map(({ no, ...answer }) => [no, answer]), listed.map((answer, i) => [i + 1, answer]));
+  assert.deepEqual(ANSWERS, listed.map(({ word, hints }, i) => ({ no: i + 1, word, hints })));
 });
 
 test('정답마다 카드가 있고 카드에 잘못이 없다', () => {
@@ -94,9 +94,12 @@ test('같은 정수 점수의 낱말 다섯에 모두 벡터가 없어도 소수
 
 const puzzles = JSON.parse(readFileSync(new URL('../site/data/puzzles.json', import.meta.url), 'utf8'));
 
-test('문제 데이터에 출제 목록의 난이도를 담는다', () => {
-  const answer = { ...ANSWERS[0], level: '어려움' };
-  assert.equal(buildPuzzle(answer).puzzle.level, '어려움');
+test('문제 데이터에는 게임에 쓰는 필드만 담는다', () => {
+  const answer = { ...ANSWERS[0], ranks: [3, 2, 1], rankedHints: ANSWERS[0].hints };
+  const { puzzle } = buildPuzzle(answer);
+  for (const p of [puzzle, ...puzzles]) {
+    assert.deepEqual(Object.keys(p), ['no', 'answer', 'hints', 'groups', 'table']);
+  }
 });
 
 test('첫 단서의 정수 점수는 95~96점이고 뒤 단서는 정수 점수가 달라야 한다', () => {
@@ -105,8 +108,20 @@ test('첫 단서의 정수 점수는 95~96점이고 뒤 단서는 정수 점수�
   assert.match(buildPuzzle({ ...answer, hints: ['치타', '백호', '표범'] }).problems.join('\n'), /표범.*정수 점수/);
 });
 
+test('문제 데이터가 출제 목록의 번호와 단서로 되어 있다', () => {
+  const byWord = new Map(ANSWERS.map((answer) => [answer.word, answer]));
+  for (const p of puzzles) {
+    const answer = byWord.get(p.answer);
+    assert.ok(answer, `${p.answer}: 출제 목록에 없다`);
+    assert.equal(p.no, answer.no, p.answer);
+    assert.deepEqual(p.hints.map(({ word }) => word), answer.hints, p.answer);
+  }
+  const available = new Set(puzzles.map(({ answer }) => answer));
+  const missing = ANSWERS.filter(({ word }) => !available.has(word)).map(({ word }) => word);
+  assert.deepEqual(missing, [], `점수표가 없는 정답: ${missing.join(', ')}`);
+});
+
 test('문제마다 단서는 95점 이상이고 뒤로 갈수록 높으며 정답을 드러내지 않는다', () => {
-  assert.equal(puzzles.length, ANSWERS.length);
   for (const p of puzzles) {
     assert.ok(p.hints.length >= 3 && p.hints.length <= 4, `${p.answer}: 단서가 셋에서 넷이 아니다`);
     assert.ok(!p.answer.includes(p.hints[0].word), `${p.answer}: ${p.hints[0].word}`);

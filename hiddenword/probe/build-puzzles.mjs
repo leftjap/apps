@@ -114,7 +114,7 @@ export function settle(votes, card) {
   return [score, id];
 }
 
-export function buildPuzzle({ no, word: answer, level, hints }) {
+export function buildPuzzle({ no, word: answer, hints }) {
   const card = loadCard(answer);
   const problems = checkCard(card).map((p) => `${answer}: 카드 ${p}`);
   const anchors = anchorsOf(card);
@@ -147,7 +147,7 @@ export function buildPuzzle({ no, word: answer, level, hints }) {
   }
   const band = (lo, hi) => Object.values(entries).filter(([s]) => Math.floor(s) >= lo && Math.floor(s) <= hi).length;
   const stats = `${answer}: 점수표 ${Object.keys(entries).length}개 (기준 낱말 ${Object.keys(anchors).length}, 채점 ${voters.length}, 낱말당 판정 ${voters.length ? (voters.reduce((a, b) => a + b, 0) / voters.length).toFixed(1) : 0}개) · 99점 ${band(99, 99)} · 95~98 ${band(95, 98)} · 85~94 ${band(85, 94)} · 70~84 ${band(70, 84)} · 50~69 ${band(50, 69)} · 30~49 ${band(30, 49)} · 10~29 ${band(10, 29)}`;
-  return { puzzle: { no, answer, level, hints: hints.map((w) => ({ word: w, score: entries[w]?.[0] })), groups, table }, problems, stats, entries };
+  return { puzzle: { no, answer, hints: hints.map((w) => ({ word: w, score: entries[w]?.[0] })), groups, table }, problems, stats, entries };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
