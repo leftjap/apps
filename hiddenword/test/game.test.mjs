@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_TRIES, createGame, guess, shareText } from '../site/game.mjs';
+import { MAX_TRIES, createGame, guess, shareText, relationOf, recordText } from '../site/game.mjs';
 
 // 단서는 유사도 95점 이상이고 뒤로 갈수록 높다. 틀릴 때마다 다음 단서가 열린다.
-// scores 에는 정답과 관계가 있는 단어만 들어 있다. words 는 사전에 있는 단어 전체다.
+// scores 에는 정답과 관계가 있는 단어만 들어 있다(값은 [점수, 묶음 번호], 묶음이 없으면 [점수]). words 는 사전에 있는 단어 전체다.
 const puzzle = {
   no: 1,
   answer: '우비',
@@ -12,9 +12,10 @@ const puzzle = {
     { word: '우산', score: 97 },
     { word: '비옷', score: 99 },
   ],
-  scores: { 장화: 96, 우산: 97, 비옷: 99, 판초: 98, 장마: 88, 소나기: 82 },
+  groups: ['같은 말', '우비의 한 가지', '비를 막으려고 쓰거나 신는 것', '비의 종류와 비 오는 때'],
+  scores: { 장화: [96, 2], 우산: [97, 2], 비옷: [99, 0], 판초: [98, 1], 장마: [84, 3], 소나기: [82, 3], 예보: [38], 기상청: [15] },
 };
-const words = new Set(['우비', '장화', '우산', '비옷', '판초', '장마', '소나기', '저축', '연필', '김치', '냉장고', '안경', '의자']);
+const words = new Set(['우비', '장화', '우산', '비옷', '판초', '장마', '소나기', '예보', '기상청', '저축', '연필', '김치', '냉장고', '안경', '의자']);
 const start = () => createGame(puzzle, words);
 
 test('도전 횟수는 다섯 번이다', () => {
@@ -30,7 +31,7 @@ test('점수표에 있는 오답은 점수를 돌려주고 도전 횟수를 쓰�
   const r = guess(g, '소나기');
   assert.equal(r.kind, 'scored');
   assert.equal(r.score, 82);
-  assert.deepEqual(g.tries, [{ word: '소나기', score: 82 }]);
+  assert.deepEqual(g.tries, [{ word: '소나기', score: 82, relation: '이어지는 말 · 비의 종류와 비 오는 때' }]);
   assert.deepEqual(g.hints.map((h) => h.word), ['장화', '우산']);
   assert.equal(g.done, false);
 });
@@ -39,7 +40,7 @@ test('사전에는 있지만 점수표에 없는 단어는 관계없는 말로 �
   const g = start();
   const r = guess(g, '저축');
   assert.equal(r.kind, 'far');
-  assert.deepEqual(g.tries, [{ word: '저축', score: null }]);
+  assert.deepEqual(g.tries, [{ word: '저축', score: null, relation: '관계없는 말' }]);
   assert.deepEqual(g.hints.map((h) => h.word), ['장화', '우산']);
 });
 
@@ -57,7 +58,7 @@ test('정답을 맞히면 끝나고 맞힌 것으로 기록하며 단서를 더 
   assert.equal(r.kind, 'correct');
   assert.equal(g.done, true);
   assert.equal(g.solved, true);
-  assert.deepEqual(g.tries[1], { word: '우비', score: 100 });
+  assert.deepEqual(g.tries[1], { word: '우비', score: 100, relation: '정답' });
   assert.equal(g.hints.length, 2);
 });
 
@@ -118,7 +119,7 @@ test('공유 문구에는 정답과 넣은 단어와 단서가 들어가지 않�
   const text = shareText(g);
   assert.match(text, /히든 워드 1번/);
   assert.match(text, /3\/5/);
-  assert.match(text, /30↓ → 82 → 정답/);
+  assert.match(text, /10↓ → 82\.0 → 정답/);
   for (const w of ['우비', '소나기', '저축', '장화', '우산', '비옷']) assert.ok(!text.includes(w), `${w} 가 공유 문구에 들어갔다`);
 });
 
@@ -128,4 +129,64 @@ test('못 맞힌 판의 공유 문구는 X/5 로 적는다', () => {
   const text = shareText(g);
   assert.match(text, /X\/5/);
   assert.ok(!text.includes('우비'));
+});
+
+test('점수마다 어떤 관계인지 말로 알려 준다', () => {
+  assert.equal(relationOf(puzzle, '비옷'), '같은 말');
+  assert.equal(relationOf(puzzle, '판초'), '가장 가까운 이웃 · 우비의 한 가지');
+  assert.equal(relationOf(puzzle, '우산'), '가장 가까운 이웃 · 비를 막으려고 쓰거나 신는 것');
+  assert.equal(relationOf(puzzle, '소나기'), '이어지는 말 · 비의 종류와 비 오는 때');
+  assert.equal(relationOf(puzzle, '예보'), '멀리 이어지는 말');
+  assert.equal(relationOf(puzzle, '기상청'), '겨우 이어지는 말');
+  assert.equal(relationOf(puzzle, '저축'), '관계없는 말');
+  assert.equal(relationOf(puzzle, '우비'), '정답');
+});
+
+test('사전에 없는 말도 무엇을 넣었는지는 남긴다', () => {
+  const g = start();
+  guess(g, '판초우의');
+  guess(g, '판초우의');
+  assert.deepEqual(g.unknown, ['판초우의']);
+});
+
+test('풀이 기록은 문제마다 단서, 넣은 단어, 점수, 관계를 글로 적는다', () => {
+  const g1 = start();
+  guess(g1, '저축');
+  guess(g1, '판초우의');
+  guess(g1, '소나기');
+  guess(g1, '우비');
+  const g2 = createGame({ ...puzzle, no: 2 }, words);
+  guess(g2, '예보');
+  const g3 = createGame({ ...puzzle, no: 3 }, words);
+  assert.equal(recordText([g1, g2, g3]), [
+    '[1번] 정답 우비 · 3번 만에 맞힘',
+    '단서: 장화 96.0 → 우산 97.0 → 비옷 99.0',
+    '1. 저축 10점 미만 (관계없는 말)',
+    '2. 소나기 82.0 (이어지는 말 · 비의 종류와 비 오는 때)',
+    '3. 우비 정답',
+    '사전에 없다고 나온 말: 판초우의',
+    '',
+    '[2번] 푸는 중 · 도전 1번',
+    '단서: 장화 96.0 → 우산 97.0',
+    '1. 예보 38.0 (멀리 이어지는 말)',
+  ].join('\n'));
+});
+
+test('못 맞힌 판의 풀이 기록에는 정답을 적는다', () => {
+  const g = start();
+  for (const w of ['연필', '김치', '냉장고', '안경', '의자']) guess(g, w);
+  assert.match(recordText([g]), /^\[1번\] 정답 우비 · 못 맞힘/);
+});
+
+test('아무 문제도 풀지 않았으면 풀이 기록은 비어 있다', () => {
+  assert.equal(recordText([start()]), '');
+});
+
+test('문제 데이터의 표(점수, 묶음 번호, 낱말들)를 낱말별 점수로 푼다. 낱말 끝의 숫자는 점수의 소수 첫째 자리다', () => {
+  const packed = { no: 9, answer: '우비', hints: [{ word: '우산', score: 96.3 }], groups: ['같은 말', '비를 막는 것'], table: [[99, 0, '비옷2 우의0'], [96, 1, '우산3'], [38, -1, '예보7']] };
+  const g = createGame(packed, words);
+  assert.deepEqual(g.puzzle.scores, { 비옷: [99.2, 0], 우의: [99, 0], 우산: [96.3, 1], 예보: [38.7, -1] });
+  assert.equal(guess(g, '예보').relation, '멀리 이어지는 말');
+  assert.equal(guess(g, '비옷').relation, '같은 말');
+  assert.match(shareText(g), /38\.7 → 99\.2/);
 });

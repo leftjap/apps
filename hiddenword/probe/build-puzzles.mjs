@@ -1,0 +1,124 @@
+// 채점 결과(grades/<정답>.<채점자>.tsv)를 합쳐 문제 데이터(site/data/puzzles.json)를 만든다.
+// - 카드의 기준 낱말은 카드에 적힌 점수와 묶음을 그대로 쓴다.
+// - 그 밖의 낱말은 채점자들 점수의 가운데 값을 쓴다(채점자가 짝수면 가운데 두 값의 평균).
+// - 묶음은 채점자들이 가장 많이 고른 것, 같으면 가운데 점수를 준 채점자의 것.
+// - 95점 이상은 같은 말·한 가지·가장 좁은 갈래(S, K, G1)만 될 수 있다. 다른 묶음이면 94점으로 막는다.
+// - 가운데 값이 10점 미만이면 점수표에 넣지 않는다(화면에서 「관계없는 말」).
+// - 점수의 소수 첫째 자리는 단어 벡터(fastText)로 잰 정답과의 쓰임새 유사도가 같은 등급의 낱말 가운데 몇째인지로 정한다(0~9).
+//   정수 부분은 판정 그대로이므로 소수 자리가 등급이나 단서의 순서를 바꾸지 않는다. 벡터가 없는 낱말은 0 이다.
+// 쓰는 법: node probe/build-puzzles.mjs [--check]     --check 는 파일을 쓰지 않고 검사와 통계만 낸다
+import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { ANSWERS } from './config.mjs';
+import { loadCard, anchorsOf, checkCard, LEVELS } from './cards.mjs';
+
+const at = (p) => new URL(p, import.meta.url);
+const TOP = new Set(['S', 'K', 'G1']);
+const levelOf = (id) => id.replace(/[a-z]$/, '');
+
+// 정답과 낱말들의 벡터 코사인을 구해, 낱말마다 같은 등급(점수 범위) 안에서의 순위를 0~9 로 돌려준다. entries 는 { 낱말: [정수 점수, 묶음] }
+let vectors;
+const BANDS = [10, 30, 50, 70, 85, 95, 99];
+export function fineDigits(answer, entries) {
+  const words = Object.keys(entries);
+  if (vectors === undefined) {
+    const dir = at('../data-raw/fasttext/');
+    if (!existsSync(new URL('vectors.bin', dir))) { vectors = null; console.error('data-raw/fasttext/vectors.bin 이 없어 소수 자리를 모두 0 으로 둔다'); } else {
+      const buf = readFileSync(new URL('vectors.bin', dir));
+      vectors = { all: new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4), index: new Map(JSON.parse(readFileSync(new URL('vectors-words.json', dir), 'utf8')).map((w, i) => [w, i])) };
+    }
+  }
+  const vec = (w) => { const i = vectors?.index.get(w); return i === undefined ? null : vectors.all.subarray(i * 300, i * 300 + 300); };
+  const a = vec(answer);
+  const cos = (v) => { let d = 0, n = 0, m = 0; for (let i = 0; i < 300; i++) { d += a[i] * v[i]; n += a[i] * a[i]; m += v[i] * v[i]; } return d / Math.sqrt(n * m); };
+  const known = words.map((w) => [w, a && vec(w)]).filter(([, v]) => v).map(([w, v]) => [w, cos(v)]).sort((x, y) => x[1] - y[1] || x[0].localeCompare(y[0]));
+  const digits = Object.fromEntries(words.map((w) => [w, 0]));
+  for (const lo of BANDS) {
+    const band = known.filter(([w]) => BANDS.filter((b) => entries[w][0] >= b).pop() === lo);
+    band.forEach(([w], i) => { digits[w] = Math.floor((10 * i) / band.length); });
+  }
+  return digits;
+}
+
+export function readGrades(answer) {
+  const card = loadCard(answer);
+  const ids = new Set([...card.groups.map((g) => g.id), 'X1', 'X2', 'N', 'Z']);
+  const byWord = {};
+  for (const f of readdirSync(at('grades/')).filter((f) => f.startsWith(`${answer}.`) && f.endsWith('.tsv'))) {
+    const seen = new Set();
+    for (const line of readFileSync(at(`grades/${f}`), 'utf8').split('\n')) {
+      const [w, s, id] = line.split('\t').map((x) => x?.trim());
+      if (!w || seen.has(w) || !/^\d+$/.test(s) || !ids.has(id)) continue;
+      seen.add(w);
+      (byWord[w] ??= []).push([Number(s), id]);
+    }
+  }
+  return byWord;
+}
+
+// 채점자들의 판정 여러 개에서 점수와 묶음 하나를 정한다
+export function settle(votes, card) {
+  const sorted = [...votes].sort((a, b) => a[0] - b[0]);
+  const mid = (sorted.length - 1) / 2;
+  let score = Math.round((sorted[Math.floor(mid)][0] + sorted[Math.ceil(mid)][0]) / 2);
+  const count = {};
+  for (const [, id] of votes) count[id] = (count[id] ?? 0) + 1;
+  const best = Math.max(...Object.values(count));
+  const tied = Object.keys(count).filter((id) => count[id] === best);
+  let id = tied.length === 1 ? tied[0] : (tied.includes(sorted[Math.floor(mid)][1]) ? sorted[Math.floor(mid)][1] : tied[0]);
+  const group = card.groups.find((g) => g.id === id);
+  if (group) {
+    const [lo, hi] = LEVELS[group.lv].band;
+    score = Math.max(lo, Math.min(hi, score));
+  } else if (id === 'X1' || id === 'X2' || id === 'N') {
+    const [lo, hi] = LEVELS[id].band;
+    score = Math.max(lo, Math.min(hi, score));
+  }
+  if (score >= 95 && !(group && TOP.has(group.lv))) score = 94;
+  return [score, id];
+}
+
+export function buildPuzzle({ no, word: answer, hints }) {
+  const card = loadCard(answer);
+  const problems = checkCard(card).map((p) => `${answer}: 카드 ${p}`);
+  const anchors = anchorsOf(card);
+  const entries = { ...anchors };
+  const graded = readGrades(answer);
+  const voters = [];
+  for (const [w, votes] of Object.entries(graded)) {
+    if (w in anchors || w === answer) continue;
+    voters.push(votes.length);
+    const [score, id] = settle(votes, card);
+    if (score >= 10) entries[w] = [score, id];
+  }
+  const groups = card.groups.map((g) => g.name);
+  const index = Object.fromEntries(card.groups.map((g, i) => [g.id, i]));
+  const rows = {};
+  const digits = fineDigits(answer, entries);
+  for (const [w, e] of Object.entries(entries)) { (rows[`${e[0]} ${index[e[1]] ?? -1}`] ??= []).push(`${w}${digits[w]}`); e[0] = (e[0] * 10 + digits[w]) / 10; }
+  const table = Object.entries(rows).map(([k, ws]) => [...k.split(' ').map(Number), ws.sort().join(' ')]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  let prev = 94;
+  for (const h of hints) {
+    const e = entries[h];
+    if (!e) problems.push(`${answer}: 단서 ${h} 의 점수가 없다`);
+    else if (h.includes(answer) || answer.includes(h)) problems.push(`${answer}: 단서 ${h} 에 정답이 드러난다`);
+    else if (e[0] <= prev) problems.push(`${answer}: 단서 ${h}(${e[0]}점)가 95점 미만이거나 앞 단서보다 높지 않다`);
+    else if (!TOP.has(levelOf(e[1]))) problems.push(`${answer}: 단서 ${h} 는 같은 말·한 가지·가장 좁은 갈래의 낱말이 아니다`);
+    prev = e?.[0] ?? prev;
+  }
+  const band = (lo, hi) => Object.values(entries).filter(([s]) => Math.floor(s) >= lo && Math.floor(s) <= hi).length;
+  const stats = `${answer}: 점수표 ${Object.keys(entries).length}개 (기준 낱말 ${Object.keys(anchors).length}, 채점 ${voters.length}, 낱말당 판정 ${voters.length ? (voters.reduce((a, b) => a + b, 0) / voters.length).toFixed(1) : 0}개) · 99점 ${band(99, 99)} · 95~98 ${band(95, 98)} · 85~94 ${band(85, 94)} · 70~84 ${band(70, 84)} · 50~69 ${band(50, 69)} · 30~49 ${band(30, 49)} · 10~29 ${band(10, 29)}`;
+  return { puzzle: { no, answer, hints: hints.map((w) => ({ word: w, score: entries[w]?.[0] })), groups, table }, problems, stats, entries };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const built = ANSWERS.map(buildPuzzle);
+  for (const b of built) console.log(b.stats);
+  const problems = built.flatMap((b) => b.problems);
+  if (problems.length) { console.error(`\n문제 ${problems.length}건:\n${problems.join('\n')}`); process.exit(1); }
+  if (!process.argv.includes('--check')) {
+    const json = JSON.stringify(built.map((b) => b.puzzle));
+    writeFileSync(at('../site/data/puzzles.json'), json);
+    console.log(`\nsite/data/puzzles.json 을 썼다 (${Buffer.byteLength(json)} 바이트)`);
+  }
+}

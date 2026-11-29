@@ -1,0 +1,1 @@
+../../../mapo/tools/sol/run.sh

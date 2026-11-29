@@ -32,10 +32,10 @@
     border: 1px solid var(--line); background: var(--surface); cursor: pointer;
   }
   button:disabled { opacity: .5; cursor: default; }
-  .picker { display: flex; gap: 8px; margin-bottom: 16px; }
-  .picker button { flex: 1; padding: 0 8px; }
+  .picker { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 16px; }
+  .picker button { padding: 4px 2px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.2; }
   .picker button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  .picker .mark { font-size: 12px; margin-left: 4px; color: var(--muted); }
+  .picker .mark { font-size: 11px; color: var(--muted); }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
   .clue-word { font-size: 32px; font-weight: 700; margin-right: 8px; }
   .clue-score { color: var(--accent); font-weight: 600; }
@@ -65,6 +65,12 @@
   .bar span { display: block; height: 100%; }
   .end p { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
   .share-text { white-space: pre-wrap; margin: 12px 0 0; padding: 12px; background: var(--bg); border-radius: 8px; font-size: 14px; }
+  .record-title { display: block; font-weight: 600; margin-bottom: 8px; }
+  textarea {
+    display: block; width: 100%; margin-bottom: 8px; padding: 12px; resize: vertical;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+    font: inherit; font-size: 14px; color: inherit; line-height: 1.5;
+  }
   details summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--muted); }
   details p { margin: 4px 0 0; font-size: 14px; color: var(--muted); }
   [hidden] { display: none !important; }
@@ -99,15 +105,22 @@
     <div class="share-text" id="shareBox" hidden></div>
   </section>
 
+  <section class="card" id="record" hidden>
+    <label for="recordText" class="record-title">풀이 기록</label>
+    <textarea id="recordText" readonly rows="8" spellcheck="false"></textarea>
+    <button type="button" id="recordSelect">전체 선택</button>
+  </section>
+
   <details class="card">
     <summary>점수는 어떻게 매기나요?</summary>
-    <p>AI가 사전의 낱말을 정답과 하나씩 견주어 어떤 관계인지 보고 미리 매겨 둔 점수예요. 뜻이 같은 말은 99점, 같은 종류에 속하면서 닮은 말은 95~98점, 함께 쓰이는 말이나 반대말은 80~94점, 느슨하게 이어지는 말은 60~79점, 멀리 이어지는 말은 30~59점이에요. 정답과 관계없는 말은 30점 미만으로 보고 점수를 따로 매기지 않아요. 단서는 모두 95점 이상이고, 틀릴 때마다 더 가까운 단서가 열려요. 점수는 정답일 확률이 아니에요.</p>
-    <p>낱말 목록은 한국어 맞춤법 사전(hunspell-dict-ko, 국립국어원 사전 자료 포함, CC BY-SA 4.0)에서 가져왔어요.</p>
+    <p>점수는 넣은 낱말이 정답에 얼마나 가까이 왔는지를 뜻해요. 정답마다 기준 낱말을 적은 표를 먼저 만들고, 그 표를 보고 여러 AI가 사전의 낱말을 따로 채점한 뒤 가운데 점수를 골라 미리 매겨 둔 거예요. 소수 첫째 자리는 같은 점수대의 낱말 가운데 정답과 비슷한 자리에 쓰이는 정도가 몇째인지를 나타내요.</p>
+    <p>정답과 같은 말은 99점이에요. 정답의 한 가지이거나 가장 좁은 갈래를 함께하는 말은 95~98점, 한 단계 넓은 갈래를 함께하거나 정답을 구별해 주는 말은 85~94점, 더 넓은 갈래이거나 정답이 나오는 흔한 장면의 말은 70~84점, 가장 넓은 갈래만 같거나 가끔 나오는 장면의 말은 50~69점이에요. 기준 낱말을 거쳐야 닿는 말은 10~49점이고, 닿지 않는 말은 관계없는 말(10점 미만)이에요. 단서는 모두 95점 이상이고, 틀릴 때마다 더 가까운 단서가 열려요. 점수는 정답일 확률이 아니에요.</p>
+    <p>낱말 목록은 한국어 맞춤법 사전(hunspell-dict-ko, 국립국어원 사전 자료 포함, CC BY-SA 4.0)에서 가져왔어요. 소수 자리는 fastText 한국어 단어 벡터(CC BY-SA 3.0)로 계산했어요.</p>
   </details>
 </main>
 
 <script type="module">
-import { MAX_TRIES, createGame, guess, shareText } from './game.mjs';
+import { MAX_TRIES, createGame, guess, shareText, recordText } from './game.mjs';
 
 const $ = (id) => document.getElementById(id);
 const MESSAGES = {
@@ -118,16 +131,6 @@ const MESSAGES = {
 
 let games = [];
 let current = 0;
-
-function relation(score) {
-  if (score == null) return '관계없는 말';
-  if (score >= 100) return '정답';
-  if (score >= 99) return '뜻이 같은 말';
-  if (score >= 95) return '아주 가까운 말';
-  if (score >= 80) return '가까운 말';
-  if (score >= 60) return '느슨하게 이어지는 말';
-  return '멀리 이어지는 말';
-}
 
 function barColor(score) {
   const pct = Math.max(15, Math.min(100, score));
@@ -157,9 +160,9 @@ function render() {
   const latest = g.hints[g.hints.length - 1];
   const prev = g.hints.slice(0, -1);
   $('clueWord').textContent = latest.word;
-  $('clueScore').textContent = `유사도 ${latest.score}점`;
+  $('clueScore').textContent = `유사도 ${latest.score.toFixed(1)}점`;
   $('prevHints').hidden = prev.length === 0;
-  $('prevHints').textContent = `앞선 단서: ${prev.map((h) => `${h.word} ${h.score}점`).join(' · ')}`;
+  $('prevHints').textContent = `앞선 단서: ${prev.map((h) => `${h.word} ${h.score.toFixed(1)}점`).join(' · ')}`;
   $('clueQ').textContent = g.hints.length > 1 ? '더 가까운 단서가 열렸어요.' : '이 단어와 아주 가까운 숨은 단어는 무엇일까요? 한 번에 맞혀 보세요.';
   $('left').textContent = g.done ? '' : `남은 도전 ${MAX_TRIES - g.tries.length}번`;
   $('word').disabled = g.done;
@@ -170,8 +173,8 @@ function render() {
     if (i === g.tries.length - 1) li.className = 'latest';
     const n = document.createElement('span'); n.className = 'n'; n.textContent = i + 1;
     const w = document.createElement('span'); w.className = 'w'; w.textContent = t.word;
-    const s = document.createElement('span'); s.className = 's'; s.textContent = t.score ?? '30↓';
-    const r = document.createElement('span'); r.className = 'r'; r.textContent = relation(t.score);
+    const s = document.createElement('span'); s.className = 's'; s.textContent = t.score == null ? '10↓' : t.score === 100 ? '100' : t.score.toFixed(1);
+    const r = document.createElement('span'); r.className = 'r'; r.textContent = t.relation;
     const bar = document.createElement('div'); bar.className = 'bar';
     const fill = document.createElement('span');
     fill.style.width = `${t.score ?? 0}%`;
@@ -180,6 +183,10 @@ function render() {
     li.append(n, w, s, r, bar);
     return li;
   }));
+
+  const record = recordText(games);
+  $('record').hidden = !record;
+  $('recordText').value = record;
 
   $('end').hidden = !g.done;
   $('shareBox').hidden = true;
@@ -195,9 +202,9 @@ function submit() {
   const r = guess(g, $('word').value);
   if (r.kind === 'empty') return;
   $('msg').textContent = r.kind === 'scored'
-    ? (g.hints.length > opened ? `${r.score}점이에요. 더 가까운 단서가 열렸어요.` : `${r.score}점이에요.`)
+    ? (g.hints.length > opened ? `${r.score.toFixed(1)}점이에요. 더 가까운 단서가 열렸어요.` : `${r.score.toFixed(1)}점이에요.`)
     : r.kind === 'far'
-      ? (g.hints.length > opened ? '관계없는 말이에요(30점 미만). 더 가까운 단서가 열렸어요.' : '관계없는 말이에요(30점 미만).')
+      ? (g.hints.length > opened ? '관계없는 말이에요(10점 미만). 더 가까운 단서가 열렸어요.' : '관계없는 말이에요(10점 미만).')
       : MESSAGES[r.kind] ?? '';
   if (r.kind === 'scored' || r.kind === 'far' || r.kind === 'correct') $('word').value = '';
   render();
@@ -208,6 +215,8 @@ $('form').addEventListener('submit', (e) => { e.preventDefault(); submit(); });
 $('word').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault();
 });
+
+$('recordSelect').addEventListener('click', () => { $('recordText').focus(); $('recordText').select(); });
 
 $('copy').addEventListener('click', async () => {
   const text = shareText(games[current]);

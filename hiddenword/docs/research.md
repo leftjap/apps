@@ -1,6 +1,8 @@
 # 히든 워드 (가제): 자료 조사와 측정 계획
 
-2026-11-25 작성. 이름은 당분간 쓰는 가제다. 정답 3개로 만든 시험판은 파일 하나짜리 로컬 페이지 `local.html` 이다. 아직 배포하지 않는다. 화면과 규칙의 원본은 `site/` 에 있고 `node probe/build-local.mjs` 로 한 파일로 합친다. 점수표를 만드는 도구와 기준표는 `probe/` 에 있다(`probe/rubric.md`).
+2026-11-25 작성. 이름은 당분간 쓰는 가제다. 시험판은 파일 하나짜리 로컬 페이지 `local.html` 이다. 아직 배포하지 않는다. 화면과 규칙의 원본은 `site/` 에 있고 `node probe/build-local.mjs` 로 한 파일로 합친다.
+
+**2026-11-28: 채점 기준과 절차는 `docs/design.md` 로 바뀌었다.** 이 문서는 그 전까지의 조사와 측정 기록이다. 아래에 나오는 기준표(`probe/rubric.md`), 화면 점수 환산(`probe/scale.mjs`), 합치는 도구(`probe/merge.mjs`, `probe/merge-v2.mjs`)는 지금 방식(정답 카드, `probe/build-puzzles.mjs`)으로 바꾸면서 지웠다. 지운 파일은 커밋 `fa072d9b` 에 남아 있다. 그때의 채점 지시문(`probe/scan-instructions*.md`)과 채점 결과(`probe/all-N{a,b}.json`)는 지금 방식과 견주는 데 쓰므로 그대로 뒀다.
 
 ## 무엇을 만들려는가
 
@@ -384,7 +386,7 @@
 
 ### 그다음
 
-규칙과 점수 표기를 정하고 설계 문서(`docs/design.md`)를 쓴다.
+설계 문서(`docs/design.md`)를 2026-11-28 에 썼다. 위 1단계(사람이 풀어 보기)는 아직 하지 않았다.
 
 ## 출처
 

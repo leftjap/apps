@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const at = (p) => new URL(p, import.meta.url);
-const IMPORT = "import { MAX_TRIES, createGame, guess, shareText } from './game.mjs';";
+const IMPORT = "import { MAX_TRIES, createGame, guess, shareText, recordText } from './game.mjs';";
 const FETCH = "const [puzzleData, wordData] = await Promise.all(['./data/puzzles.json', './data/words.json'].map((u) => fetch(u).then((r) => r.json())));";
 
 export function buildLocal() {
