@@ -1,20 +1,9 @@
+import { readFileSync } from 'node:fs';
+
 // 시험용 정답과 단서. 단서는 95점 이상이고 뒤로 갈수록 점수가 높아야 한다(build-puzzles.mjs 가 검사한다)
-export const ANSWERS = [
-  // 뜻과 등급별 기준 낱말은 정답 카드(probe/cards/<정답>.json)에 있다. 단서는 카드의 95점 이상 기준 낱말에서 고른다.
-  { no: 1, word: '우비', hints: ['우산', '판초', '비옷'] },
-  { no: 2, word: '사자', hints: ['퓨마', '치타', '표범', '호랑이'] },
-  { no: 3, word: '약속', hints: ['합의', '계약', '맹세', '서약', '언약'] },
-  { no: 4, word: '결혼', hints: ['장가', '재혼', '혼사', '혼인'] },
-  { no: 5, word: '지하철', hints: ['버스', '기차', '경전철', '전동차', '전철'] },
-  { no: 6, word: '달력', hints: ['일정표', '다이어리', '일력', '캘린더'] },
-  { no: 7, word: '도서관', hints: ['헌책방', '서점', '도서실'] },
-  { no: 8, word: '소방관', hints: ['구조원', '응급구조사', '구조대원', '소방수'] },
-  { no: 9, word: '김밥', hints: ['쌈밥', '초밥', '유부초밥', '주먹밥'] },
-  { no: 10, word: '비밀', hints: ['속사정', '내막', '대외비', '기밀'] },
-  // 11번부터는 카드 초안, 후보 찾기, 채점을 모두 Sol 이 했다(docs/design.md 14절)
-  { no: 11, word: '안경', hints: ['돋보기', '콘택트렌즈', '선글라스'] },
-  { no: 12, word: '생일', hints: ['칠순', '환갑', '첫돌', '생신'] },
-];
+// 뜻과 등급별 기준 낱말은 정답 카드(probe/cards/<정답>.json)에 있다. 단서는 카드의 95점 이상 기준 낱말에서 고른다.
+export const ANSWERS = JSON.parse(readFileSync(new URL('answers.json', import.meta.url), 'utf8'))
+  .map(({ word, level, hints }, i) => ({ no: i + 1, word, level, hints }));
 
 // 두 채점자 평균 방식(2026-11-25 밤부터)에서 쓰는 기준 단어. 묶음마다 넣어 묶음 사이의 차이를 잰다
 export const ANCHORS_V2 = [

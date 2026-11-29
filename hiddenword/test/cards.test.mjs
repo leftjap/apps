@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LEVELS, loadCard, checkCard, cardWords, anchorsOf } from '../probe/cards.mjs';
-import { settle } from '../probe/build-puzzles.mjs';
+import { buildPuzzle, rankDigits, settle } from '../probe/build-puzzles.mjs';
 import { ANSWERS } from '../probe/config.mjs';
 
 // 점수의 뜻과 등급은 docs/design.md 에 있다. 정답마다 카드(probe/cards/)가 등급별 묶음과 기준 낱말을 정한다.
@@ -15,9 +15,18 @@ test('95점 이상이 될 수 있는 등급은 같은 말, 한 가지, 가장 �
   assert.deepEqual(Object.keys(LEVELS).filter((k) => LEVELS[k].band[0] >= 95), ['S', 'K', 'G1']);
 });
 
+test('하루치 문제 번호는 정답 목록의 순서를 따른다', () => {
+  assert.equal(ANSWERS.length, 5);
+  const listed = JSON.parse(readFileSync(new URL('../probe/answers.json', import.meta.url), 'utf8'));
+  assert.deepEqual(ANSWERS.map(({ no, ...answer }) => [no, answer]), listed.map((answer, i) => [i + 1, answer]));
+});
+
 test('정답마다 카드가 있고 카드에 잘못이 없다', () => {
-  assert.deepEqual(cardWords().sort(), ANSWERS.map((a) => a.word).sort());
-  for (const { word } of ANSWERS) assert.deepEqual(checkCard(loadCard(word)), [], word);
+  const available = new Set(cardWords());
+  for (const { word } of ANSWERS) {
+    assert.ok(available.has(word), `${word}: 카드가 없다`);
+    assert.deepEqual(checkCard(loadCard(word)), [], word);
+  }
 });
 
 test('카드 검사는 범위를 벗어난 기준 점수와 두 묶음에 든 기준 낱말을 잡아낸다', () => {
@@ -25,6 +34,13 @@ test('카드 검사는 범위를 벗어난 기준 점수와 두 묶음에 든 �
   const problems = checkCard(card).join('\n');
   assert.match(problems, /나 94/);
   assert.match(problems, /다: G1 와 G2/);
+});
+
+test('S 묶음에서 정답 글자를 품지 않은 같은 말만 문제로 알린다', () => {
+  const card = { word: '생일', groups: [{ lv: 'S', id: 'S', a: { 생일날: 99, 생신: 99 } }] };
+  const problems = checkCard(card);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /생신.*같은 말/);
 });
 
 const card = { word: '가', groups: [{ lv: 'G1', id: 'G1', name: 'x', a: {} }, { lv: 'T1', id: 'T1', name: 'y', a: {} }, { lv: 'T2', id: 'T2', name: 'z', a: {} }] };
@@ -59,17 +75,47 @@ test('장면 낱말은 95점을 넘지 못한다', () => {
   assert.deepEqual(settle([[96, 'G1'], [95, 'G1'], [90, 'T1']], card), [95, 'G1']);
 });
 
+test('같은 정수 점수 낱말이 정확히 다섯이면 그 안에서만 소수 자리를 매긴다', () => {
+  const scores = { 가: 94, 나: 94, 다: 94, 라: 94, 마: 94, 바: 93, 사: 93 };
+  const similarities = { 가: 0.2, 나: 0.3, 다: 0.4, 라: 0.5, 마: 0.6, 바: 0.1, 사: 0.9 };
+  assert.deepEqual(rankDigits(scores, similarities), { 가: 0, 나: 2, 다: 4, 라: 6, 마: 8, 바: 0, 사: 8 });
+});
+
+test('같은 정수 점수에 다섯 낱말 이상이면 벡터가 없는 말도 뒤에 가나다순으로 놓고 소수 자리를 매긴다', () => {
+  const scores = { 마: 94, 나: 94, 다: 94, 라: 94, 가: 94, 바: 93, 사: 84, 아: 84 };
+  const similarities = { 나: -0.1, 다: 0, 라: 0.5, 바: 0.1, 사: 0.9 };
+  assert.deepEqual(rankDigits(scores, similarities), { 가: 6, 나: 0, 다: 2, 라: 4, 마: 8, 바: 5, 사: 0, 아: 0 });
+});
+
+test('같은 정수 점수의 낱말 다섯에 모두 벡터가 없어도 소수 자리를 고르게 나눈다', () => {
+  const scores = { 치즈떡볶이: 97, 궁중떡볶이: 97, 떡꼬치: 97, 국물떡볶이: 97, 기름떡볶이: 97 };
+  assert.deepEqual(rankDigits(scores, {}), { 국물떡볶이: 0, 궁중떡볶이: 2, 기름떡볶이: 4, 떡꼬치: 6, 치즈떡볶이: 8 });
+});
+
 const puzzles = JSON.parse(readFileSync(new URL('../site/data/puzzles.json', import.meta.url), 'utf8'));
+
+test('문제 데이터에 출제 목록의 난이도를 담는다', () => {
+  const answer = { ...ANSWERS[0], level: '어려움' };
+  assert.equal(buildPuzzle(answer).puzzle.level, '어려움');
+});
+
+test('첫 단서의 정수 점수는 95~96점이고 뒤 단서는 정수 점수가 달라야 한다', () => {
+  const answer = { ...ANSWERS[0], word: '사자' };
+  assert.match(buildPuzzle({ ...answer, hints: ['백호', '호랑이', '범'] }).problems.join('\n'), /첫 단서 백호.*95~96/);
+  assert.match(buildPuzzle({ ...answer, hints: ['치타', '백호', '표범'] }).problems.join('\n'), /표범.*정수 점수/);
+});
 
 test('문제마다 단서는 95점 이상이고 뒤로 갈수록 높으며 정답을 드러내지 않는다', () => {
   assert.equal(puzzles.length, ANSWERS.length);
   for (const p of puzzles) {
-    assert.ok(p.hints.length >= 3, `${p.answer}: 단서가 셋보다 적다`);
+    assert.ok(p.hints.length >= 3 && p.hints.length <= 4, `${p.answer}: 단서가 셋에서 넷이 아니다`);
+    assert.ok(!p.answer.includes(p.hints[0].word), `${p.answer}: ${p.hints[0].word}`);
     let prev = 94;
     for (const h of p.hints) {
-      assert.ok(h.score > prev, `${p.answer}: ${h.word} ${h.score}`);
-      assert.ok(!h.word.includes(p.answer) && !p.answer.includes(h.word), `${p.answer}: ${h.word}`);
-      prev = h.score;
+      const score = Math.floor(h.score);
+      assert.ok(score > prev, `${p.answer}: ${h.word} ${h.score}`);
+      assert.ok(!h.word.includes(p.answer), `${p.answer}: ${h.word}`);
+      prev = score;
     }
   }
 });

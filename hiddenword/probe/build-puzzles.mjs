@@ -4,8 +4,9 @@
 // - 묶음은 채점자들이 가장 많이 고른 것이고 점수는 그 묶음의 범위 안에 둔다. 판정이 반반으로 갈리면 가운데 점수를 그대로 쓴다(settle).
 // - 95점 이상은 같은 말·한 가지·가장 좁은 갈래(S, K, G1)만 될 수 있다. 다른 묶음이면 94점으로 막는다.
 // - 가운데 값이 10점 미만이면 점수표에 넣지 않는다(화면에서 「관계없는 말」).
-// - 점수의 소수 첫째 자리는 단어 벡터(fastText)로 잰 정답과의 쓰임새 유사도가 같은 등급의 낱말 가운데 몇째인지로 정한다(0~9).
-//   정수 부분은 판정 그대로이므로 소수 자리가 등급이나 단서의 순서를 바꾸지 않는다. 벡터가 없는 낱말은 0 이다.
+// - 점수의 소수 첫째 자리는 단어 벡터(fastText) 유사도의 순위로 정한다(0~9). 같은 정수 점수에 다섯 낱말 이상이면 그 안에서, 아니면 같은 등급 안에서 순위를 매긴다.
+//   정수 부분은 판정 그대로이므로 소수 자리가 등급이나 단서의 순서를 바꾸지 않는다.
+//   벡터가 없는 낱말은 다섯 개 이상인 묶음에서 벡터가 있는 낱말 뒤에 가나다순으로 두고, 그 밖에는 0 으로 둔다.
 // 쓰는 법: node probe/build-puzzles.mjs [--check]     --check 는 파일을 쓰지 않고 검사와 통계만 낸다
 import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -16,14 +17,41 @@ const at = (p) => new URL(p, import.meta.url);
 const TOP = new Set(['S', 'K', 'G1']);
 const levelOf = (id) => id.replace(/[a-z]$/, '');
 
-// 정답과 낱말들의 벡터 코사인을 구해, 낱말마다 같은 등급(점수 범위) 안에서의 순위를 0~9 로 돌려준다. entries 는 { 낱말: [정수 점수, 묶음] }
-let vectors;
 const BANDS = [10, 30, 50, 70, 85, 95, 99];
+export function rankDigits(scores, similarities) {
+  const digits = {};
+  const byScore = {};
+  const byBand = {};
+  const words = Object.keys(scores);
+  const known = words.filter((w) => Number.isFinite(similarities[w]))
+    .sort((a, b) => similarities[a] - similarities[b] || a.localeCompare(b));
+  for (const w of known) {
+    const score = scores[w];
+    const lo = BANDS.findLast((b) => score >= b);
+    (byScore[score] ??= []).push(w);
+    (byBand[lo] ??= []).push(w);
+  }
+  const missing = words.filter((w) => !Number.isFinite(similarities[w])).sort((a, b) => a.localeCompare(b, 'ko'));
+  for (const w of missing) {
+    digits[w] = 0;
+    (byScore[scores[w]] ??= []).push(w);
+  }
+  for (const band of Object.values(byBand)) {
+    band.forEach((w, i) => { digits[w] = Math.floor((10 * i) / band.length); });
+  }
+  for (const group of Object.values(byScore)) {
+    if (group.length >= 5) group.forEach((w, i) => { digits[w] = Math.floor((10 * i) / group.length); });
+  }
+  return digits;
+}
+
+// 정답과 낱말들의 벡터 코사인을 구한다. entries 는 { 낱말: [정수 점수, 묶음] }
+let vectors;
 export function fineDigits(answer, entries) {
   const words = Object.keys(entries);
   if (vectors === undefined) {
     const dir = at('../data-raw/fasttext/');
-    if (!existsSync(new URL('vectors.bin', dir))) { vectors = null; console.error('data-raw/fasttext/vectors.bin 이 없어 소수 자리를 모두 0 으로 둔다'); } else {
+    if (!existsSync(new URL('vectors.bin', dir))) { vectors = null; console.error('data-raw/fasttext/vectors.bin 이 없어 벡터 없이 소수 자리를 매긴다'); } else {
       const buf = readFileSync(new URL('vectors.bin', dir));
       vectors = { all: new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4), index: new Map(JSON.parse(readFileSync(new URL('vectors-words.json', dir), 'utf8')).map((w, i) => [w, i])) };
     }
@@ -31,13 +59,9 @@ export function fineDigits(answer, entries) {
   const vec = (w) => { const i = vectors?.index.get(w); return i === undefined ? null : vectors.all.subarray(i * 300, i * 300 + 300); };
   const a = vec(answer);
   const cos = (v) => { let d = 0, n = 0, m = 0; for (let i = 0; i < 300; i++) { d += a[i] * v[i]; n += a[i] * a[i]; m += v[i] * v[i]; } return d / Math.sqrt(n * m); };
-  const known = words.map((w) => [w, a && vec(w)]).filter(([, v]) => v).map(([w, v]) => [w, cos(v)]).sort((x, y) => x[1] - y[1] || x[0].localeCompare(y[0]));
-  const digits = Object.fromEntries(words.map((w) => [w, 0]));
-  for (const lo of BANDS) {
-    const band = known.filter(([w]) => BANDS.filter((b) => entries[w][0] >= b).pop() === lo);
-    band.forEach(([w], i) => { digits[w] = Math.floor((10 * i) / band.length); });
-  }
-  return digits;
+  const scores = Object.fromEntries(words.map((w) => [w, entries[w][0]]));
+  const similarities = Object.fromEntries(words.map((w) => [w, a && vec(w)]).filter(([, v]) => v).map(([w, v]) => [w, cos(v)]));
+  return rankDigits(scores, similarities);
 }
 
 export function readGrades(answer) {
@@ -90,7 +114,7 @@ export function settle(votes, card) {
   return [score, id];
 }
 
-export function buildPuzzle({ no, word: answer, hints }) {
+export function buildPuzzle({ no, word: answer, level, hints }) {
   const card = loadCard(answer);
   const problems = checkCard(card).map((p) => `${answer}: 카드 ${p}`);
   const anchors = anchorsOf(card);
@@ -109,18 +133,21 @@ export function buildPuzzle({ no, word: answer, hints }) {
   const digits = fineDigits(answer, entries);
   for (const [w, e] of Object.entries(entries)) { (rows[`${e[0]} ${index[e[1]] ?? -1}`] ??= []).push(`${w}${digits[w]}`); e[0] = (e[0] * 10 + digits[w]) / 10; }
   const table = Object.entries(rows).map(([k, ws]) => [...k.split(' ').map(Number), ws.sort().join(' ')]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  if (hints.length < 3 || hints.length > 4) problems.push(`${answer}: 단서는 셋에서 넷이어야 한다`);
   let prev = 94;
-  for (const h of hints) {
-    const e = entries[h];
-    if (!e) problems.push(`${answer}: 단서 ${h} 의 점수가 없다`);
-    else if (h.includes(answer) || answer.includes(h)) problems.push(`${answer}: 단서 ${h} 에 정답이 드러난다`);
-    else if (e[0] <= prev) problems.push(`${answer}: 단서 ${h}(${e[0]}점)가 95점 미만이거나 앞 단서보다 높지 않다`);
+  for (const [i, h] of hints.entries()) {
+    const e = anchors[h];
+    const score = Math.floor(e?.[0]);
+    if (!e) problems.push(`${answer}: 단서 ${h} 가 카드의 기준 낱말에 없다`);
+    else if (h.includes(answer) || (i === 0 && answer.includes(h))) problems.push(`${answer}: 단서 ${h} 에 정답이 드러난다`);
+    else if (i === 0 && (score < 95 || score > 96)) problems.push(`${answer}: 첫 단서 ${h} 는 95~96점이어야 한다`);
+    else if (score <= prev) problems.push(`${answer}: 단서 ${h}(${e[0]}점)의 정수 점수가 앞 단서보다 높지 않다`);
     else if (!TOP.has(levelOf(e[1]))) problems.push(`${answer}: 단서 ${h} 는 같은 말·한 가지·가장 좁은 갈래의 낱말이 아니다`);
-    prev = e?.[0] ?? prev;
+    if (e) prev = score;
   }
   const band = (lo, hi) => Object.values(entries).filter(([s]) => Math.floor(s) >= lo && Math.floor(s) <= hi).length;
   const stats = `${answer}: 점수표 ${Object.keys(entries).length}개 (기준 낱말 ${Object.keys(anchors).length}, 채점 ${voters.length}, 낱말당 판정 ${voters.length ? (voters.reduce((a, b) => a + b, 0) / voters.length).toFixed(1) : 0}개) · 99점 ${band(99, 99)} · 95~98 ${band(95, 98)} · 85~94 ${band(85, 94)} · 70~84 ${band(70, 84)} · 50~69 ${band(50, 69)} · 30~49 ${band(30, 49)} · 10~29 ${band(10, 29)}`;
-  return { puzzle: { no, answer, hints: hints.map((w) => ({ word: w, score: entries[w]?.[0] })), groups, table }, problems, stats, entries };
+  return { puzzle: { no, answer, level, hints: hints.map((w) => ({ word: w, score: entries[w]?.[0] })), groups, table }, problems, stats, entries };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

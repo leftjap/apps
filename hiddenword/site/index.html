@@ -113,6 +113,7 @@
 
   <details class="card">
     <summary>점수는 어떻게 매기나요?</summary>
+    <p>정답은 누구나 아는 일상 명사예요. 사람, 땅, 상표 이름 같은 고유명사는 정답으로 나오지 않아요.</p>
     <p>점수는 넣은 낱말이 정답에 얼마나 가까이 왔는지를 뜻해요. 정답마다 기준 낱말을 적은 표를 먼저 만들고, 그 표를 보고 여러 AI가 사전의 낱말을 따로 채점한 뒤 가운데 점수를 골라 미리 매겨 둔 거예요. 소수 첫째 자리는 같은 점수대의 낱말 가운데 정답과 비슷한 자리에 쓰이는 정도가 몇째인지를 나타내요.</p>
     <p>정답과 같은 말은 99점이에요. 정답의 한 가지이거나 가장 좁은 갈래를 함께하는 말은 95~98점, 한 단계 넓은 갈래를 함께하거나 정답을 구별해 주는 말은 85~94점, 더 넓은 갈래이거나 정답이 나오는 흔한 장면의 말은 70~84점, 가장 넓은 갈래만 같거나 가끔 나오는 장면의 말은 50~69점이에요. 기준 낱말을 거쳐야 닿는 말은 10~49점이고, 닿지 않는 말은 관계없는 말(10점 미만)이에요. 단서는 모두 95점 이상이고, 틀릴 때마다 더 가까운 단서가 열려요. 점수는 정답일 확률이 아니에요.</p>
     <p>낱말 목록은 한국어 맞춤법 사전(hunspell-dict-ko, 국립국어원 사전 자료 포함, CC BY-SA 4.0)에서 가져왔어요. 소수 자리는 fastText 한국어 단어 벡터(CC BY-SA 3.0)로 계산했어요.</p>
@@ -143,6 +144,10 @@ function renderPicker() {
     b.type = 'button';
     b.setAttribute('aria-pressed', String(i === current));
     b.textContent = `${g.puzzle.no}번`;
+    const level = document.createElement('small');
+    level.className = 'mark';
+    level.textContent = g.puzzle.level;
+    b.append(level);
     if (g.done) {
       const m = document.createElement('span');
       m.className = 'mark';

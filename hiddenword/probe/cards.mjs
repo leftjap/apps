@@ -35,7 +35,7 @@ export function loadCard(word) {
 
 export const cardWords = () => readdirSync(at('cards')).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5).normalize('NFC'));
 
-// 카드의 잘못을 찾는다: 범위를 벗어난 기준 점수, 두 묶음에 든 기준 낱말, 낮은 등급이 먼저 나오는 순서
+// 카드의 잘못을 찾는다: 범위를 벗어난 기준 점수, 두 묶음에 든 기준 낱말, 낮은 등급이 먼저 나오는 순서, 정답과 같은 말
 export function checkCard(card) {
   const problems = [];
   const where = {};
@@ -50,6 +50,7 @@ export function checkCard(card) {
       if (where[w]) problems.push(`${w}: ${where[w]} 와 ${g.id} 두 묶음에 있다`);
       where[w] = g.id;
       if (w === card.word) problems.push(`${g.id}: 정답이 기준 낱말에 있다`);
+      if (g.lv === 'S' && !w.includes(card.word)) problems.push(`${g.id} ${w}: 정답과 같은 말이 있다`);
     }
   }
   return problems;
