@@ -239,6 +239,11 @@ describe('매수 계산 한 곳 — countedChars · charsToSheets', () => {
     expect(countedChars(row)).toBe(7);
     expect(charsToSheets(countedChars(row))).toBe(sheetCount(row.content));
   });
+
+  it.each([[4, 6], [11, 0], ['4', 10]])('ai_chars %s → %s자', (ai_chars, expected) => {
+    const row = { content: '<p>가나다라마바사아자차</p>', meta: { ai_chars } };
+    expect(countedChars(row)).toBe(expected);
+  });
 });
 
 describe('sumSecondsByDay — 그날의 모든 기기 시간 합', () => {

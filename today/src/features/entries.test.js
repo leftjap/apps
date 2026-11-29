@@ -538,6 +538,11 @@ describe('buildMockMeta — 단어수 + 원고지 (리디자인: 저장 시각 s
     expect(meta).toContain('원고지');
   });
 
+  it('원고지 매수에서 AI가 늘린 글자를 뺀다', () => {
+    const row = { content: `<p>${'가'.repeat(200)}</p>`, meta: { ai_chars: 50 } };
+    expect(buildMockMeta(row)).toContain('원고지 0.8매');
+  });
+
   it('content 누락 → 0단어', () => {
     const meta = buildMockMeta({});
     expect(meta).toContain('0단어');
@@ -1295,6 +1300,16 @@ describe('handleDuplicateAction — getEntry → createEntry 복제', () => {
     expect(all.length).toBe(2);
   });
 
+  it('저장한 사본에 원본의 AI 글자 수를 담는다', async () => {
+    const { Queries } = await import('../db/queries.js');
+    const orig = await Queries.updateEntry(createdId, { meta: { ai_chars: 4, tags: ['예시'] } });
+    const article = { dataset: { entryId: createdId } };
+    const result = await handleDuplicateAction(article, { id: OWNER }, null);
+    expect(result.ok).toBe(true);
+    const copy = await Queries.getEntry(result.id);
+    expect(copy.meta).toEqual({ ai_chars: orig.meta.ai_chars });
+  });
+
   it('user 없음 → reason=no_user', async () => {
     const mockDoc = { getElementById: () => null, querySelector: () => null };
     const article = { dataset: { entryId: createdId } };
@@ -1479,6 +1494,14 @@ describe('renderListView — #mainView .doc-list 마크업 + 통계/필터/행',
   it('#mainView 부재 → false', () => {
     const fakeDoc = { getElementById: () => null };
     expect(renderListView('navi', [], fakeDoc)).toBe(false);
+  });
+
+  it('글별 매수와 목록 합계에서 AI가 늘린 글자를 뺀다', () => {
+    const view = { innerHTML: '' };
+    const rows = [{ id: 'a', content: '가'.repeat(200), meta: { ai_chars: 50 } }];
+    renderListView('memo', rows, { getElementById: () => view });
+    expect(view.innerHTML).toContain('<span class="sep">·</span> 0.8매</span>');
+    expect(view.innerHTML).toContain('0.8<span class="doc-list__stat-suf">매</span>');
   });
 
   it('navi + 행 1건 → .doc-list 마크업 + 제목/단어/원고지 노출 + 소연 라벨', () => {

@@ -14,6 +14,7 @@
 import { Queries } from '../db/queries.js';
 import { Sync } from '../db/sync.js';
 import { supabase } from '../services/supabase.js';
+import { countNonSpace } from './aiEditRules.js';
 
 let _categoryObserver = null;
 let _onCategoryChange = null;
@@ -92,7 +93,7 @@ export function formatSavedTime(iso, now = new Date()) {
  */
 export function buildMockMeta(row) {
   const wc = countWords(row?.content);
-  const sheets = sheetCount(row?.content);
+  const sheets = charsToSheets(countedChars(row));
   return `${wc}단어<span class="sep">·</span>원고지 ${sheets}매`;
 }
 
@@ -1460,6 +1461,7 @@ export async function handleDuplicateAction(article, user, doc = (typeof documen
       kind: orig.kind,
       title: (orig.title || '제목 없음') + ' (사본)',
       content: orig.content || '',
+      meta: orig.meta?.ai_chars == null ? undefined : { ai_chars: orig.meta.ai_chars },
     });
     if (doc) renderDocFromRow(copy, doc);
     if (doc) {
@@ -2440,16 +2442,18 @@ function htmlToText(html) {
 
 // 사이드바 캘린더(sidebarCal.js)가 재사용 — 작업지시서 §7 "새 계산기 작성 금지"
 export function charCount(html) {
-  return htmlToText(html).replace(/\s/g, '').length;
+  return countNonSpace(htmlToText(html));
 }
 
 export function sheetCount(html) {
   return charsToSheets(charCount(html));
 }
 
-// 분량(매수)에 넣는 글자수 — 나중에 AI 가 늘린 글자를 빼는 자리. 지금은 본문 글자수 그대로.
+// 분량(매수)에 넣는 글자수 — AI 가 늘린 글자는 뺀다.
 export function countedChars(row) {
-  return charCount(row?.content);
+  const aiChars = row?.meta?.ai_chars;
+  const excluded = Number.isInteger(aiChars) && aiChars > 0 ? aiChars : 0;
+  return Math.max(0, charCount(row?.content) - excluded);
 }
 
 export function charsToSheets(chars) {
@@ -2479,7 +2483,7 @@ export function computeListStats(rows, userId, now = new Date()) {
       if (c.getFullYear() === y && c.getMonth() + 1 === m) thisMonth++;
     }
     words += countWords(r.content);
-    sheets += sheetCount(r.content);
+    sheets += charsToSheets(countedChars(r));
     if (r.is_shared && !isPartnerRow(r, userId)) shared++;
     if (isPartnerRow(r, userId) && r.is_shared) sharedSoyeon++;
   }
@@ -2551,7 +2555,7 @@ export function renderListView(kind, rows, doc = document, opts = {}) {
   const rowsHtml = filtered.map((r) => {
     const num = (r.id || '').toString().slice(0, 4).toUpperCase();
     const partnerShared = isPartnerRow(r, userId) && r.is_shared;
-    const meta = `${fmtDate(r.created_at)} <span class="sep">·</span> ${countWords(r.content)}단어 <span class="sep">·</span> ${sheetCount(r.content)}매`;
+    const meta = `${fmtDate(r.created_at)} <span class="sep">·</span> ${countWords(r.content)}단어 <span class="sep">·</span> ${charsToSheets(countedChars(r))}매`;
     return `
       <div class="doc-list__row" data-doc-id="${escapeHtml(r.id)}">
         <span class="doc-list__no">#${escapeHtml(num)}</span>

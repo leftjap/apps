@@ -10,11 +10,15 @@
  *   - 실 Supabase 호출 (별 통합 테스트)
  *   - bulkPut 동작 (Dexie 단위는 fake-indexeddb 통합)
  */
+import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createTodayDB } from './schema.js';
+
+let mockSupabase = null;
 
 // supabase 모킹 — 미설정 모드 (no_supabase 경로 검증)
 vi.mock('../services/supabase.js', () => ({
-  supabase: null,
+  get supabase() { return mockSupabase; },
   isSupabaseConfigured: false,
 }));
 
@@ -130,6 +134,27 @@ describe('pushEntry — supabase 미설정 가드', () => {
     globalThis.todayDB = { entries: { get: vi.fn() } };
     const r = await pushEntry('id1');
     expect(r).toMatchObject({ id: 'id1', status: 'skipped', reason: 'no_supabase' });
+  });
+});
+
+describe('pushEntry — 메타 업로드', () => {
+  afterEach(async () => {
+    await globalThis.todayDB.delete();
+    globalThis.todayDB = null;
+    mockSupabase = null;
+  });
+
+  it('업로드 행에 meta.ai_chars를 포함한다', async () => {
+    const upsert = vi.fn().mockResolvedValue({ error: null });
+    const from = vi.fn().mockReturnValue({ upsert });
+    mockSupabase = { from };
+    globalThis.todayDB = createTodayDB('today_sync_entry_meta_test');
+    const id = '11111111-2222-3333-4444-555555555555';
+    await globalThis.todayDB.entries.put({ id, meta: { ai_chars: 5 } });
+
+    expect(await Sync.pushEntry(id)).toEqual({ id, status: 'ok' });
+    expect(from).toHaveBeenCalledWith('today_entries');
+    expect(upsert).toHaveBeenCalledWith({ id, meta: { ai_chars: 5 } }, { onConflict: 'id' });
   });
 });
 

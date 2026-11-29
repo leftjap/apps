@@ -213,19 +213,45 @@ export async function createEntry(input) {
  * Wave 11.5.3.2 — 업데이트 후 Supabase 업로드 큐에 등록.
  */
 export async function updateEntry(id, patch) {
-  const existing = await db().entries.get(id);
-  if (!existing) throw new Error(`[todayQueries] entry not found: ${id}`);
-  const next = {
-    ...existing,
-    ...patch,
-    updated_at: patch?.updated_at || nowIso(),
-  };
-  // boolean 필드는 0/1 정규화
-  if (patch && 'is_shared' in patch) next.is_shared = patch.is_shared ? 1 : 0;
-  if (patch && 'pinned' in patch) next.pinned = patch.pinned ? 1 : 0;
-  await db().entries.put(next);
+  const inst = db();
+  const store = inst.entries;
+  const next = await inst.transaction('rw', store, async () => {
+    const existing = await store.get(id);
+    if (!existing) throw new Error(`[todayQueries] entry not found: ${id}`);
+    const row = {
+      ...existing,
+      ...patch,
+      updated_at: patch?.updated_at || nowIso(),
+    };
+    // boolean 필드는 0/1 정규화
+    if (patch && 'is_shared' in patch) row.is_shared = patch.is_shared ? 1 : 0;
+    if (patch && 'pinned' in patch) row.pinned = patch.pinned ? 1 : 0;
+    await store.put(row);
+    return row;
+  });
   enqueueSync(id);
   return next;
+}
+
+export async function addEntryAiChars(id, n) {
+  if (!Number.isInteger(n) || n <= 0) return null;
+  const inst = db();
+  const store = inst.entries;
+  const row = await inst.transaction('rw', store, async () => {
+    const existing = await store.get(id);
+    if (!existing) throw new Error(`[todayQueries] entry not found: ${id}`);
+    const aiChars = existing.meta?.ai_chars;
+    const previous = Number.isInteger(aiChars) && aiChars > 0 ? aiChars : 0;
+    const next = {
+      ...existing,
+      meta: { ...existing.meta, ai_chars: previous + n },
+      updated_at: nowIso(),
+    };
+    await store.put(next);
+    return next;
+  });
+  enqueueSync(id);
+  return row;
 }
 
 /** soft delete — deleted_at 마킹 */
@@ -275,11 +301,9 @@ export async function listPendingEntries() {
 /** pending_sync 플래그 직접 설정 (sync.js 가 호출). */
 export async function setPendingSync(id, value) {
   const flag = value ? 1 : 0;
-  const existing = await db().entries.get(id);
-  if (!existing) return null;
   // updated_at 은 의도적으로 갱신 안 함 (sync 메타 변경은 기록상 변경 아님)
-  await db().entries.put({ ...existing, pending_sync: flag });
-  return flag;
+  const updated = await db().entries.update(id, { pending_sync: flag });
+  return updated ? flag : null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -798,6 +822,7 @@ export const Queries = {
   searchEntries,
   createEntry,
   updateEntry,
+  addEntryAiChars,
   softDeleteEntry,
   restoreEntry,
   togglePin,

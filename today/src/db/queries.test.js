@@ -18,6 +18,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createTodayDB } from './schema.js';
 import {
+  Queries,
   createEntry,
   listEntries,
   listSharedNaviEntries,
@@ -190,6 +191,48 @@ describe('updateEntry', () => {
 
   it('없는 id 는 throw', async () => {
     await expect(updateEntry('nope', { title: 'X' })).rejects.toThrow(/not found/);
+  });
+
+  it('동시에 저장한 본문과 메타를 모두 보존한다', async () => {
+    const e = await createEntry({ owner_id: OWNER, kind: 'navi' });
+    await Promise.all([
+      updateEntry(e.id, { content: 'x' }),
+      updateEntry(e.id, { meta: { tags: ['예시'] } }),
+    ]);
+    expect(await getEntry(e.id)).toMatchObject({ content: 'x', meta: { tags: ['예시'] } });
+  });
+});
+
+describe('addEntryAiChars', () => {
+  it('양수만 누적하고 기존 메타 키를 보존한다', async () => {
+    const e = await createEntry({ owner_id: OWNER, kind: 'navi', meta: { tags: ['예시'] } });
+    await Queries.addEntryAiChars(e.id, 5);
+    await Queries.addEntryAiChars(e.id, 5);
+    const updated = await getEntry(e.id);
+    expect(updated.meta).toEqual({ tags: ['예시'], ai_chars: 10 });
+    await Queries.addEntryAiChars(e.id, 0);
+    await Queries.addEntryAiChars(e.id, -5);
+    expect(await getEntry(e.id)).toEqual(updated);
+  });
+
+  it('자동 저장과 동시에 실행해도 본문과 AI 글자 수를 모두 보존한다', async () => {
+    const e = await createEntry({ owner_id: OWNER, kind: 'navi' });
+    await Promise.all([
+      updateEntry(e.id, { content: 'x' }),
+      Queries.addEntryAiChars(e.id, 5),
+    ]);
+    expect(await getEntry(e.id)).toMatchObject({ content: 'x', meta: { ai_chars: 5 } });
+  });
+});
+
+describe('setPendingSync', () => {
+  it('업로드 완료와 동시에 저장한 AI 글자 수를 보존한다', async () => {
+    const e = await createEntry({ owner_id: OWNER, kind: 'navi' });
+    await Promise.all([
+      setPendingSync(e.id, 0),
+      Queries.addEntryAiChars(e.id, 5),
+    ]);
+    expect(await getEntry(e.id)).toMatchObject({ pending_sync: 0, meta: { ai_chars: 5 } });
   });
 });
 
