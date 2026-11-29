@@ -31,6 +31,14 @@
 - 검증: `pnpm test scripts/navi-realtime-daemon.test.js scripts/navi-pending.test.js scripts/navi-verify.test.js`. 게시 없는 실제 시험: `node scripts/navi-realtime-daemon.mjs --once <entry_id> --dry-run` (수동 단발만 1시간 대기 생략).
 - 자격증명은 기존 `today/.env.local`, `~/.config/navi-daemon/oauth-token`, Codex 로그인 사용. Sol 프로세스에 DB 키·Claude 토큰을 전달하지 않음.
 
+## AI 편집 데몬
+
+- 실행은 `node scripts/ai-edit-daemon.mjs`. 맥이 켜져 있고 로그인된 상태에서 `scripts/ai-edit-daemon-install.sh`로 등록합니다. Label은 `com.gio.today-ai-edit-daemon`이고 설치 스크립트에 `--print`, `--status`, `--uninstall` 옵션이 있습니다.
+- Supabase 주소(`SUPABASE_URL` 또는 `VITE_SUPABASE_URL`)와 `SUPABASE_SERVICE_ROLE_KEY`는 이 앱의 `.env.local`에서 읽습니다. Claude OAuth 토큰은 `~/.config/navi-daemon/oauth-token`을 같이 씁니다.
+- 기본 설정 폴더는 `~/.config/today-ai-edit`이며 `AI_EDIT_CONFIG_DIR`로 바꿀 수 있습니다. `prompts/<메뉴>.txt`에는 `{{분량}}`과 `{{원문}}`이 각각 하나 이상 있어야 합니다. `ratios.json`에는 일곱 메뉴 이름을 키로 두고 값마다 양수 세 개를 배열로 넣습니다. 폴더 권한은 700, 파일 권한은 600으로 둡니다. 실제 지시문과 비율에는 비공개 편집 자료가 들어가므로 저장소에는 가짜 시험 자료만 둡니다.
+- 수동 시험은 `node scripts/ai-edit-daemon.mjs --once <요청_id> --dry-run`으로 합니다. `pending` 또는 `error` 행을 읽어 세 결과의 공백 제외 글자 수와 걸린 초를 출력합니다. `--dry-run`을 빼면 결과를 저장합니다.
+- 로그 경로는 `~/.local/state/today-ai-edit/stdout.log`와 `stderr.log`입니다. 로그에 요청 ID, 메뉴, 글자 수, 상태, 처리 시간과 실패 사유를 남기며 원문과 결과 본문은 기록에서 제외합니다.
+
 ## 글쓰기 시간·작가 눈금
 
 - 시간 규칙은 `src/features/writingClock.js`(순수 모듈, 시각을 인자로 받음): 글 화면이 열려 있고 창이 앞에 있는 동안 세고, 5분 안에 돌아오면 나가 있던 시간 포함, 무입력 10분이면 멈춤, 자정에 날짜를 나눔. DOM·저장·띠·팝오버 연결은 `writingTime.js`, 작가 눈금은 `writerScale.js`.
