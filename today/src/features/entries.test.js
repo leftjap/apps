@@ -994,6 +994,10 @@ describe('saveArticle — Dexie create/update + .save 갱신', () => {
     expect(row).toBeTruthy();
     expect(row.title).toBe('새 제목');
     expect(row.content).toBe('<p>새 본문</p>');
+    const savedDay = new Date(row.created_at);
+    const key = [savedDay.getFullYear(), savedDay.getMonth() + 1, savedDay.getDate()]
+      .map((n) => String(n).padStart(2, '0')).join('-');
+    expect(row.meta.day_counts).toEqual({ [key]: 3 });
     expect(row.kind).toBe('navi');
     expect(row.owner_id).toBe(OWNER);
     expect(article.dataset.entryId).toBe(row.id);

@@ -15,7 +15,7 @@
  *   - listSharedEntries (Wave 11.7 본격 사용)
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createTodayDB } from './schema.js';
 import {
   Queries,
@@ -222,6 +222,57 @@ describe('addEntryAiChars', () => {
       Queries.addEntryAiChars(e.id, 5),
     ]);
     expect(await getEntry(e.id)).toMatchObject({ content: 'x', meta: { ai_chars: 5 } });
+  });
+});
+
+describe('본문 저장일별 분량', () => {
+  const yesterday = '2026-04-08';
+  const today = '2026-04-09';
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 3, 9, 1));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  async function legacyEntry() {
+    return createEntry({
+      owner_id: OWNER, kind: 'fiction', created_at: new Date(2026, 3, 8, 23).toISOString(),
+      content: '가'.repeat(600),
+    });
+  }
+
+  it('첫 이어 쓰기는 저장 전 분량을 만든 날에 남기고 당일 재저장은 끝값만 바꾼다', async () => {
+    const { id } = await legacyEntry();
+    const first = await updateEntry(id, { content: '가'.repeat(900) });
+    expect(first.meta.day_counts).toEqual({ [yesterday]: 600, [today]: 900 });
+    const second = await updateEntry(id, { content: '가'.repeat(1000) });
+    expect(second.meta.day_counts).toEqual({ [yesterday]: 600, [today]: 1000 });
+  });
+
+  it('제목만 저장하면 전날 글에 당일 기록을 넣지 않는다', async () => {
+    const { id, content } = await legacyEntry();
+    const row = await updateEntry(id, { title: '시험 제목', content });
+    expect(row.meta.day_counts).toBeUndefined();
+  });
+
+  it.each([0, 100])('AI 적용 본문과 글자 수를 한 번에 저장한다 (%i자 제외)', async (aiChars) => {
+    const { id } = await legacyEntry();
+    const content = '나'.repeat(900);
+    await Queries.addEntryAiChars(id, aiChars, { content });
+    expect(await getEntry(id)).toMatchObject({
+      content,
+      meta: { day_counts: { [yesterday]: 600, [today]: 900 - aiChars } },
+    });
+  });
+
+  it.each([false, true])('자동 저장과 같은 날 AI 누적 및 pending 변경을 보존한다 (AI 먼저: %s)', async (aiFirst) => {
+    const e = await createEntry({ ...(await legacyEntry()), id: 'tracked', meta: { day_counts: { [yesterday]: 600 } } });
+    const save = () => updateEntry(e.id, { content: '가'.repeat(900) });
+    const addAi = () => Queries.addEntryAiChars(e.id, 100);
+    await Promise.all([aiFirst ? addAi() : save(), setPendingSync(e.id, 1), aiFirst ? save() : addAi()]);
+    expect(await getEntry(e.id)).toMatchObject({
+      pending_sync: 1, meta: { ai_chars: 100, day_counts: { [yesterday]: 600, [today]: 800 } },
+    });
   });
 });
 

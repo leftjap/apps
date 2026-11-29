@@ -42,7 +42,7 @@ function openResult() {
     '.ai-card__menu': element(), '.ai-card__nav': element(), '.ai-card__page': element(),
     '.ai-card__diff': element(), del: element(), ins: element(), '.ai-card__status': status,
   }, Object.values(actions));
-  const body = { ...element(), isContentEditable: true, contains: (node) => node === body, focus() {} };
+  const body = { ...element(), innerHTML: 'abcdefghij', isContentEditable: true, contains: (node) => node === body, focus() {} };
   const article = element({ '.doc__body': body });
   article.dataset.entryId = entryId;
   body.closest = () => article;
@@ -64,7 +64,10 @@ function openResult() {
   const pointer = { ...element(), matches: true };
   const win = { ...element(), matchMedia: () => pointer, getSelection: () => selection };
   const doc = {
-    ...element(), body: element(), execCommand: vi.fn(() => true),
+    ...element(), body: element(), execCommand: vi.fn((_, __, text) => {
+      body.innerHTML = text;
+      return true;
+    }),
     getElementById: (id) => ({ mainView: main, floatingToolbar: toolbar, aiEditMenu: menu, aiEditCard: card })[id],
   };
   let observeChange;
@@ -125,9 +128,19 @@ describe('AI 편집 카드', () => {
 
     expect(doc.execCommand).toHaveBeenCalledTimes(1);
     expect(sendRequest).toHaveBeenCalledTimes(1);
-    expect(Queries.addEntryAiChars.mock.calls).toEqual([[entryId, 2], [entryId, 2]]);
+    expect(Queries.addEntryAiChars.mock.calls).toEqual([
+      [entryId, 2, { content: result }], [entryId, 2, { content: result }],
+    ]);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(card.setAttribute).toHaveBeenLastCalledWith('aria-hidden', 'true');
+  });
+
+  it('아래에 삽입한 본문도 AI 글자 수와 함께 저장한다', () => {
+    const { click, range } = openResult();
+    range.collapse = vi.fn();
+    click('insert');
+
+    expect(Queries.addEntryAiChars).toHaveBeenCalledWith(entryId, 12, { content: `\n${result}` });
   });
 
   it('잇단 본문 변경 뒤 선택 확인과 카드 위치 계산을 한 번만 한다', () => {

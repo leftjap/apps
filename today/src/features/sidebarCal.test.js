@@ -10,6 +10,7 @@
  *   - buildPagingModel: 범위 라벨 · ‹ title · › 비활성
  */
 import { describe, it, expect, vi } from 'vitest';
+import { Queries } from '../db/queries.js';
 import {
   FULL_CHARS,
   localDayKey,
@@ -22,8 +23,11 @@ import {
   buildPagingModel,
   sumSecondsByDay,
   refreshOnEntryChange,
+  SidebarCal,
 } from './sidebarCal.js';
 import { charCount, sheetCount, countedChars, charsToSheets } from './entries.js';
+import * as writerRuler from './writerRuler.js';
+import { mountWritingTime, render as renderWritingTime } from './writingTime.js';
 
 // 시안 v4 픽스처 — 오늘 = 2026-04-23(목), 창 3.30 ~ 4.26 (작업지시서 동봉 시안 스크립트와 동일)
 const SIAN_TODAY = new Date(2026, 3, 23, 14, 30);
@@ -123,6 +127,138 @@ describe('aggregateEntriesByDay — 일 단위 귀속 (§7)', () => {
     const agg = aggregateEntriesByDay(rows, ME);
     expect(agg.get('2026-4-16').rows.map((r) => r.content)).toEqual(['가', '나']);
   });
+
+  it('첫날 3매, 다음 날은 마지막 저장에 따라 1.5매에서 2매가 된다', () => {
+    const row = {
+      owner_id: ME, kind: 'fiction', created_at: '2026-04-08T23:00:00',
+      meta: { day_counts: { '2026-04-09': 900, '2026-04-08': 600 } },
+    };
+    const day = (date) => [new Date(2026, 3, date)];
+    const first = aggregateEntriesByDay([row], ME);
+    expect(computeSummary(first, day(8)).totalText).toBe('3');
+    expect(computeSummary(first, day(9)).totalText).toBe('1.5');
+    row.meta.day_counts['2026-04-09'] = 1000;
+    expect(computeSummary(aggregateEntriesByDay([row], ME), day(9)).totalText).toBe('2');
+  });
+
+  it('분량이 줄어든 날은 목록에서 빼고 그다음 날은 줄어든 값부터 센다', () => {
+    const row = {
+      owner_id: ME, kind: 'fiction', created_at: '2026-04-07T12:00:00',
+      meta: { day_counts: { '2026-04-07': 600, '2026-04-08': 400, '2026-04-10': 700 } },
+    };
+    const agg = aggregateEntriesByDay([row], ME);
+    expect(agg.get('2026-4-8')?.chars || 0).toBe(0);
+    expect(agg.get('2026-4-8')?.rows || []).toEqual([]);
+    expect(agg.get('2026-4-9')?.chars || 0).toBe(0);
+    expect(agg.get('2026-4-10')).toMatchObject({ chars: 300, rows: [row] });
+  });
+});
+
+it('선택한 종류로 달력을 바로 다시 그리고 가계부에서는 기존 집계를 쓴다', async () => {
+  const owner_id = 'test-user';
+  const fiction = { id: 'f', kind: 'fiction', owner_id, title: '시험 소설', created_at: '2026-04-08T12:00:00',
+    content: '가'.repeat(900), meta: { day_counts: { '2026-04-08': 600, '2026-04-09': 900 } } };
+  const nextFiction = { id: 'f2', kind: 'fiction', owner_id, title: '다른 시험 소설',
+    created_at: '2026-04-09T10:00:00', content: '가'.repeat(200) };
+  const navi = { id: 'n', kind: 'navi', owner_id, created_at: '2026-04-09T12:00:00', content: '가'.repeat(400) };
+  const partner = { ...navi, id: 'p', owner_id: 'test-partner' };
+  let category = 'fiction';
+  let changeCategory;
+  const observe = vi.fn();
+  const navItems = ['fiction', 'navi', 'expense'].map((category) => ({ dataset: { category } }));
+  let article = null;
+  let openStats;
+  const grid = { cells: [], set innerHTML(_) { this.cells = []; }, appendChild(cell) { this.cells.push(cell); },
+    querySelector(s) { return this.cells.find((cell) => s === `[data-date="${cell.dataset.date}"]`); },
+    addEventListener: (_, fn) => { grid.click = fn; } };
+  const total = {};
+  const average = {};
+  const popoverSum = {};
+  const popoverList = {};
+  const popoverClicks = [];
+  const popover = {
+    querySelector: (s) => ({ '.exp-day-detail__sum': popoverSum, '.expense-list': popoverList })[s],
+    addEventListener: (_, fn) => popoverClicks.push(fn), classList: { add() {}, remove() {} }, setAttribute() {},
+  };
+  const strip = { addEventListener: (_, fn) => { openStats = fn; }, setAttribute() {} };
+  const doc = {
+    body: { classList: { contains: () => false } }, addEventListener() {},
+    createElement: () => ({ dataset: {}, style: {} }),
+    querySelector: (s) => s === '#mainView article.doc' ? article : navItems.find((item) => item.dataset.category === category),
+    querySelectorAll: (s) => s === '.sb__item[data-category]' ? navItems : [],
+    getElementById: (id) => ({
+      sbCalGrid: grid, sbCalSumTotal: total, sbCalSumAvg: average, sbCalDayPopover: popover, writeStrip: strip,
+    })[id],
+  };
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', { addEventListener() {} });
+  vi.stubGlobal('localStorage', { getItem: () => 'test-device' });
+  vi.stubGlobal('MutationObserver', class {
+    constructor(callback) { changeCategory ||= callback; }
+    observe(target, options) { observe(target, options); }
+  });
+  vi.stubGlobal('todaySidebarCal', undefined);
+  vi.stubGlobal('todayWritingTime', undefined);
+  vi.spyOn(Queries, 'listEntries').mockImplementation(async (kind) =>
+    [fiction, nextFiction, navi, partner].filter((r) => r.kind === kind));
+  vi.spyOn(Queries, 'listWritingTime').mockResolvedValue([{ day: '2026-04-09', seconds: 120 }]);
+  vi.spyOn(writerRuler, 'renderRuler').mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval'] });
+  vi.setSystemTime(new Date(2026, 3, 9, 14));
+  const cell = (key) => grid.cells.find((x) => x.dataset.date === key);
+  try {
+    SidebarCal.mountSidebarCal({ id: owner_id });
+    await SidebarCal.refresh();
+    for (const item of navItems) {
+      expect(observe).toHaveBeenCalledWith(item, { attributes: true, attributeFilter: ['class'] });
+    }
+    expect(total.textContent).toBe('5.5');
+    expect(average.textContent).toBe('2.8');
+    expect(cell('2026-4-8').title).toBe('4월 8일 · 600자');
+    expect(cell('2026-4-9').title).toBe('오늘 · 500자 · 2분');
+    grid.click({ target: { closest: () => cell('2026-4-9') } });
+    expect(popoverSum.innerHTML).toContain('500자');
+    expect(popoverList.innerHTML).toContain('1.5매');
+    expect(popoverList.innerHTML).toContain('다른 시험 소설');
+
+    const previousCell = cell('2026-4-8');
+    const todayCell = cell('2026-4-9');
+    mountWritingTime({ id: owner_id });
+    article = { dataset: { entryId: fiction.id }, querySelector: () => ({ innerHTML: '가'.repeat(1000) }) };
+    renderWritingTime();
+    expect(cell('2026-4-8')).toBe(previousCell);
+    expect(cell('2026-4-9')).toBe(todayCell);
+    expect(todayCell.title).toBe('오늘 · 600자 · 2분');
+    expect(total.textContent).toBe('6');
+    expect(average.textContent).toBe('3.0');
+    openStats();
+    expect(popoverSum.innerHTML).toBe('<b>3매</b> · 2분');
+    expect(popoverList.innerHTML).toContain('오늘 · 3매 · 2분');
+    expect(popoverList.innerHTML).toContain('다른 시험 소설');
+    for (const click of popoverClicks) {
+      click({ target: { closest: (s) => s === '[data-ws-day]' ? { dataset: { wsDay: '2026-4-8' } } : null } });
+    }
+    expect(popoverList.innerHTML).toContain('시험 소설');
+    expect(popoverList.innerHTML).not.toContain('다른 시험 소설');
+    article = null;
+    renderWritingTime();
+    expect(cell('2026-4-9')).toBe(todayCell);
+    expect(todayCell.title).toBe('오늘 · 500자 · 2분');
+
+    category = 'navi';
+    changeCategory();
+    expect(total.textContent).toBe('2');
+    expect(cell('2026-4-9').title).toBe('오늘 · 400자 · 2분');
+
+    category = 'expense';
+    changeCategory();
+    expect(total.textContent).toBe('7.5');
+    expect(cell('2026-4-8').title).toBe('4월 8일 · 900자');
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('computeSummary — 합계 행 (§6·§11)', () => {

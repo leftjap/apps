@@ -5,18 +5,17 @@
  *  - 창이 앞에 있는지: visibilitychange + window blur/focus (Mac 에서 다른 앱으로 가면
  *    visibilitychange 가 뜨지 않는다). pagehide·숨김 시 바로 저장.
  *  - 쌓인 시간은 1분마다 Dexie 에 저장(Queries.addWritingSeconds) → 기존 동기화 경로로 업로드.
- *  - 띠·팝오버 숫자는 사이드바 캘린더 집계(SidebarCal.getDayData)를 쓰고, 지금 열린 글이
- *    오늘 만든 글이면 그 글만 화면의 지금 글자수(charCount(.doc__body.innerHTML))로 바꿔 센다
- *    (저장 전에도 한 줄·본문 자가 타자를 따라오게).
+ *  - 띠·팝오버·달력은 공통 집계를 쓰고, 지금 열린 글의 오늘 분량은 저장 전에도 화면을 따라 센다.
  *  - 본문 자는 writerRuler.js, 한 줄·창 문구는 writingStats.js.
  */
 import { Queries } from '../db/queries.js';
 import {
-  createClock, onInput, setWriting, setFront, advance, drain, restore, formatDuration,
+  createClock, onInput, setWriting, setFront, advance, drain, restore, formatDuration, isoDay,
 } from './writingClock.js';
 import { fmtSheets, writerProgress } from './writerScale.js';
-import { CAL_KINDS, charCount, charsToSheets, countedChars, getCurrentKind } from './entries.js';
-import { SidebarCal, localDayKey, KIND_LABEL } from './sidebarCal.js';
+import { CAL_KINDS, getCurrentKind } from './entries.js';
+import { charCount, charsToSheets, countedChars, charsBeforeDay } from './entryVolume.js';
+import { SidebarCal, calendarKind, localDayKey, KIND_LABEL } from './sidebarCal.js';
 import { renderRuler, clearRuler, charAt } from './writerRuler.js';
 import { statusHtml, statusAria, popoverHtml, bestBefore, lastWrittenBefore } from './writingStats.js';
 
@@ -113,35 +112,34 @@ function dayModel(date, agg, secs) {
     sheets: charsToSheets(slot?.chars || 0),
     seconds: secs.get(key) || 0,
     rows: (slot?.rows || []).map((r) => ({
-      id: r.id, title: r.title, kindLabel: KIND_LABEL[r.kind] || r.kind, sheets: charsToSheets(countedChars(r)),
+      id: r.id, title: r.title, kindLabel: KIND_LABEL[r.kind] || r.kind, sheets: charsToSheets(slot.rowChars.get(r.id)),
     })),
   };
 }
 
 /**
- * 오늘 글자수 — 집계값에서, 지금 열린 글이 오늘 만든 글이면 그 글만 화면의 지금 글자수로 바꾼다.
+ * 오늘 글자수 — 지금 열린 글의 저장된 오늘 분량을 화면의 오늘 분량으로 바꾼다.
  * @returns {{ todayChars, docChars, isTodayDoc, article, body }}
  */
-export function liveToday(doc, agg, now = new Date(), newDocDays = _newDocDays) {
+export function liveToday(doc, { agg, rows }, now = new Date(), newDocDays = _newDocDays) {
   const todayKey = localDayKey(now);
   const slot = agg.get(todayKey);
   const base = slot?.chars || 0;
   const article = doc.querySelector('#mainView article.doc');
   const body = article?.querySelector('.doc__body') || null;
   const id = article?.dataset.entryId || '';
-  const saved = slot?.rows.find((r) => r.id === id) || null;
-  // 새 글: 아직 저장 전이거나, 방금 처음 저장돼 집계에 아직 없는 글 (만든 날이 오늘일 때만).
-  // 집계가 따라온 뒤 다른 날(created_at 기준)에 들어 있으면 오늘 글이 아니다 (자정을 넘긴 첫 저장).
-  const inOtherDay = () => [...agg.values()].some((s) => s !== slot && s.rows.some((r) => r.id === id));
-  const isNew = !!body && CAL_KINDS.includes(getCurrentKind(doc))
-    && (!id || id.startsWith('new-') || (!saved && newDocDays.get(id) === todayKey && !inOtherDay()));
-  const isTodayDoc = !!body && article.dataset.readOnly !== '1' && (!!saved || isNew);
+  const kind = calendarKind(getCurrentKind(doc));
+  const saved = rows.get(id);
+  const isNew = !!body && CAL_KINDS.includes(kind)
+    && (!id || id.startsWith('new-') || (!saved && newDocDays.get(id) === todayKey));
+  const isTodayDoc = !!body && CAL_KINDS.includes(kind) && article.dataset.readOnly !== '1' && (!!saved || isNew);
   if (!isTodayDoc) return { todayChars: base, docChars: 0, skipChars: 0, isTodayDoc: false, article, body };
-  // AI 가 늘린 글자(meta.ai_chars)는 countedChars 처럼 뺀다. 본문 어디에 있는지 모르므로 자는 글 앞에서부터 건너뛴다.
   const domChars = charCount(body.innerHTML);
-  const docChars = countedChars({ content: body.innerHTML, meta: saved?.meta });
+  const inKind = !saved?.kind || calendarKind(saved.kind) === kind;
+  const before = saved ? charsBeforeDay(saved, isoDay(now)) : 0;
+  const docChars = inKind ? Math.max(0, countedChars({ content: body.innerHTML, meta: saved?.meta }) - before) : 0;
   return {
-    todayChars: base - (saved ? countedChars(saved) : 0) + docChars,
+    todayChars: base - (slot?.rowChars.get(id) || 0) + docChars,
     docChars, skipChars: domChars - docChars, isTodayDoc, article, body,
   };
 }
@@ -241,11 +239,14 @@ export function render(doc = (typeof document !== 'undefined' ? document : null)
   const article = doc.querySelector('#mainView article.doc');
   if (!writing) {
     clearRuler(article);
+    SidebarCal.renderToday(doc);
     return;
   }
-  const { agg, secs } = SidebarCal.getDayData();
+  const data = SidebarCal.getDayData(doc);
+  const { agg, secs } = data;
   const now = new Date();
-  const live = liveToday(doc, agg, now);
+  const live = liveToday(doc, data, now);
+  SidebarCal.renderToday(doc, now, live);
   const sheets = charsToSheets(live.todayChars);
   const seconds = secs.get(localDayKey(now)) || 0;
   const best = bestBefore(allDays(agg, secs), now);
@@ -293,12 +294,10 @@ export function render(doc = (typeof document !== 'undefined' ? document : null)
 
 /** 최근 7일 창 — selectedKey 는 막대를 누른 날 (기본 오늘). */
 function openStats(selectedKey) {
-  const { agg, secs } = SidebarCal.getDayData();
   const now = new Date();
+  const { agg, secs } = SidebarCal.getDisplayDayData(document, now);
   const days = Array.from({ length: 7 }, (_, i) =>
     dayModel(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i), agg, secs));
-  // 오늘은 한 줄과 같은 숫자 (저장 전 글자 포함)
-  days[0].sheets = charsToSheets(liveToday(document, agg, now).todayChars);
   const all = allDays(agg, secs);
   const best = bestBefore(all, now);
   const last = lastWrittenBefore(all, days[1].date);
@@ -381,7 +380,7 @@ export function mountWritingTime(user) {
   _clock = createClock(user.id); // 사용자 전환 시 이전 사용자 시간 섞임 방지
   _deviceId = getDeviceId();
   installHandlers();
-  globalThis.todayWritingTime = { render };
+  globalThis.todayWritingTime = { render, liveToday };
   step(setFront, isFront(), Date.now());
   _writing = isWritingView();
   step(setWriting, _writing, Date.now());

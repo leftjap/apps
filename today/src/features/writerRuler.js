@@ -175,9 +175,9 @@ export function clearRuler(article) {
  * 자 그리기.
  * @param {{ article: Element, body: Element, view: Element, todayChars: number, docChars: number,
  *           best?: number, justPassed?: number|null, skipChars?: number }} o
- *   todayChars: 오늘 글자수(이 글의 지금 글자수 포함), docChars: 이 글의 지금 글자수 (countedChars — AI 글자 뺌),
+ *   todayChars: 오늘 글자수(이 글의 오늘 글자수 포함), docChars: 이 글의 오늘 글자수,
  *   best: 오늘 이전 최고 매수, justPassed: 방금 넘은 작가의 매수(4초 동안),
- *   skipChars: 화면에는 있지만 세지 않는 글자(AI 가 늘린 글자). 어디에 있는지 모르므로 글 앞에서부터 건너뛴다.
+ *   skipChars: 글 앞에서 건너뛸 이전 분량과 AI 글자 수.
  * @returns {{ mode: string, ahead: number }}
  */
 export function renderRuler({ article, body, view, todayChars, docChars, best = 0, justPassed = null, skipChars = 0 }) {
@@ -195,7 +195,7 @@ export function renderRuler({ article, body, view, todayChars, docChars, best = 
   const mode = rulerMode(space);
   layer.dataset.mode = mode;
 
-  // 세는 글자 번호 → 화면 글자 번호 (AI 글자 skipChars 만큼 뒤로)
+  // 세는 글자 번호 → 화면 글자 번호 (이전 분량과 AI 글자만큼 뒤로)
   const counted = rulerTargets({ todayChars, docChars, best });
   const targets = counted.map((t) => ({ ...t, at: t.at + skipChars }));
   const next = targets.find((t) => t.isNext) || null;
@@ -207,6 +207,7 @@ export function renderRuler({ article, body, view, todayChars, docChars, best = 
   const wanted = [...new Set([
     ...targets.map((t) => t.at), ...marks.map((m) => m.at),
     ...bands.flatMap((b) => [b.from, b.to]),
+    ...(skipChars && docChars ? [skipChars + 1] : []),
   ].filter((a) => a >= 1 && a <= domChars))].sort((a, b) => a - b);
   const m = measure(article, body, wanted);
 
@@ -269,8 +270,10 @@ export function renderRuler({ article, body, view, todayChars, docChars, best = 
       fill.className = 'wr-fill';
       layer.prepend(fill);
     }
-    fill.style.top = px(railTop);
-    fill.style.height = px(lastBottom - railTop);
+    const firstToday = m.ys.get(skipChars + 1);
+    const fillTop = skipChars ? (firstToday == null ? lastBottom : firstToday - m.lh / 2) : railTop;
+    fill.style.top = px(fillTop);
+    fill.style.height = px(lastBottom - fillTop);
   }
   return { mode, ahead };
 }

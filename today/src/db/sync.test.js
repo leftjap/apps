@@ -13,6 +13,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createTodayDB } from './schema.js';
+import { updateEntry } from './queries.js';
 
 let mockSupabase = null;
 
@@ -155,6 +156,53 @@ describe('pushEntry — 메타 업로드', () => {
     expect(await Sync.pushEntry(id)).toEqual({ id, status: 'ok' });
     expect(from).toHaveBeenCalledWith('today_entries');
     expect(upsert).toHaveBeenCalledWith({ id, meta: { ai_chars: 5 } }, { onConflict: 'id' });
+  });
+
+  it('본문을 저장한 로컬 행의 날짜별 분량을 업로드한다', async () => {
+    const upsert = vi.fn().mockResolvedValue({ error: null });
+    mockSupabase = { from: () => ({ upsert }) };
+    globalThis.todayDB = createTodayDB('today_sync_day_counts_test');
+    const id = '11111111-2222-3333-4444-555555555555';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 3, 9, 1));
+    try {
+      await globalThis.todayDB.entries.put({
+        id, created_at: new Date(2026, 3, 8, 23).toISOString(), content: '가'.repeat(600),
+      });
+      await updateEntry(id, { content: '가'.repeat(900) });
+
+      expect(await Sync.pushEntry(id)).toEqual({ id, status: 'ok' });
+      expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+        id, meta: { day_counts: { '2026-04-08': 600, '2026-04-09': 900 } },
+      }), { onConflict: 'id' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('realtime으로 받은 당일 기록이나 기록 없는 행을 그 상태로 반영한다', async () => {
+    let receive;
+    const channel = {
+      on(_, filter, handler) {
+        if (filter.table === 'today_entries') receive = handler;
+        return this;
+      },
+      subscribe() { return this; },
+    };
+    mockSupabase = { channel: () => channel, removeChannel() {} };
+    globalThis.todayDB = createTodayDB('today_sync_realtime_day_counts_test');
+    const entries = globalThis.todayDB.entries;
+    const created_at = new Date(2026, 3, 8, 23).toISOString();
+    const meta = { day_counts: { '2026-04-08': 600, '2026-04-09': 900 } };
+    try {
+      expect(Sync.startRealtime()).toEqual({ ok: true });
+      receive({ eventType: 'UPDATE', new: { id: 'tracked', created_at, content: '나', meta } });
+      receive({ eventType: 'INSERT', new: { id: 'legacy', created_at, content: '가', meta: {} } });
+      expect((await entries.get('tracked')).meta).toEqual(meta);
+      expect((await entries.get('legacy')).meta).toEqual({});
+    } finally {
+      Sync.stopRealtime();
+    }
   });
 });
 

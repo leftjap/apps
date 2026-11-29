@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  charWeight, rulerMode, charAt, rulerTargets, sheetMarks, bandRanges,
+  charWeight, rulerMode, charAt, rulerTargets, sheetMarks, bandRanges, renderRuler,
 } from './writerRuler.js';
 import { charCount, charsToSheets } from './entries.js';
 import { writerProgress } from './writerScale.js';
@@ -78,4 +78,38 @@ describe('sheetMarks · bandRanges', () => {
     ]);
     expect(bandRanges({ todayChars: 100, docChars: 100 })).toEqual([]);
   });
+});
+
+it('채움이 이전 글자 다음 줄부터 시작한다', () => {
+  const fill = { style: {} };
+  const layer = {
+    dataset: {}, children: [fill],
+    querySelector: (s) => s === ':scope > .wr-fill' ? fill : null,
+    insertAdjacentHTML() {},
+  };
+  const article = {
+    style: {}, ownerDocument: {}, querySelector: () => layer,
+    getBoundingClientRect: () => ({ top: 0 }),
+  };
+  const node = { data: '가'.repeat(30) };
+  let i = 0;
+  const doc = {
+    createRange: () => ({
+      setStart(_, index) { i = index; }, setEnd() {}, selectNodeContents() {},
+      getBoundingClientRect: () => ({ top: Math.floor(i / 10) * 20, height: 20 }),
+      getClientRects: () => [],
+    }),
+    createTreeWalker: () => {
+      let next = node;
+      return { nextNode: () => { const current = next; next = null; return current; } };
+    },
+    defaultView: { getComputedStyle: () => ({ lineHeight: '20', fontSize: '16' }) },
+  };
+  const body = { ownerDocument: doc, clientWidth: 160, getBoundingClientRect: () => ({ left: 160, top: 0 }) };
+  const view = { clientHeight: 400, getBoundingClientRect: () => ({ left: 0 }) };
+  renderRuler({ article, body, view, todayChars: 10, docChars: 10, skipChars: 20 });
+  expect(fill.style).toEqual({ top: '40px', height: '20px' });
+
+  renderRuler({ article, body, view, todayChars: 0, docChars: 0, skipChars: 30 });
+  expect(fill.style.height).toBe('0px');
 });

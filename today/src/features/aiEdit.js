@@ -238,7 +238,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     state.error = '';
     renderCard();
     try {
-      await Queries.addEntryAiChars(state.entryId, state.addedChars);
+      await Queries.addEntryAiChars(state.entryId, state.addedChars, { content: state.body.innerHTML });
     } catch (_) {
       state.request?.cancel();
       if (active === state) {

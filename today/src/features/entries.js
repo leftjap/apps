@@ -14,7 +14,9 @@
 import { Queries } from '../db/queries.js';
 import { Sync } from '../db/sync.js';
 import { supabase } from '../services/supabase.js';
-import { countNonSpace } from './aiEditRules.js';
+import { htmlToText, charCount, charsToSheets, countedChars } from './entryVolume.js';
+
+export { charCount, charsToSheets, countedChars } from './entryVolume.js';
 
 let _categoryObserver = null;
 let _onCategoryChange = null;
@@ -798,7 +800,7 @@ export async function saveArticle(article, user, kind) {
   try {
     let row;
     if (!id || id.startsWith('new-')) {
-      row = await Queries.createEntry({ owner_id: user.id, kind, title, content });
+      row = await Queries.createEntry({ owner_id: user.id, kind, title, content }, { trackDay: true });
       article.dataset.entryId = row.id;
       // 새 글 article 은 wrapNewArticle 이 만들어 renderDocFromRow 를 안 거친다 →
       // 여기서 공유 URL 을 채워야 저장 직후 공유 버튼이 동작 (createEntry 가 kind_number 부여).
@@ -2436,28 +2438,8 @@ export function getActiveMainView() {
   return _activeMainView;
 }
 
-function htmlToText(html) {
-  return String(html ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
-// 사이드바 캘린더(sidebarCal.js)가 재사용 — 작업지시서 §7 "새 계산기 작성 금지"
-export function charCount(html) {
-  return countNonSpace(htmlToText(html));
-}
-
 export function sheetCount(html) {
   return charsToSheets(charCount(html));
-}
-
-// 분량(매수)에 넣는 글자수 — AI 가 늘린 글자는 뺀다.
-export function countedChars(row) {
-  const aiChars = row?.meta?.ai_chars;
-  const excluded = Number.isInteger(aiChars) && aiChars > 0 ? aiChars : 0;
-  return Math.max(0, charCount(row?.content) - excluded);
-}
-
-export function charsToSheets(chars) {
-  return Math.round((chars / 200) * 10) / 10;
 }
 
 function makeExcerpt(html, max = 80) {

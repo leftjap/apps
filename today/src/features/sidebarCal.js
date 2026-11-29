@@ -3,7 +3,7 @@
  *
  * 책임:
  *  - rolling 4주 창 계산 (마지막 행 = 오늘 포함 주 · 월요일 시작 · 28칸 고정)
- *  - IndexedDB entries 집계 (CAL_KINDS 4종, created_at 로컬 날짜 귀속, 파트너 제외 §10-3)
+ *  - IndexedDB entries 집계 (고른 글 종류의 날짜별 분량, 파트너 제외 §10-3)
  *  - mocks `.sb__cal` 셸 렌더 (헤더 범위·페이징, 날짜 그리드, 합계 행)
  *  - 셀 클릭: 1편 → 바로 열기 / 2편+ → 일자 팝오버 (#expDayPopover 문법 재사용 §5)
  *  - 렌더 갱신 시점 (§7): 앱 시작(mount + post-sync), 글 저장/삭제 후
@@ -13,7 +13,8 @@
  * 창 상태(_offset)는 세션 내 유지, 리로드 시 현재 창으로 초기화 (§3).
  */
 import { Queries } from '../db/queries.js';
-import { CAL_KINDS, countedChars, charsToSheets, openEntryByRow, escapeHtml } from './entries.js';
+import { CAL_KINDS, getCurrentKind, openEntryByRow, escapeHtml } from './entries.js';
+import { countedChars, charsToSheets, entryCreatedDay, entryDayCounts } from './entryVolume.js';
 import { formatDuration } from './writingClock.js';
 
 // §10-4 — 농도 수식 상한 기준 글자수 (실데이터 분포 확인 후 조정 가능, 상수로만)
@@ -22,13 +23,15 @@ export const FULL_CHARS = 800;
 const WINDOW_DAYS = 28;
 const DOW_KO = ['일', '월', '화', '수', '목', '금', '토'];
 export const KIND_LABEL = Object.freeze({
-  navi: '오늘의 네비', fiction: '팬케이크', blog: '블로그', memo: '메모',
+  navi: '오늘의 네비', soyoun_navi: '오늘의 네비', fiction: '팬케이크', blog: '블로그', memo: '메모',
 });
 
 let _user = null;
 let _offset = 0; // 0 = 현재 창, -1 = 지난 4주 … (미래 창 없음 — 최대 0)
-let _agg = new Map();
+let _aggs = new Map();
+let _rows = new Map();
 let _secs = new Map(); // dayKey → 그날 쓴 시간(초, 모든 기기 합)
+let _refreshId = 0;
 let _renderedDayKey = null; // 자정 감지 — 렌더 시점의 로컬 날짜 키
 let _installed = false;
 
@@ -39,6 +42,14 @@ let _installed = false;
 /** 로컬 날짜 키 — 'YYYY-M-D' (§7: created_at 의 로컬 날짜 기준, 타임존 별도 처리 없음). */
 export function localDayKey(d) {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function calendarDayKey(iso) {
+  return iso.split('-').map(Number).join('-');
+}
+
+export function calendarKind(kind) {
+  return kind === 'soyoun_navi' ? 'navi' : kind;
 }
 
 function atMidnight(d) {
@@ -67,29 +78,40 @@ export function alphaOf(chars) {
 }
 
 /**
- * 일 단위 집계 (§7): created_at 로컬 날짜 귀속, 하루 여러 편 글자수 합산.
+ * 일 단위 집계 (§7): 저장일별 순증가분을 합산. 가계부에서는 기존 만든 날 집계를 쓴다.
  * 파트너 소유 행 제외 (§10-3). deleted_at 필터는 Queries.listEntries 가 담당.
  * @returns Map<dayKey, { chars, rows[] (created_at 오름차순) }>
  */
-export function aggregateEntriesByDay(rows, userId) {
+export function aggregateEntriesByDay(rows, userId, legacy = false) {
   const agg = new Map();
   for (const r of rows || []) {
     if (!r || r.owner_id !== userId) continue;
-    const d = r.created_at ? new Date(r.created_at) : null;
-    if (!d || Number.isNaN(d.getTime())) continue;
-    const key = localDayKey(d);
-    let slot = agg.get(key);
-    if (!slot) {
-      slot = { chars: 0, rows: [] };
-      agg.set(key, slot);
+    const created = legacy && entryCreatedDay(r);
+    const counts = legacy ? (created ? { [created]: countedChars(r) } : {}) : entryDayCounts(r);
+    let previous = 0;
+    for (const day of Object.keys(counts).sort()) {
+      const chars = Math.max(0, counts[day] - previous);
+      previous = counts[day];
+      if (!legacy && chars === 0) continue;
+      const key = calendarDayKey(day);
+      let slot = agg.get(key);
+      if (!slot) {
+        slot = { chars: 0, rows: [], rowChars: new Map() };
+        agg.set(key, slot);
+      }
+      slot.chars += chars;
+      slot.rows.push(r);
+      slot.rowChars.set(r.id, chars);
     }
-    slot.chars += countedChars(r);
-    slot.rows.push(r);
   }
   for (const slot of agg.values()) {
-    slot.rows.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+    slot.rows.sort(byCreated);
   }
   return agg;
+}
+
+function byCreated(a, b) {
+  return (a.created_at || '').localeCompare(b.created_at || '');
 }
 
 /** 글쓰기 시간 행(기기별) → Map<dayKey, 초>. day 는 'YYYY-MM-DD' (로컬 날짜). */
@@ -97,8 +119,7 @@ export function sumSecondsByDay(rows) {
   const m = new Map();
   for (const r of rows || []) {
     if (!r?.day) continue;
-    const [y, mo, d] = r.day.split('-').map(Number);
-    const key = `${y}-${mo}-${d}`;
+    const key = calendarDayKey(r.day);
     m.set(key, (m.get(key) || 0) + (r.seconds || 0));
   }
   return m;
@@ -176,20 +197,11 @@ export function buildPagingModel(today, offset = 0) {
 // 데이터 로드 + 렌더
 // ───────────────────────────────────────────────────────────────────────────
 
-async function loadAgg() {
-  const lists = await Promise.all(CAL_KINDS.map((k) => Queries.listEntries(k)));
-  return aggregateEntriesByDay(lists.flat(), _user.id);
-}
-
-async function loadSecs() {
-  return sumSecondsByDay(await Queries.listWritingTime(_user.id));
-}
-
-function render(doc = (typeof document !== 'undefined' ? document : null)) {
+function render(doc = (typeof document !== 'undefined' ? document : null), today = new Date(), live) {
   if (!doc) return false;
   const grid = doc.getElementById('sbCalGrid');
   if (!grid) return false;
-  const today = new Date();
+  const { agg, secs } = getDisplayDayData(doc, today, live);
   const { days } = computeWindow(today, _offset);
   const paging = buildPagingModel(today, _offset);
 
@@ -209,32 +221,63 @@ function render(doc = (typeof document !== 'undefined' ? document : null)) {
 
   grid.innerHTML = '';
   for (const day of days) {
-    const m = buildCellModel(day, today, _agg, _secs);
+    const m = buildCellModel(day, today, agg, secs);
     const el = doc.createElement('div');
-    el.className = `sb__cal-cell is-${m.state}${m.m1 ? ' is-m1' : ''}`;
+    updateCellState(el, m);
     el.textContent = m.label;
-    if (m.title) el.title = m.title;
     if (m.alpha != null) el.style.background = `rgba(217,119,87,${m.alpha.toFixed(3)})`; // --crail-base RGB (§5)
     if (m.state !== 'future') el.dataset.date = localDayKey(day);
     grid.appendChild(el);
   }
 
-  const { totalText, avgText } = computeSummary(_agg, days);
+  renderSummary(doc, agg, days);
+  _renderedDayKey = localDayKey(today);
+  return true;
+}
+
+function updateCellState(el, m) {
+  const className = `sb__cal-cell is-${m.state}${m.m1 ? ' is-m1' : ''}`;
+  if (el.className !== className) el.className = className;
+  if (m.title && el.title !== m.title) el.title = m.title;
+}
+
+function renderToday(doc, today = new Date(), live) {
+  const key = localDayKey(today);
+  if (key !== _renderedDayKey) return render(doc, today, live);
+  const cell = doc.getElementById('sbCalGrid')?.querySelector(`[data-date="${key}"]`);
+  if (!cell) return false;
+  const { agg, secs } = getDisplayDayData(doc, today, live);
+  updateCellState(cell, buildCellModel(atMidnight(today), today, agg, secs));
+  renderSummary(doc, agg, computeWindow(today, _offset).days);
+  return true;
+}
+
+function renderSummary(doc, agg, days) {
+  const { totalText, avgText } = computeSummary(agg, days);
   const totalEl = doc.getElementById('sbCalSumTotal');
   if (totalEl) totalEl.textContent = totalText;
   const avgEl = doc.getElementById('sbCalSumAvg');
   if (avgEl) avgEl.textContent = avgText;
-
-  _renderedDayKey = localDayKey(today);
-  return true;
 }
 
 /** 전체 갱신 — Dexie 재집계 + 렌더. entries.js 가 저장/삭제 후 동적 lookup 으로 호출 (§7). */
 export async function refreshSidebarCal() {
   if (!_user?.id) return false;
+  const request = ++_refreshId;
+  const userId = _user.id;
   try {
-    _agg = await loadAgg();
-    _secs = await loadSecs();
+    const [lists, times] = await Promise.all([
+      Promise.all([...CAL_KINDS, 'soyoun_navi'].map((kind) => Queries.listEntries(kind))),
+      Queries.listWritingTime(userId),
+    ]);
+    if (request !== _refreshId) return false;
+    const rows = lists.flat().filter((row) => row.owner_id === userId);
+    _rows = new Map(rows.map((row) => [row.id, row]));
+    _aggs = new Map(CAL_KINDS.map((kind) => [
+      kind, aggregateEntriesByDay(rows.filter((row) => calendarKind(row.kind) === kind), userId),
+    ]));
+    _aggs.set('expense', aggregateEntriesByDay(rows.filter((row) => CAL_KINDS.includes(row.kind)), userId, true));
+    _secs = sumSecondsByDay(times);
   } catch (e) {
     console.warn('[sidebarCal] 집계 실패:', e?.message || e);
     return false;
@@ -264,8 +307,32 @@ export function refreshOnEntryChange(payload, userId = _user?.id, refresh = refr
 }
 
 /** 글쓰기 띠(writingTime.js)가 쓰는 날짜별 분량·시간 (같은 집계를 재사용). */
-export function getDayData() {
-  return { agg: _agg, secs: _secs };
+export function getDayData(doc = (typeof document !== 'undefined' ? document : null)) {
+  const kind = doc ? calendarKind(getCurrentKind(doc)) : null;
+  const agg = _aggs.get(kind) || _aggs.get('expense') || new Map();
+  return { agg, secs: _secs, rows: _rows };
+}
+
+export function getDisplayDayData(doc, today, live) {
+  const data = getDayData(doc);
+  const current = live ?? globalThis.todayWritingTime?.liveToday?.(doc, data, today);
+  if (!current?.isTodayDoc) return data;
+  const key = localDayKey(today);
+  const id = current.article.dataset.entryId;
+  const slot = data.agg.get(key);
+  if (current.todayChars === (slot?.chars || 0) && current.docChars === (slot?.rowChars.get(id) || 0)) return data;
+  const rows = (slot?.rows || []).filter((row) => row.id !== id);
+  const rowChars = new Map(slot?.rowChars);
+  rowChars.delete(id);
+  const row = data.rows.get(id);
+  if (row && current.docChars > 0) {
+    rows.push(row);
+    rows.sort(byCreated);
+    rowChars.set(id, current.docChars);
+  }
+  const agg = new Map(data.agg);
+  agg.set(key, { chars: current.todayChars, rows, rowChars });
+  return { ...data, agg };
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -334,7 +401,7 @@ function openDayPopover(dayKey, slot) {
           <div class="exp-day-row__merchant">${escapeHtml(r.title || '제목 없음')}</div>
           <div class="exp-day-row__meta">${escapeHtml(KIND_LABEL[r.kind] || r.kind)}</div>
         </div>
-        <div class="exp-day-row__amt">${charsToSheets(countedChars(r))}매</div>
+        <div class="exp-day-row__amt">${charsToSheets(slot.rowChars.get(r.id))}매</div>
       </div>
     `).join(''),
   });
@@ -343,7 +410,7 @@ function openDayPopover(dayKey, slot) {
 function handleCellClick(cell) {
   const key = cell?.dataset?.date;
   if (!key) return;
-  const slot = _agg.get(key);
+  const slot = getDisplayDayData(document, new Date()).agg.get(key);
   if (!slot || slot.rows.length === 0) return; // 빈 날·오늘 링 클릭 = no-op (§5·§10-5)
   if (slot.rows.length === 1) {
     openEntry(slot.rows[0]);
@@ -386,10 +453,7 @@ function installHandlers() {
     const rowEl = e.target?.closest?.('[data-cal-entry-id]');
     if (!rowEl) return;
     const id = rowEl.dataset.calEntryId;
-    let row = null;
-    for (const slot of _agg.values()) {
-      row = slot.rows.find((r) => r.id === id) || row;
-    }
+    const row = _rows.get(id);
     closeDayPopover();
     if (row) openEntry(row);
   });
@@ -402,6 +466,19 @@ function installHandlers() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') maybeRefreshForNewDay();
   });
+
+  let kind = getCurrentKind();
+  const kindObserver = new MutationObserver(() => {
+    const next = getCurrentKind();
+    if (next === kind) return;
+    kind = next;
+    closeDayPopover();
+    render();
+    globalThis.todayWritingTime?.render?.();
+  });
+  for (const item of document.querySelectorAll('.sb__item[data-category]')) {
+    kindObserver.observe(item, { attributes: true, attributeFilter: ['class'] });
+  }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -410,6 +487,11 @@ function installHandlers() {
 
 export function mountSidebarCal(user) {
   if (!user?.id) return;
+  if (_user?.id !== user.id) {
+    _aggs = new Map();
+    _rows = new Map();
+    _secs = new Map();
+  }
   _user = user;
   _offset = 0; // 리로드/재마운트 시 현재 창으로 초기화 (§3)
   installHandlers();
@@ -423,5 +505,8 @@ export const SidebarCal = {
   refresh: refreshSidebarCal,
   refreshOnEntryChange,
   getDayData,
+  getDisplayDayData,
+  render,
+  renderToday,
   showDayPopover,
 };

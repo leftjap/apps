@@ -4,8 +4,8 @@
 import { describe, it, expect } from 'vitest';
 import { createClock, setWriting, advance, drain } from './writingClock.js';
 import { saveClock, liveToday, stepJust } from './writingTime.js';
-import { countedChars, charsToSheets } from './entries.js';
-import { localDayKey } from './sidebarCal.js';
+import { charsToSheets } from './entries.js';
+import { aggregateEntriesByDay, localDayKey } from './sidebarCal.js';
 import { rulerTargets } from './writerRuler.js';
 import { writerProgress } from './writerScale.js';
 
@@ -61,42 +61,49 @@ function fakeDoc({ id, html, kind = 'fiction' }) {
     },
   };
 }
-function aggOf(slots) {
-  const agg = new Map();
-  for (const [key, rows] of Object.entries(slots)) {
-    agg.set(key, { chars: rows.reduce((s, r) => s + countedChars(r), 0), rows });
-  }
-  return agg;
+function dayData(rows) {
+  return {
+    agg: aggregateEntriesByDay(rows, 'test-user'),
+    rows: new Map(rows.map((row) => [row.id, row])),
+  };
+}
+
+function dataOf(slots) {
+  return dayData(Object.entries(slots).flatMap(([key, rows]) => {
+    const [y, m, d] = key.split('-').map(Number);
+    const created_at = new Date(y, m - 1, d, 12).toISOString();
+    return rows.map((row) => ({ kind: 'fiction', owner_id: 'test-user', created_at, ...row }));
+  }));
 }
 
 describe('liveToday — AI 가 늘린 글자는 뺀다', () => {
   it('AI 100자를 포함한 600자 글: 한 줄 매수 = 달력 매수(2.5매), 자는 앞 100자를 건너뜀', () => {
     const row = { id: 'e1', content: text(600), meta: { ai_chars: 100 } };
-    const agg = aggOf({ [TODAY]: [row] });
-    const live = liveToday(fakeDoc({ id: 'e1', html: text(600) }), agg, NOW, new Map());
+    const data = dataOf({ [TODAY]: [row] });
+    const live = liveToday(fakeDoc({ id: 'e1', html: text(600) }), data, NOW, new Map());
     expect(live.todayChars).toBe(500);
-    expect(charsToSheets(live.todayChars)).toBe(charsToSheets(agg.get(TODAY).chars));
+    expect(charsToSheets(live.todayChars)).toBe(charsToSheets(data.agg.get(TODAY).chars));
     expect(live.docChars).toBe(500);
     expect(live.skipChars).toBe(100);
   });
   it('넘은 작가가 한 줄과 자에서 같다', () => {
     const row = { id: 'e1', content: text(1240), meta: { ai_chars: 300 } };
-    const agg = aggOf({ [TODAY]: [{ id: 'e0', content: text(100) }, row] });
-    const live = liveToday(fakeDoc({ id: 'e1', html: text(1240) }), agg, NOW, new Map());
+    const data = dataOf({ [TODAY]: [{ id: 'e0', content: text(100) }, row] });
+    const live = liveToday(fakeDoc({ id: 'e1', html: text(1240) }), data, NOW, new Map());
     const done = rulerTargets({ todayChars: live.todayChars, docChars: live.docChars }).filter((t) => t.done).map((t) => t.name);
     expect(done.at(-1)).toBe(writerProgress(charsToSheets(live.todayChars)).reached.name);
   });
   it('ai_chars 가 없거나 0이면 지금과 같다', () => {
     for (const meta of [undefined, {}, { ai_chars: 0 }]) {
       const row = { id: 'e1', content: text(600), meta };
-      const live = liveToday(fakeDoc({ id: 'e1', html: text(650) }), aggOf({ [TODAY]: [row] }), NOW, new Map());
+      const live = liveToday(fakeDoc({ id: 'e1', html: text(650) }), dataOf({ [TODAY]: [row] }), NOW, new Map());
       expect(live.todayChars).toBe(650);
       expect(live.skipChars).toBe(0);
     }
   });
   it('AI 글자가 본문보다 많으면 0', () => {
     const row = { id: 'e1', content: text(50), meta: { ai_chars: 80 } };
-    const live = liveToday(fakeDoc({ id: 'e1', html: text(50) }), aggOf({ [TODAY]: [row] }), NOW, new Map());
+    const live = liveToday(fakeDoc({ id: 'e1', html: text(50) }), dataOf({ [TODAY]: [row] }), NOW, new Map());
     expect(live.todayChars).toBe(0);
     expect(live.docChars).toBe(0);
   });
@@ -105,15 +112,37 @@ describe('liveToday — AI 가 늘린 글자는 뺀다', () => {
 describe('liveToday — 새 글의 첫 저장이 자정을 넘긴 경우', () => {
   it('저장된 행이 어제 날짜(created_at)로 집계돼 있으면 오늘 글로 세지 않는다', () => {
     const row = { id: 'e9', content: text(300) };
-    const agg = aggOf({ [YESTERDAY]: [row] });
-    const live = liveToday(fakeDoc({ id: 'e9', html: text(300) }), agg, NOW, new Map([['e9', TODAY]]));
-    expect(live.isTodayDoc).toBe(false);
+    const data = dataOf({ [YESTERDAY]: [row] });
+    const live = liveToday(fakeDoc({ id: 'e9', html: text(300) }), data, NOW, new Map([['e9', TODAY]]));
+    expect(live.isTodayDoc).toBe(true);
     expect(live.todayChars).toBe(0);
   });
   it('집계가 아직 따라오지 않았으면(어느 날에도 없음) 오늘 새 글로 본다', () => {
-    const live = liveToday(fakeDoc({ id: 'e9', html: text(300) }), aggOf({}), NOW, new Map([['e9', TODAY]]));
+    const live = liveToday(fakeDoc({ id: 'e9', html: text(300) }), dayData([]), NOW, new Map([['e9', TODAY]]));
     expect(live.isTodayDoc).toBe(true);
     expect(live.todayChars).toBe(300);
+  });
+});
+
+describe('liveToday — 예전에 만든 글', () => {
+  const row = {
+    id: 'e1', owner_id: 'test-user', kind: 'fiction', created_at: '2026-11-26T12:00:00',
+    content: text(950), meta: { ai_chars: 100, day_counts: { '2026-11-26': 600, '2026-11-29': 850 } },
+  };
+
+  it('기록된 분량을 교체해서 달력과 한 줄의 오늘 값이 같고 자는 이전 분량과 AI 글자를 건너뛴다', () => {
+    const data = dayData([row]);
+    const live = liveToday(fakeDoc({ id: row.id, html: row.content }), data, NOW, new Map());
+    expect(live).toMatchObject({ isTodayDoc: true, todayChars: 250, docChars: 250, skipChars: 700 });
+    expect(data.agg.get(TODAY).chars).toBe(live.todayChars);
+  });
+
+  it('아직 오늘 기록이 없는 옛 글에도 자가 보이고 새로 쓴 글자만 더한다', () => {
+    const legacy = { ...row, content: text(600), meta: {} };
+    const data = dayData([legacy]);
+    const open = (n) => liveToday(fakeDoc({ id: legacy.id, html: text(n) }), data, NOW, new Map());
+    expect(open(600)).toMatchObject({ isTodayDoc: true, todayChars: 0, docChars: 0, skipChars: 600 });
+    expect(open(900)).toMatchObject({ isTodayDoc: true, todayChars: 300, docChars: 300, skipChars: 600 });
   });
 });
 

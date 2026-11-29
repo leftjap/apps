@@ -12,6 +12,9 @@
  *  - 오프라인 큐 + flush (Wave 11.5.5)
  */
 
+import { countedChars, entryCreatedDay } from '../features/entryVolume.js';
+import { isoDay } from '../features/writingClock.js';
+
 const ENTRY_KINDS = Object.freeze([
   'navi', 'fiction', 'blog', 'memo',
   'soyoun_navi', 'flight_diary', 'soyoun_blog',
@@ -167,7 +170,7 @@ export async function searchExpenses(q) {
  * 호출자는 kind, owner_id 를 반드시 지정.
  * Wave 11.5.3.2 — 생성 후 Supabase 업로드 큐에 등록 (800ms debounce).
  */
-export async function createEntry(input) {
+export async function createEntry(input, { trackDay = false } = {}) {
   if (!input?.owner_id) throw new Error('[todayQueries] owner_id 누락');
   if (!ENTRY_KINDS.includes(input.kind)) {
     throw new Error(`[todayQueries] unknown kind: ${input.kind}`);
@@ -202,6 +205,9 @@ export async function createEntry(input) {
     updated_at: input.updated_at || ts,
     deleted_at: input.deleted_at || null,
   };
+  if (trackDay) {
+    row.meta = { ...row.meta, day_counts: { ...row.meta.day_counts, [isoDay(ts)]: countedChars(row) } };
+  }
   await db().entries.add(row);
   enqueueSync(row.id);
   return row;
@@ -212,17 +218,36 @@ export async function createEntry(input) {
  * updated_at 자동 갱신 (호출자가 명시 시 그대로).
  * Wave 11.5.3.2 — 업데이트 후 Supabase 업로드 큐에 등록.
  */
-export async function updateEntry(id, patch) {
+export async function updateEntry(id, patch, { aiChars = 0 } = {}) {
   const inst = db();
   const store = inst.entries;
   const next = await inst.transaction('rw', store, async () => {
     const existing = await store.get(id);
     if (!existing) throw new Error(`[todayQueries] entry not found: ${id}`);
+    const now = nowIso();
     const row = {
       ...existing,
       ...patch,
-      updated_at: patch?.updated_at || nowIso(),
+      updated_at: patch?.updated_at || now,
     };
+    const savedCounts = existing.meta?.day_counts;
+    if (savedCounts && row.meta?.day_counts == null) {
+      row.meta = { ...row.meta, day_counts: savedCounts };
+    }
+    if (aiChars) {
+      const savedAi = existing.meta?.ai_chars;
+      const previous = Number.isInteger(savedAi) && savedAi > 0 ? savedAi : 0;
+      row.meta = { ...row.meta, ai_chars: previous + aiChars };
+    }
+    const day = isoDay(now);
+    const bodyChanged = row.content !== existing.content;
+    if (bodyChanged || (aiChars && ('content' in patch || savedCounts?.[day] != null))) {
+      const counts = row.meta?.day_counts;
+      const created = entryCreatedDay(existing);
+      const before = counts && Object.keys(counts).length ? counts
+        : created && created < day ? { [created]: countedChars(existing) } : {};
+      row.meta = { ...row.meta, day_counts: { ...before, [day]: countedChars(row) } };
+    }
     // boolean 필드는 0/1 정규화
     if (patch && 'is_shared' in patch) row.is_shared = patch.is_shared ? 1 : 0;
     if (patch && 'pinned' in patch) row.pinned = patch.pinned ? 1 : 0;
@@ -233,25 +258,10 @@ export async function updateEntry(id, patch) {
   return next;
 }
 
-export async function addEntryAiChars(id, n) {
-  if (!Number.isInteger(n) || n <= 0) return null;
-  const inst = db();
-  const store = inst.entries;
-  const row = await inst.transaction('rw', store, async () => {
-    const existing = await store.get(id);
-    if (!existing) throw new Error(`[todayQueries] entry not found: ${id}`);
-    const aiChars = existing.meta?.ai_chars;
-    const previous = Number.isInteger(aiChars) && aiChars > 0 ? aiChars : 0;
-    const next = {
-      ...existing,
-      meta: { ...existing.meta, ai_chars: previous + n },
-      updated_at: nowIso(),
-    };
-    await store.put(next);
-    return next;
-  });
-  enqueueSync(id);
-  return row;
+export async function addEntryAiChars(id, n, { content } = {}) {
+  const aiChars = Number.isInteger(n) && n > 0 ? n : 0;
+  if (!aiChars && content === undefined) return null;
+  return updateEntry(id, content === undefined ? {} : { content }, { aiChars });
 }
 
 /** soft delete — deleted_at 마킹 */
