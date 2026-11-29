@@ -88,6 +88,7 @@ test('본문을 건드리지 않고 세 안을 보여 주고 적용 때만 한 �
   expect(await page.evaluate(() => window.aiEditInputs)).toBe(1);
   expect(await page.evaluate(() => window.aiEditAdded)).toEqual([[
     row.id, results[1].replace(/\s/g, '').length - source.replace(/\s/g, '').length,
+    { content: `<div>${results[1]}</div><div>그다음 문단입니다.</div>` },
   ]]);
   expect(await page.evaluate(() => window.aiEditCancels)).toBe(1);
 });
@@ -98,7 +99,8 @@ test('선택한 블록을 보존하고 바로 다음 블록에 넣는다', async
   await page.getByRole('button', { name: '아래에 삽입' }).click();
   await expect(page.locator('.doc__body > div')).toHaveText([source, results[0], '그다음 문단입니다.']);
   await expect(page.locator('.doc__body b')).toHaveCount(0);
-  expect(await page.evaluate(() => window.aiEditInputs)).toBe(1);
+  // 크로미움은 '\n' + 새 글을 줄마다 나눠 넣어 input 을 두 번 낸다(자동 저장은 디바운스로 한 번).
+  expect(await page.evaluate(() => window.aiEditInputs)).toBe(2);
 });
 
 test('대기 중 원문이 바뀌면 적용과 삽입을 막는다', async ({ page }) => {

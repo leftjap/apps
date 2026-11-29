@@ -33,6 +33,7 @@
 
 ## AI 편집 데몬
 
+- 데몬은 `~/apps`(여러 세션이 함께 쓰는 작업 트리)가 아니라 전용 작업 사본 `~/apps-wt/today-daemon/today`(origin/main, detached)에서 돈다. 갱신은 그 사본에서 `git fetch origin && git checkout --detach origin/main` 뒤 설치 스크립트를 다시 실행한다. `.env.local` 은 그 사본에 따로 복사해 둔다.
 - 실행은 `node scripts/ai-edit-daemon.mjs`. 맥이 켜져 있고 로그인된 상태에서 `scripts/ai-edit-daemon-install.sh`로 등록합니다. Label은 `com.gio.today-ai-edit-daemon`이고 설치 스크립트에 `--print`, `--status`, `--uninstall` 옵션이 있습니다.
 - Supabase 주소(`SUPABASE_URL` 또는 `VITE_SUPABASE_URL`)와 `SUPABASE_SERVICE_ROLE_KEY`는 이 앱의 `.env.local`에서 읽습니다. Claude OAuth 토큰은 `~/.config/navi-daemon/oauth-token`을 같이 씁니다.
 - 기본 설정 폴더는 `~/.config/today-ai-edit`이며 `AI_EDIT_CONFIG_DIR`로 바꿀 수 있습니다. `prompts/<메뉴>.txt`에는 `{{분량}}`과 `{{원문}}`이 각각 하나 이상 있어야 합니다. `ratios.json`에는 일곱 메뉴 이름을 키로 두고 값마다 양수 세 개를 배열로 넣습니다. 폴더 권한은 700, 파일 권한은 600으로 둡니다. 실제 지시문과 비율에는 비공개 편집 자료가 들어가므로 저장소에는 가짜 시험 자료만 둡니다.
