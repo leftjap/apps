@@ -131,7 +131,7 @@ function relationOf(puzzle, word) {
   if (!entry) return '관계없는 말';
   const [score, group] = entry;
   const level = LEVELS.find(([min]) => score >= min)?.[1] ?? '관계없는 말';
-  const name = puzzle.groups?.[group];
+  const name = puzzle.groups?.[group]?.replaceAll(puzzle.answer, '○○'); // 묶음 이름에 든 정답은 가린다
   return name && name !== level ? `${level} · ${name}` : level;
 }
 

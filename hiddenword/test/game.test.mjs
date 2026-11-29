@@ -133,7 +133,8 @@ test('못 맞힌 판의 공유 문구는 X/5 로 적는다', () => {
 
 test('점수마다 어떤 관계인지 말로 알려 준다', () => {
   assert.equal(relationOf(puzzle, '비옷'), '같은 말');
-  assert.equal(relationOf(puzzle, '판초'), '가장 가까운 이웃 · 우비의 한 가지');
+  // 묶음 이름에 정답이 들어 있으면 가린다(이름을 보고 정답을 알게 되면 안 된다)
+  assert.equal(relationOf(puzzle, '판초'), '가장 가까운 이웃 · ○○의 한 가지');
   assert.equal(relationOf(puzzle, '우산'), '가장 가까운 이웃 · 비를 막으려고 쓰거나 신는 것');
   assert.equal(relationOf(puzzle, '소나기'), '이어지는 말 · 비의 종류와 비 오는 때');
   assert.equal(relationOf(puzzle, '예보'), '멀리 이어지는 말');
