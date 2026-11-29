@@ -21,7 +21,7 @@ export const FULL_CHARS = 800;
 
 const WINDOW_DAYS = 28;
 const DOW_KO = ['일', '월', '화', '수', '목', '금', '토'];
-const KIND_LABEL = Object.freeze({
+export const KIND_LABEL = Object.freeze({
   navi: '오늘의 네비', fiction: '팬케이크', blog: '블로그', memo: '메모',
 });
 
@@ -245,6 +245,24 @@ export async function refreshSidebarCal() {
   return ok;
 }
 
+let _entryChangeTimer = null;
+/**
+ * 다른 기기·탭에서 본인 글이 추가·변경·삭제됨(realtime) → 달력 다시 세기. 잇단 변경은 모아서 한 번
+ * (entries.scheduleRecentsRefresh 와 같은 방식). main.js 의 Sync.onRealtimeChange 에서 부른다.
+ * DELETE 는 old 에 id 만 오므로 소유자를 모르면 다시 센다.
+ */
+export function refreshOnEntryChange(payload, userId = _user?.id, refresh = refreshSidebarCal) {
+  if (payload?.table !== 'today_entries') return false;
+  const owner = (payload.new || payload.old)?.owner_id;
+  if (owner && owner !== userId) return false;
+  if (_entryChangeTimer) clearTimeout(_entryChangeTimer);
+  _entryChangeTimer = setTimeout(() => {
+    _entryChangeTimer = null;
+    refresh()?.catch?.((e) => console.warn('[sidebarCal] realtime 재집계 실패:', e?.message || e));
+  }, 500);
+  return true;
+}
+
 /** 글쓰기 띠(writingTime.js)가 쓰는 날짜별 분량·시간 (같은 집계를 재사용). */
 export function getDayData() {
   return { agg: _agg, secs: _secs };
@@ -403,6 +421,7 @@ export function mountSidebarCal(user) {
 export const SidebarCal = {
   mountSidebarCal,
   refresh: refreshSidebarCal,
+  refreshOnEntryChange,
   getDayData,
   showDayPopover,
 };

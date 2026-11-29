@@ -197,6 +197,8 @@ async function handleSession(session) {
         console.warn('[main] realtime Admin.refreshActive 실패', e?.message || e),
       );
     }
+    // 다른 기기·탭에서 바뀐 본인 글 — 캘린더 재집계 (모아서 한 번, 띠도 함께 다시 그림)
+    if (t === 'today_entries') SidebarCal.refreshOnEntryChange?.(payload);
     // 다른 기기의 글쓰기 시간 — 캘린더 재집계 (띠도 함께 다시 그림)
     if (t === 'today_writing_time') {
       SidebarCal.refresh?.()?.catch?.((e) =>

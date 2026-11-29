@@ -41,7 +41,8 @@
 
 ## 글쓰기 시간·작가 눈금
 
-- 시간 규칙은 `src/features/writingClock.js`(순수 모듈, 시각을 인자로 받음): 글 화면이 열려 있고 창이 앞에 있는 동안 세고, 5분 안에 돌아오면 나가 있던 시간 포함, 무입력 10분이면 멈춤, 자정에 날짜를 나눔. DOM·저장·띠·팝오버 연결은 `writingTime.js`, 작가 눈금은 `writerScale.js`.
+- 시간 규칙은 `src/features/writingClock.js`(순수 모듈, 시각을 인자로 받음): 글 화면이 열려 있고 창이 앞에 있는 동안 세고, 5분 안에 돌아오면 나가 있던 시간 포함, 무입력 10분이면 멈춤, 자정에 날짜를 나눔. DOM·저장·한 줄·창 연결은 `writingTime.js`, 작가 목록·다음 목표는 `writerScale.js`, 한 줄·최근 7일 창 문구는 `writingStats.js`(순수), 본문 옆 자는 `writerRuler.js`.
+- 본문 자는 편집 영역(.doc__body) 밖 층(article.doc 첫 자식 .writer-ruler)에만 그린다. 편집 영역 DOM 을 바꾸지 말 것(한글 조합·저장·되돌리기). 눈금 위치는 `charWeight`(innerHTML 직렬화 기준 글자 무게)로 세므로 `countedChars` 규칙을 바꾸면 `charWeight` 도 같이 바꾼다.
 - 저장은 표 `today_writing_time`(0032, 기본 키 user_id+day+device_id). 기기마다 자기 행만 쓰고 화면에서 더한다. seconds 는 트리거가 줄지 않게 막는다.
 - 원고지 매수는 `entries.js` 의 `countedChars`·`charsToSheets` 로 구한다. AI 가 늘린 글자 수는 글마다 `meta.ai_chars` 에 누적하고, 본문 글자 수에서 뺀 뒤 매수로 바꾼다.
 

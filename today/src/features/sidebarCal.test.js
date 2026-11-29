@@ -9,7 +9,7 @@
  *   - buildCellModel: 셀 상태 판정 순서 ①~⑤ + 월 1일 `M/1` 표기 + 툴팁 문구
  *   - buildPagingModel: 범위 라벨 · ‹ title · › 비활성
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   FULL_CHARS,
   localDayKey,
@@ -21,6 +21,7 @@ import {
   computeSummary,
   buildPagingModel,
   sumSecondsByDay,
+  refreshOnEntryChange,
 } from './sidebarCal.js';
 import { charCount, sheetCount, countedChars, charsToSheets } from './entries.js';
 
@@ -278,5 +279,29 @@ describe('fmtRange · buildPagingModel — 헤더 (§3)', () => {
     expect(p.rangeText).toBe('3.2 – 3.29');
     expect(p.nextDisabled).toBe(false);
     expect(p.prevTitle).toBe('지난 4주 (2.2 – 3.1)');
+  });
+});
+
+describe('refreshOnEntryChange — 다른 기기·탭에서 바뀐 본인 글이면 달력을 다시 센다', () => {
+  const ME = 'u-me';
+  it('본인 글의 추가·변경·삭제 → 잇단 변경은 모아서 한 번', () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn(async () => true);
+    refreshOnEntryChange({ table: 'today_entries', eventType: 'INSERT', new: { id: 'a', owner_id: ME } }, ME, refresh);
+    refreshOnEntryChange({ table: 'today_entries', eventType: 'UPDATE', new: { id: 'a', owner_id: ME } }, ME, refresh);
+    refreshOnEntryChange({ table: 'today_entries', eventType: 'DELETE', old: { id: 'a' } }, ME, refresh);
+    expect(refresh).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+  it('다른 표, 파트너 글은 다시 세지 않는다', () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn(async () => true);
+    expect(refreshOnEntryChange({ table: 'today_comments', new: { owner_id: ME } }, ME, refresh)).toBe(false);
+    expect(refreshOnEntryChange({ table: 'today_entries', eventType: 'UPDATE', new: { id: 'p', owner_id: 'u-partner' } }, ME, refresh)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    expect(refresh).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });

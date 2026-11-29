@@ -15,7 +15,7 @@ export const WRITERS = Object.freeze([
 
 export const SCALE_MAX = 25;
 
-const round1 = (n) => Math.round(n * 10) / 10;
+export const round1 = (n) => Math.round(n * 10) / 10;
 
 /** 매수 표기 — 정수면 소수점 생략, 아니면 소수 1자리 (달력 합계 행과 같음). */
 export function fmtSheets(sheets) {
@@ -35,11 +35,26 @@ export function writerProgress(sheets) {
   return { reached, next, remaining: next ? round1(next.sheets - v) : null };
 }
 
-/** 띠 문구의 작가 부분 — 「헤밍웨이 · 성석제까지 1.8매」 / 「김중혁까지 3매」 / 「스티븐 킹」. */
-export function scaleLabel(sheets) {
-  const { reached, next, remaining } = writerProgress(sheets);
-  const parts = [];
-  if (reached) parts.push(reached.name);
-  if (next) parts.push(`${next.name}까지 ${fmtSheets(remaining)}매`);
-  return parts.join(' · ');
+/** 받침이 있으면 a, 없으면 b — josa('김중혁', '을', '를') → '을'. 한글이 아니면 b. */
+export function josa(word, a, b) {
+  const c = String(word || '').charCodeAt(String(word || '').length - 1) - 0xac00;
+  return c >= 0 && c <= 11171 && c % 28 !== 0 ? a : b;
+}
+
+/**
+ * 지금 쫓는 목표 — 다음 작가, 25매를 넘겼으면 내 최고 기록(오늘 이전 날들 중 최대 매수).
+ * @param {number} sheets 오늘 매수
+ * @param {number} best 오늘을 뺀 날짜별 매수의 최댓값 (없으면 0)
+ * @returns {{ kind: 'writer'|'best'|'done', name?: string, sheets?: number,
+ *             remaining?: number, reached: object|null, over?: number, isBest?: boolean }}
+ *  - writer: 다음 작가까지 remaining 매
+ *  - best:   25매를 넘겼고 내 최고(best)가 오늘보다 큼 → 내 최고까지 remaining 매
+ *  - done:   더 쫓을 눈금 없음. isBest = 25매를 넘긴 기록이 전에 있었고 오늘이 그것을 넘음
+ */
+export function nextTarget(sheets, best = 0) {
+  const v = sheets || 0;
+  const { reached, next, remaining } = writerProgress(v);
+  if (next) return { kind: 'writer', name: next.name, sheets: next.sheets, remaining, reached };
+  if (best > v) return { kind: 'best', name: '내 최고', sheets: round1(best), remaining: round1(best - v), reached };
+  return { kind: 'done', reached, over: round1(v - SCALE_MAX), isBest: best > SCALE_MAX };
 }
