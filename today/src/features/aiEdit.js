@@ -1,7 +1,7 @@
 import { Queries } from '../db/queries.js';
 import { isValidUuid } from '../db/sync.js';
 import { supabase } from '../services/supabase.js';
-import { aiCharsAdded, checkSource } from './aiEditRules.js';
+import { AI_EDIT_CUSTOM_MENU, AI_EDIT_MENUS, aiCharsAdded, checkInstruction, checkSource } from './aiEditRules.js';
 import { requestAiEdit } from './aiEditRequest.js';
 import { Editor } from './editor.js';
 
@@ -55,18 +55,21 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
   const card = document.getElementById('aiEditCard');
   if (!main || !toolbar || !menu || !card) return;
 
-  const button = toolbar.querySelector('[data-ai-open]');
-  const separator = toolbar.querySelector('.ft-sep');
-  const menuItems = [...menu.querySelectorAll('[data-ai-menu]')];
-  const note = menu.querySelector('.ai-menu__note');
-  const heading = card.querySelector('.ai-card__menu');
-  const nav = card.querySelector('.ai-card__nav');
-  const page = card.querySelector('.ai-card__page');
-  const diff = card.querySelector('.ai-card__diff');
-  const original = card.querySelector('del');
-  const next = card.querySelector('ins');
+  const customOpen = menu.querySelector('[data-ai-custom-open]');
+  const customRow = menu.querySelector('.sel-menu__custom');
+  const customSend = menu.querySelector('[data-ai-custom-send]');
+  const chips = [...menu.querySelectorAll('[data-ai-menu]'), customOpen];
+  const instructionInput = menu.querySelector('[data-ai-instruction]');
+  const note = menu.querySelector('.sel-menu__note');
+  const heading = card.querySelector('.ai-card__menu span');
+  const tabList = card.querySelector('.ai-card__tabs');
+  const tabs = [...card.querySelectorAll('.ai-card__tab')];
+  const text = card.querySelector('.ai-card__text');
   const status = card.querySelector('.ai-card__status');
-  const actions = Object.fromEntries([...card.querySelectorAll('[data-ai-act]')].map((el) => [el.dataset.aiAct, el]));
+  const replaceButton = card.querySelector('[data-ai-act="apply"]');
+  const insertButton = card.querySelector('[data-ai-act="insert"]');
+  const retryButton = card.querySelector('[data-ai-act="retry"].ai-card__btn');
+  const retryIcon = card.querySelector('.ai-card__icon');
   const pointer = window.matchMedia('(hover: hover) and (pointer: fine)');
   const controller = new AbortController();
   const options = { signal: controller.signal };
@@ -96,22 +99,47 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     return selection?.rangeCount ? selection.getRangeAt(0) : null;
   }
 
-  function updateButton() {
-    button.hidden = separator.hidden = !pointer.matches || !containsRange(currentBody(), selectedRange());
-    const offline = isOffline();
-    button.disabled = offline || !!active;
-    button.setAttribute('aria-disabled', String(button.disabled));
-    button.title = offline ? button.dataset.offlineTitle : button.getAttribute('aria-label');
+  function captureSelection() {
+    const body = currentBody();
+    const range = selectedRange();
+    if (!containsRange(body, range)) return null;
+    return { body, entryId: body.closest('article.doc').dataset.entryId,
+      range: range.cloneRange(), rect: range.getBoundingClientRect(), ...readRange(range) };
   }
 
   function closeMenu() {
-    if (!menuSelection) return;
     menuSelection = null;
     clearTimeout(noteTimer);
-    note.hidden = true;
-    menu.classList.remove('is-open');
-    menu.setAttribute('aria-hidden', 'true');
-    button.setAttribute('aria-expanded', 'false');
+    noteTimer = null;
+    instructionInput.value = '';
+    customOpen.hidden = false;
+    customRow.hidden = true;
+  }
+
+  function updateAvailability() {
+    const range = menuSelection?.range ?? selectedRange();
+    const hidden = !pointer.matches || !containsRange(currentBody(), range);
+    const offline = isOffline();
+    const disabled = offline || !!active;
+    const wasCustom = !customRow.hidden;
+    if (hidden || disabled) closeMenu();
+    const hideNote = hidden || (!offline && !noteTimer);
+    const resized = menu.hidden !== hidden || note.hidden !== hideNote || wasCustom !== !customRow.hidden;
+    menu.hidden = hidden;
+    menu.classList.toggle('is-off', disabled);
+    for (const chip of chips) chip.disabled = disabled;
+    customSend.disabled = disabled;
+    if (offline && note.textContent !== note.dataset.offline) note.textContent = note.dataset.offline;
+    note.hidden = hideNote;
+    if (resized && range) Editor.positionFloatingToolbar(range.getBoundingClientRect());
+    if (active) updateRetry();
+  }
+
+  function dismissMenu() {
+    const range = menuSelection?.range ?? selectedRange();
+    closeMenu();
+    updateAvailability();
+    if (range) Editor.positionFloatingToolbar(range.getBoundingClientRect());
   }
 
   function closeCard() {
@@ -120,9 +148,9 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     active = null;
     card.classList.remove('is-open');
     card.setAttribute('aria-hidden', 'true');
-    heading.textContent = original.textContent = next.textContent = status.textContent = '';
+    heading.textContent = text.textContent = status.textContent = '';
     globalThis.CSS?.highlights?.delete(HIGHLIGHT);
-    updateButton();
+    updateAvailability();
     request?.cancel();
   }
 
@@ -136,16 +164,35 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     return !hasImage && source === state.source;
   }
 
-  function positionCard() {
+  function positionCard(measureHeight = false) {
     if (!active) return;
     const rect = active.range.getBoundingClientRect();
     if (rect.width || rect.height) active.rect = rect;
-    const anchor = active.rect;
+    const column = active.body.getBoundingClientRect();
     const margin = 8;
-    const below = anchor.bottom + margin;
-    const top = below + card.offsetHeight <= window.innerHeight - margin ? below : anchor.top - card.offsetHeight - margin;
-    card.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - card.offsetHeight - margin))}px`;
-    card.style.left = `${Math.max(margin, Math.min(anchor.left, window.innerWidth - card.offsetWidth - margin))}px`;
+    card.style.width = `${column.width + 32}px`;
+    if (measureHeight) {
+      card.style.maxHeight = '';
+      active.cardHeight = card.offsetHeight;
+    }
+    const top = Math.max(margin, Math.min(active.rect.top - 12, window.innerHeight - active.cardHeight - margin));
+    card.style.top = `${top}px`;
+    card.style.left = `${Math.max(margin, Math.min(column.left - 16, window.innerWidth - card.offsetWidth - margin))}px`;
+    card.style.maxHeight = `calc(100dvh - ${top + margin}px)`;
+  }
+
+  function renderCardText() {
+    const state = active;
+    const done = state.status === 'done';
+    const showSource = !done || state.index === 0;
+    const changed = done && !sourceMatches(state);
+    for (const tab of tabs) tab.setAttribute('aria-selected', String(Number(tab.dataset.i) === state.index));
+    text.textContent = showSource ? state.source : state.results[state.index - 1];
+    text.classList.toggle('is-source', showSource);
+    replaceButton.disabled = insertButton.disabled = showSource || changed;
+    const message = changed ? status.dataset.changed : state.error || status.dataset[state.status] || '';
+    if (status.textContent !== message) status.textContent = message;
+    status.hidden = !message;
   }
 
   function renderCard() {
@@ -153,40 +200,32 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     const state = active;
     const done = state.status === 'done';
     const waiting = state.status === 'waiting' || state.status === 'slow';
-    const saving = state.status === 'saving';
-    const changed = done && !sourceMatches(state);
-    heading.textContent = state.menu;
-    nav.hidden = diff.hidden = !done;
-    page.textContent = `${state.index + 1}/3`;
-    original.textContent = done ? state.source : '';
-    next.textContent = done ? state.results[state.index] : '';
-    actions.prev.disabled = state.index === 0;
-    actions.next.disabled = state.index === 2;
-    actions.apply.hidden = actions.insert.hidden = !done;
-    actions.apply.disabled = actions.insert.disabled = changed;
-    actions.retry.hidden = waiting || saving;
+    const failed = !done && !waiting && state.status !== 'saving';
+    heading.textContent = state.instruction ?? state.menu;
+    tabList.hidden = replaceButton.hidden = insertButton.hidden = retryIcon.hidden = !done;
+    retryButton.hidden = !failed;
+    status.classList.toggle('is-error', failed || !!state.error);
     updateRetry();
-    status.textContent = changed ? status.dataset.changed : state.error || status.dataset[state.status] || '';
-    status.hidden = !status.textContent;
+    renderCardText();
     card.classList.add('is-open');
     card.setAttribute('aria-hidden', 'false');
-    positionCard();
+    positionCard(true);
   }
 
-  function start({ body, entryId, range, source, rect }, menuName) {
+  function start({ body, entryId, range, source, rect }, menuName, instruction) {
     const previous = active;
-    const state = { body, entryId, range, source, rect, menu: menuName, status: 'waiting', index: 0 };
+    const state = { body, entryId, range, source, rect, menu: menuName, instruction, status: 'waiting', index: 1 };
     active = state;
     closeMenu();
     Editor.hideFloatingToolbar();
     window.getSelection()?.removeAllRanges();
-    updateButton();
+    updateAvailability();
     if (globalThis.CSS?.highlights && typeof Highlight === 'function') {
       CSS.highlights.set(HIGHLIGHT, new Highlight(range));
     }
     renderCard();
     try {
-      state.request = sendRequest({ userId: user.id, entryId, menu: menuName, source }, (row) => {
+      state.request = sendRequest({ userId: user.id, entryId, menu: menuName, source, ...(instruction && { instruction }) }, (row) => {
         if (active !== state) return;
         if (row.status === 'missing') {
           closeCard();
@@ -212,12 +251,12 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
 
   function apply(mode) {
     const state = active;
-    if (state.status !== 'done' || !sourceMatches(state)) {
+    if (state.status !== 'done' || state.index === 0 || !sourceMatches(state)) {
       renderCard();
       return;
     }
     const { body, source } = state;
-    const text = state.results[state.index];
+    const text = state.results[state.index - 1];
     const range = state.range.cloneRange();
     if (mode === 'insert') endOfBlock(range, body);
     body.focus();
@@ -251,104 +290,109 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     if (active === state) closeCard();
   }
 
-  document.addEventListener('click', (event) => {
-    if (event.target !== button || button.disabled || button.hidden) return;
-    const body = currentBody();
-    const range = selectedRange();
-    const wasOpen = !!menuSelection;
-    closeMenu();
-    if (wasOpen || !containsRange(body, range)) return;
-    menuSelection = { body, entryId: body.closest('article.doc').dataset.entryId,
-      range: range.cloneRange(), rect: range.getBoundingClientRect(), ...readRange(range) };
-    menu.classList.remove('is-above');
-    menu.classList.add('is-open');
-    const rect = menu.getBoundingClientRect();
-    menu.classList.toggle('is-above', rect.bottom > window.innerHeight - 8 && toolbar.getBoundingClientRect().top > rect.height + 14);
-    menu.setAttribute('aria-hidden', 'false');
-    button.setAttribute('aria-expanded', 'true');
-    if (event.detail === 0) menuItems[0].focus();
-  }, { ...options, capture: true });
-
-  menu.addEventListener('mousedown', (event) => event.preventDefault(), options);
-  menu.addEventListener('click', (event) => {
-    const item = event.target.closest('[data-ai-menu]');
-    if (!item || !menuSelection || isOffline() || active) return;
-    const snapshot = menuSelection;
+  function submit(snapshot, menuName, instruction) {
+    if (!snapshot || isOffline() || active) return;
     if (!isCurrent(snapshot) || !containsRange(snapshot.body, snapshot.range)) {
-      closeMenu();
+      dismissMenu();
       return;
     }
     const { source, hasImage } = readRange(snapshot.range);
     if (source !== snapshot.source || hasImage !== snapshot.hasImage) {
-      closeMenu();
+      dismissMenu();
       return;
     }
     const { reason } = checkSource(source);
     if (hasImage || reason) {
       note.textContent = note.dataset[hasImage ? 'image' : reason === 'too_short' ? 'short' : 'long'];
-      note.hidden = false;
       clearTimeout(noteTimer);
-      noteTimer = setTimeout(() => { note.hidden = true; }, 2000);
+      noteTimer = setTimeout(() => {
+        noteTimer = null;
+        updateAvailability();
+      }, 2000);
+      updateAvailability();
       return;
     }
-    start(snapshot, item.dataset.aiMenu);
+    start(snapshot, menuName, instruction);
+  }
+
+  function sendCustom() {
+    const { ok, value } = checkInstruction(instructionInput.value);
+    if (!ok || !note.hidden) return;
+    if (AI_EDIT_MENUS.includes(value)) submit(menuSelection, value);
+    else submit(menuSelection, AI_EDIT_CUSTOM_MENU, value);
+  }
+
+  menu.addEventListener('mousedown', (event) => {
+    if (event.target !== instructionInput) event.preventDefault();
+  }, options);
+  menu.addEventListener('click', (event) => {
+    if (menu.hidden || isOffline() || active) return;
+    const item = event.target.closest('[data-ai-menu]');
+    if (item) {
+      submit(menuSelection ?? captureSelection(), item.dataset.aiMenu);
+    } else if (event.target.closest('[data-ai-custom-open]')) {
+      menuSelection = captureSelection();
+      if (!menuSelection) return;
+      customOpen.hidden = true;
+      customRow.hidden = false;
+      instructionInput.focus();
+      Editor.positionFloatingToolbar(menuSelection.rect);
+    } else if (event.target.closest('[data-ai-custom-send]')) {
+      sendCustom();
+    }
   }, options);
 
   menu.addEventListener('keydown', (event) => {
-    const index = menuItems.indexOf(event.target);
-    if (index === -1) return;
-    if (event.key === 'Enter' || event.key === ' ') event.target.click();
-    else if (event.key === 'ArrowDown') menuItems[(index + 1) % menuItems.length].focus();
-    else if (event.key === 'ArrowUp') menuItems[(index + menuItems.length - 1) % menuItems.length].focus();
-    else return;
+    if (event.target !== instructionInput || event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
+    sendCustom();
   }, options);
 
   card.addEventListener('click', (event) => {
-    const action = event.target.closest('[data-ai-act]')?.dataset.aiAct;
-    if (!active || !action || actions[action].hidden || actions[action].disabled) return;
+    if (!active) return;
+    const tab = event.target.closest('.ai-card__tab');
+    if (tab && active.status === 'done') {
+      active.index = Number(tab.dataset.i);
+      renderCardText();
+      text.scrollTop = 0;
+      return;
+    }
+    const button = event.target.closest('[data-ai-act]');
+    if (!button || button.hidden || button.disabled) return;
+    const action = button.dataset.aiAct;
     if (action === 'cancel') closeCard();
     else if (action === 'retry') {
       if (active.status === 'saveError') saveAiChars(active);
-      else if (!isOffline()) start(active, active.menu);
+      else if (!isOffline()) start(active, active.menu, active.instruction);
     } else if (action === 'apply' || action === 'insert') apply(action === 'apply' ? 'replace' : 'insert');
-    else if (action === 'prev' || action === 'next') {
-      active.index += action === 'next' ? 1 : -1;
-      renderCard();
-      diff.scrollTop = 0;
-    }
   }, options);
 
   function updateRetry() {
-    actions.retry.disabled = active.status !== 'saveError' && isOffline();
-  }
-
-  function updateAvailability() {
-    updateButton();
-    if (button.hidden || button.disabled) closeMenu();
-    if (active) updateRetry();
+    retryIcon.disabled = isOffline();
+    retryButton.disabled = active.status !== 'saveError' && retryIcon.disabled;
   }
 
   document.addEventListener('selectionchange', () => {
+    if (menuSelection && !menu.contains(document.activeElement)) {
+      const range = selectedRange();
+      if (!range || range.compareBoundaryPoints(Range.START_TO_START, menuSelection.range) !== 0
+        || range.compareBoundaryPoints(Range.END_TO_END, menuSelection.range) !== 0) closeMenu();
+    }
     updateAvailability();
-    if (!menuSelection || menu.contains(document.activeElement)) return;
-    const range = selectedRange();
-    if (!range || range.compareBoundaryPoints(Range.START_TO_START, menuSelection.range) !== 0
-      || range.compareBoundaryPoints(Range.END_TO_END, menuSelection.range) !== 0) closeMenu();
   }, options);
   document.addEventListener('mousedown', (event) => {
-    if (menuSelection && !toolbar.contains(event.target)) closeMenu();
+    if ((menuSelection || noteTimer) && !toolbar.contains(event.target)) dismissMenu();
   }, options);
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    closeMenu();
+    dismissMenu();
     if (active) closeCard();
   }, options);
   pointer.addEventListener('change', updateAvailability, options);
   window.addEventListener('online', updateAvailability, options);
   window.addEventListener('offline', updateAvailability, options);
-  main.addEventListener('scroll', positionCard, options);
-  window.addEventListener('resize', positionCard, options);
+  main.addEventListener('scroll', () => positionCard(), options);
+  window.addEventListener('resize', () => positionCard(true), options);
   window.addEventListener('pagehide', () => { closeMenu(); closeCard(); }, options);
 
   const observer = new MutationObserver(() => {
@@ -356,14 +400,17 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     if (active && !isCurrent(active)) closeCard();
     else if (active?.status === 'done') {
       clearTimeout(cardRenderTimer);
-      cardRenderTimer = setTimeout(renderCard, 100);
+      cardRenderTimer = setTimeout(() => {
+        renderCardText();
+        positionCard();
+      }, 100);
     }
   });
   observer.observe(main, { childList: true, characterData: true, subtree: true,
     attributes: true, attributeFilter: ['data-entry-id', 'data-read-only', 'contenteditable'] });
   observer.observe(document.body, { attributes: true, attributeFilter: ['data-auth-state'] });
   unmount = () => { closeMenu(); closeCard(); observer.disconnect(); controller.abort(); };
-  updateButton();
+  updateAvailability();
 }
 
 export const AiEdit = { mountAiEdit };

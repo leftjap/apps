@@ -3,11 +3,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { quantityLine, fillPrompt, splitAlternatives, loadConfig } from './ai-edit-lib.mjs';
+import { quantityLine, customQuantityLine, fillPrompt, splitAlternatives, loadConfig } from './ai-edit-lib.mjs';
 
 const fixtureDir = fileURLToPath(new URL('./fixtures/ai-edit/', import.meta.url));
 
 describe('편집 지시문', () => {
+  it('직접 입력 지시에 늘리는 분량과 줄이는 분량을 안내한다', () => {
+    expect(customQuantityLine(100)).toBe(
+      '고쳐 쓸 원문은 공백을 빼고 100자다. 지시가 글을 줄이라는 뜻이 아니면 결과 1은 약 150자, 결과 2는 약 190자, 결과 3은 약 145자로 쓰고, 줄이라는 뜻이면 결과 1은 약 80자, 결과 2는 약 65자, 결과 3은 약 70자로 쓴다.',
+    );
+  });
+
+  it('지시와 원문의 자리표시자 및 치환 기호를 다시 해석하지 않는다', () => {
+    expect(fillPrompt('{{지시}} / {{분량}} / {{원문}} / {{지시}}', '원문 $& {{원문}}', '가짜 분량', '지시 $& {{원문}}')).toBe(
+      '지시 $& {{원문}} / 가짜 분량 / 원문 $& {{원문}} / 지시 $& {{원문}}',
+    );
+  });
+
+  it('직접 입력 지시를 채울 자리가 없으면 거부한다', () => {
+    expect(() => fillPrompt('{{분량}} {{원문}}', '가짜 원문', '가짜 분량', '가짜 지시')).toThrow('지시문에 분량 또는 원문 자리가 없습니다');
+  });
+
   it('5자 단위로 계산한 분량을 안내한다', () => {
     expect(quantityLine(100, [0.61, 0.86, 1.11])).toBe(
       '고쳐 쓸 원문은 공백을 빼고 100자다. 예시의 분량 비율에 맞추면 결과 1은 약 60자, 결과 2는 약 85자, 결과 3은 약 110자다.',

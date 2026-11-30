@@ -2445,11 +2445,15 @@
   /* ============ Keep editor 포팅 — 플로팅 버블 / Aa 팝업 ============ */
   /* 본문 단일 폰트·사이즈 강제 — 외부 paste 또는 historical h1/h2/h3 가 들어와도
      본문 디폴트로 시각화. plaintext paste handler (entries.js) 와 이중 안전망. */
+  .doc__body, .ai-card__text {
+    --doc-body-size: 16px;
+    --doc-body-leading: 1.85;
+  }
   .doc__body {
     /* 2026-08-02 — 15.5 → 16. 사이드바 글 제목 14px · 카테고리 13.5px 와 한 단계 차이 유지.
        (18px 은 사이드바 대비 낙차가 커 반려. 칼럼 700px 기준 줄당 한글 50자) */
-    font-size: 16px;
-    line-height: 1.85;
+    font-size: var(--doc-body-size);
+    line-height: var(--doc-body-leading);
     color: var(--ink-1);
     text-wrap: pretty;
     -webkit-text-size-adjust: 100%;
@@ -2474,8 +2478,8 @@
   .doc__body li,
   .doc__body blockquote,
   .doc__body span {
-    font-size: 16px !important;
-    line-height: 1.85 !important;
+    font-size: var(--doc-body-size) !important;
+    line-height: var(--doc-body-leading) !important;
     font-weight: inherit !important;
     color: var(--ink-1);
   }
@@ -2493,137 +2497,121 @@
   }
   /* 인라인 강조 (b/i/u/s) 와 인용/리스트는 사용자 의도라 보존 */
 
-  /* 플로팅 인라인 버블 — 본문 텍스트 선택 시 */
-  #floatingToolbar {
+  /* 선택 메뉴 — 본문 텍스트 선택 시 */
+  .sel-menu {
     position: fixed;
     z-index: 999;
-    background: #1c1c1e;
-    border-radius: 10px;
-    padding: 4px;
     display: none;
-    align-items: center;
-    gap: 1px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25), 0 1px 4px rgba(0, 0, 0, 0.15);
-    animation: popIn 0.12s ease;
-  }
-  @keyframes popIn {
-    from { opacity: 0; transform: scale(0.92); }
-    to   { opacity: 1; transform: scale(1); }
-  }
-  #floatingToolbar.show { display: flex; }
-  #floatingToolbar::after {
-    content: '';
-    position: absolute;
-    bottom: -5px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 10px;
-    height: 10px;
-    background: #1c1c1e;
-    clip-path: polygon(0 0, 100% 0, 50% 100%);
-  }
-  .ft-btn {
-    width: 30px;
-    height: 28px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: none;
-    border: none;
-    border-radius: 6px;
-    cursor: pointer;
-    color: rgba(255, 255, 255, 0.75);
-    font-size: 14px;
-    font-weight: 700;
-    font-family: 'Pretendard', sans-serif;
-    transition: 0.1s;
-    flex-shrink: 0;
-  }
-  .ft-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
-  .ft-btn.highlight-btn {
-    font-size: 14px;
-    font-weight: 700;
-    color: rgba(255, 255, 255, 0.8);
-    letter-spacing: -0.5px;
-  }
-  .ft-btn.highlight-btn .hl-inner {
-    background: rgba(251, 191, 36, 0.5);
-    border-radius: 3px;
-    padding: 1px 4px;
-    font-size: 12px;
-    font-weight: 700;
-    color: #fff;
-    line-height: 1.3;
-    letter-spacing: 0;
-  }
-  .ft-btn.highlight-btn:hover .hl-inner { background: rgba(251, 191, 36, 0.8); }
-
-  .ft-sep { width: 1px; height: 16px; background: rgba(255,255,255,.2); margin: 0 3px; }
-  .ft-ai[hidden], .ai-card [hidden] { display: none; }
-  .ft-ai:disabled, .ai-card button:disabled { opacity: .45; cursor: default; }
-  .ai-menu {
-    position: absolute;
-    top: calc(100% + 6px);
-    left: 0;
-    min-width: 180px;
+    flex-direction: column;
+    width: 448px;
+    max-width: calc(100vw - 16px);
     background: var(--tone-255);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 14px;
     box-shadow: var(--shadow-pop);
-    padding: 8px;
-    display: none;
-    z-index: 30;
-  }
-  .ai-menu.is-open { display: block; }
-  .ai-menu.is-above { top: auto; bottom: calc(100% + 6px); }
-  .ai-menu__item {
-    padding: 8px 12px;
-    border-radius: 6px;
-    font-size: 15px;
     color: var(--ink-1);
-    cursor: pointer;
+    font-family: Pretendard, "Apple SD Gothic Neo", system-ui, sans-serif;
+    font-size: 14.5px;
     line-height: 1.3;
-    white-space: nowrap;
-    user-select: none;
   }
-  .ai-menu__item:hover, .ai-menu__item:focus-visible { background: var(--hover-bg); }
-  .ai-menu__note { padding: 8px 12px; color: var(--danger); font-size: 13px; }
+  .sel-menu.show { display: flex; }
+  .sel-menu:has(> .sel-menu__ai[hidden]) { width: auto; }
+  .sel-menu__format { display: flex; align-items: center; gap: 2px; padding: 6px 8px; }
+  .ft-btn {
+    width: 36px; height: 36px;
+    display: flex; align-items: center; justify-content: center;
+    border: 0; border-radius: 8px; background: transparent;
+    color: var(--ink-1); font: 700 16px Pretendard, sans-serif; cursor: pointer;
+  }
+  .ft-btn:hover { background: var(--hover-bg); }
+  .ft-btn.is-active { background: var(--hover-bg); color: var(--crail-deep); }
+  .ft-btn .hl-inner { background: #fde68a; border-radius: 4px; padding: 1px 5px; font-size: 14px; color: var(--ink-1); }
+  .sel-menu__ai { padding: 12px 12px 14px; border-top: 1px solid var(--line-soft); }
+  .sel-menu__ai[hidden] { display: none; }
+  .sel-menu__label { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 13px; font-weight: 600; color: var(--crail-deep); }
+  .sel-menu__chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ai-chip {
+    height: 36px; padding: 0 14px;
+    border: 0; border-radius: 999px; background: var(--hover-bg);
+    color: var(--ink-1); font: inherit; cursor: pointer; white-space: nowrap;
+  }
+  .ai-chip:hover, .ai-chip:focus-visible { background: color-mix(in oklch, var(--crail-base) 24%, white); outline: none; }
+  .ai-chip--custom {
+    display: inline-flex; align-items: center; gap: 6px; padding-left: 12px;
+    background: var(--tone-255); border: 1px dashed var(--ink-3); color: var(--ink-2);
+  }
+  .ai-chip--custom[hidden] { display: none; }
+  .sel-menu__custom {
+    display: flex; align-items: center; gap: 8px; margin-top: 10px;
+    padding: 4px 4px 4px 14px; border: 1px solid var(--crail-base); border-radius: 10px;
+  }
+  .sel-menu__custom[hidden] { display: none; }
+  .sel-menu__custom input {
+    flex: 1; min-width: 0; height: 36px; border: 0; outline: none; background: transparent;
+    font: inherit; color: var(--ink-1);
+  }
+  .sel-menu__custom input::placeholder { color: var(--ink-3); }
+  .sel-menu__send {
+    height: 36px; padding: 0 14px; border: 0; border-radius: 8px;
+    background: var(--crail-deep); color: var(--tone-255); font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .sel-menu__note { margin-top: 10px; font-size: 13px; color: var(--danger); }
+  .sel-menu__note[hidden] { display: none; }
+  .sel-menu__ai.is-off .sel-menu__chips { opacity: .4; pointer-events: none; }
+  .sel-menu__ai.is-off .sel-menu__note { color: var(--ink-2); }
+
+  /* AI 결과 카드 */
   .ai-card {
     position: fixed;
     z-index: 990;
-    display: none;
-    width: min(520px, calc(100vw - 32px));
+    width: 792px;
+    max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
     background: var(--tone-255);
     border: 1px solid var(--line);
-    border-radius: var(--r-md);
+    border-radius: 14px;
     box-shadow: var(--shadow-pop);
     color: var(--ink-1);
-    font-size: 14px;
-    padding: 14px;
+    font-family: Pretendard, "Apple SD Gothic Neo", system-ui, sans-serif;
+    display: none; flex-direction: column;
   }
-  .ai-card.is-open { display: flex; flex-direction: column; gap: 12px; }
-  .ai-card__head, .ai-card__nav, .ai-card__actions { display: flex; align-items: center; gap: 8px; }
-  .ai-card__head { justify-content: space-between; font-weight: 600; }
-  .ai-card__nav { color: var(--ink-3); }
-  .ai-card__diff { min-height: 0; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; }
-  .ai-card__old, .ai-card__new { display: block; white-space: pre-wrap; }
-  .ai-card__old { text-decoration: line-through; color: var(--ink-3); }
-  .ai-card__new { text-decoration: none; color: var(--crail-deep); margin-top: 8px; }
-  .ai-card__status { color: var(--ink-3); overflow-wrap: anywhere; }
-  .ai-card__actions { flex-wrap: wrap; justify-content: flex-end; }
-  .ai-card__btn, .ai-card__nav button {
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-1);
-    font: inherit;
-    cursor: pointer;
-    padding: 4px 8px;
+  .ai-card.is-open { display: flex; }
+  .ai-card [hidden] { display: none !important; }
+  .ai-card__head { display: flex; flex: none; align-items: center; gap: 10px; padding: 10px 10px 8px 15px; font-size: 14.5px; line-height: 1.3; }
+  .ai-card__menu { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--crail-deep); overflow-wrap: anywhere; }
+  .ai-card__menu svg { flex: none; }
+  .ai-card__tabs { display: flex; width: 236px; gap: 2px; padding: 3px; background: var(--hover-bg); border-radius: 10px; flex: none; }
+  .ai-card__tab {
+    height: 34px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent;
+    font: inherit; font-size: 14px; font-weight: 500; color: var(--ink-2); cursor: pointer; white-space: nowrap;
   }
-  .ai-card__btn:hover:not(:disabled), .ai-card__nav button:hover:not(:disabled) { background: var(--hover-bg); }
-  .ai-card__btn--primary, .ai-card__btn--primary:hover:not(:disabled) { background: var(--crail-deep); color: var(--tone-255); }
-  .ai-card__btn--ghost { border-color: transparent; }
+  .ai-card__tab[aria-selected="true"] { background: var(--tone-255); box-shadow: 0 1px 2px rgba(20,18,14,.14); font-weight: 700; color: var(--ink-1); }
+  .ai-card__icon {
+    width: 36px; height: 36px; flex: none; display: flex; align-items: center; justify-content: center;
+    border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); cursor: pointer;
+  }
+  .ai-card__icon:disabled { opacity: .4; cursor: default; }
+  .ai-card__icon:hover:not(:disabled) { background: var(--hover-bg); }
+  .ai-card__status { font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+  .ai-card__status.is-error { color: var(--danger); font-weight: 600; }
+  .ai-card__spacer { flex: 1; }
+  .ai-card__btn {
+    height: 40px; padding: 0 14px; flex: none;
+    border: 1px solid var(--line); border-radius: 9px; background: var(--tone-255);
+    font: inherit; color: var(--ink-1); cursor: pointer; white-space: nowrap;
+  }
+  .ai-card__btn:hover:not(:disabled) { background: var(--hover-bg); }
+  .ai-card__btn:disabled { opacity: .4; cursor: default; }
+  .ai-card__btn--ghost { border-color: transparent; color: var(--ink-2); padding: 0 12px; }
+  .ai-card__btn--primary, .ai-card__btn--primary:hover:not(:disabled) { border-color: transparent; background: var(--crail-deep); color: var(--tone-255); font-weight: 600; padding: 0 18px; }
+  .ai-card__text {
+    margin: 0; padding: 2px 15px 16px;   /* 15px + 테두리 1px = 본문 글 왼쪽 끝과 맞음 */
+    min-height: 0; overflow: auto;
+    font-family: var(--font-sans);
+    font-size: var(--doc-body-size); line-height: var(--doc-body-leading);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .ai-card__text.is-source { color: var(--ink-2); }
   ::highlight(ai-edit-source) { background-color: rgba(217, 119, 87, 0.18); }
 
   /* Aa 팝업 (모바일/태블릿) */
@@ -4118,15 +4106,19 @@
        모바일에서 .doc__body 직접 텍스트 노드와 <div> 래퍼 단락이 다른 폰트로 보이는
        데스크탑 .doc__body div { ... !important } 잔존 버그 → div/p/li/h1-h6 wildcard !important 로 통일. */
     .doc__h1 { font-size: 27px; line-height: 1.28; margin-bottom: 11px; }
-    .doc__p, .doc__body { font-size: 18px; line-height: 1.7; }
+    .doc__body, .ai-card__text {
+      --doc-body-size: 18px;
+      --doc-body-leading: 1.7;
+    }
+    .doc__p { font-size: 18px; line-height: 1.7; }
     .doc__p { margin-bottom: 16px; }
     .doc__body,
     .doc__body h1, .doc__body h2, .doc__body h3,
     .doc__body h4, .doc__body h5, .doc__body h6,
     .doc__body p, .doc__body div, .doc__body li,
     .doc__body blockquote, .doc__body span {
-      font-size: 18px !important;
-      line-height: 1.7 !important;
+      font-size: var(--doc-body-size) !important;
+      line-height: var(--doc-body-leading) !important;
     }
     /* 인용 — 시안 정합: 18px/1.7 · padding-left 24 · margin 20 · “ 33px Noto Serif 좌 6px */
     .doc__quote,
@@ -5074,46 +5066,67 @@
 </div>
 
 <!-- ─── 플로팅 인라인 툴바 (선택 시 버블) — Keep editor 포팅 ─── -->
-<div id="floatingToolbar">
-  <button class="ft-btn" title="굵게"  data-cmd="bold"><b>B</b></button>
-  <button class="ft-btn" title="기울임" data-cmd="italic"><i style="font-style:italic">I</i></button>
-  <button class="ft-btn highlight-btn" title="형광펜" data-cmd="hiliteColor" data-val="#fde68a"><span class="hl-inner">A</span></button>
-  <button class="ft-btn" title="취소선" data-cmd="strikeThrough"><s>S</s></button>
-  <button class="ft-btn" title="밑줄"  data-cmd="underline"><u>U</u></button>
-  <span class="ft-sep" aria-hidden="true" hidden></span>
-  <button class="ft-btn ft-ai" type="button" title="AI 고쳐 쓰기" aria-label="AI 고쳐 쓰기" data-offline-title="오프라인에서는 쓸 수 없습니다" data-ai-open aria-haspopup="menu" aria-controls="aiEditMenu" aria-expanded="false" hidden>AI</button>
-  <div class="ai-menu" id="aiEditMenu" role="menu" aria-hidden="true">
-    <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="웃기게">웃기게</div>
-    <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="긴장감 있게">긴장감 있게</div>
-    <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="설명이 아닌 장면으로">설명이 아닌 장면으로</div>
-    <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="유려하게">유려하게</div>
-    <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="간결하게">간결하게</div>
-    <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="디테일하게">디테일하게</div>
-    <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="묘사 생생하게">묘사 생생하게</div>
-    <div class="ai-menu__note" role="status" data-short="10자 이상 선택하세요" data-long="1,000자 이하로 선택하세요" data-image="이미지가 든 부분은 고칠 수 없습니다" hidden></div>
+<div id="floatingToolbar" class="sel-menu">
+  <div class="sel-menu__format">
+    <button class="ft-btn" type="button" title="굵게" aria-label="굵게" data-cmd="bold"><b>B</b></button>
+    <button class="ft-btn" type="button" title="기울임" aria-label="기울임" data-cmd="italic"><i style="font-family: Georgia, serif">I</i></button>
+    <button class="ft-btn" type="button" title="형광펜" aria-label="형광펜" data-cmd="hiliteColor" data-val="#fde68a"><span class="hl-inner">A</span></button>
+    <button class="ft-btn" type="button" title="취소선" aria-label="취소선" data-cmd="strikeThrough"><s>S</s></button>
+    <button class="ft-btn" type="button" title="밑줄" aria-label="밑줄" data-cmd="underline"><u>U</u></button>
+  </div>
+  <div class="sel-menu__ai" id="aiEditMenu" role="group" aria-label="AI로 고쳐 쓰기" hidden>
+    <div class="sel-menu__label">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.1 5.4L19.5 10.5l-5.4 2.1L12 18l-2.1-5.4L4.5 10.5l5.4-2.1z"/></svg>
+      AI로 고쳐 쓰기
+    </div>
+    <div class="sel-menu__chips">
+      <button class="ai-chip" type="button" data-ai-menu="웃기게">웃기게</button>
+      <button class="ai-chip" type="button" data-ai-menu="유려하게">유려하게</button>
+      <button class="ai-chip" type="button" data-ai-menu="간결하게">간결하게</button>
+      <button class="ai-chip" type="button" data-ai-menu="디테일하게">디테일하게</button>
+      <button class="ai-chip" type="button" data-ai-menu="긴장감 있게">긴장감 있게</button>
+      <button class="ai-chip" type="button" data-ai-menu="묘사 생생하게">묘사 생생하게</button>
+      <button class="ai-chip" type="button" data-ai-menu="설명이 아닌 장면으로">설명이 아닌 장면으로</button>
+      <button class="ai-chip ai-chip--custom" type="button" data-ai-custom-open>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>
+        직접 입력
+      </button>
+    </div>
+    <div class="sel-menu__custom" hidden>
+      <input type="text" data-ai-instruction maxlength="60" placeholder="어떻게 고칠까요? 예: 대사로 바꿔서" aria-label="편집 지시 직접 입력" autocomplete="off" spellcheck="false">
+      <button class="sel-menu__send" type="button" data-ai-custom-send>고치기</button>
+    </div>
+    <div class="sel-menu__note" role="status" data-short="10자 이상 선택하세요" data-long="1,000자 이하로 선택하세요"
+         data-image="이미지가 든 부분은 고칠 수 없습니다" data-offline="오프라인에서는 쓸 수 없습니다" hidden></div>
   </div>
 </div>
 <div class="ai-card" id="aiEditCard" role="dialog" aria-label="AI 고쳐 쓰기" aria-hidden="true">
   <div class="ai-card__head">
-    <span class="ai-card__menu"></span>
-    <span class="ai-card__nav">
-      <button type="button" class="ai-card__prev" data-ai-act="prev" aria-label="이전 안">‹</button>
-      <span class="ai-card__page">1/3</span>
-      <button type="button" class="ai-card__next" data-ai-act="next" aria-label="다음 안">›</button>
+    <span class="ai-card__menu">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.1 5.4L19.5 10.5l-5.4 2.1L12 18l-2.1-5.4L4.5 10.5l5.4-2.1z"/></svg>
+      <span></span>
     </span>
+    <div class="ai-card__tabs" role="tablist" aria-label="원문과 고친 안" hidden>
+      <button class="ai-card__tab" role="tab" type="button" data-i="0" aria-selected="false">원문</button>
+      <button class="ai-card__tab" role="tab" type="button" data-i="1" aria-selected="true">안 1</button>
+      <button class="ai-card__tab" role="tab" type="button" data-i="2" aria-selected="false">안 2</button>
+      <button class="ai-card__tab" role="tab" type="button" data-i="3" aria-selected="false">안 3</button>
+    </div>
+    <button class="ai-card__icon" type="button" data-ai-act="retry" aria-label="다시 받기" title="다시 받기" hidden>
+      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+    </button>
+    <span class="ai-card__status" role="status" hidden
+         data-waiting="고쳐 쓰는 중…" data-slow="시간이 걸리고 있습니다" data-timeout="시간이 너무 오래 걸렸습니다"
+         data-saving="AI 글자 수를 저장하는 중…"
+         data-send-error="요청을 보내지 못했습니다" data-invalid-result="결과를 세 안으로 나누지 못했습니다"
+         data-changed="선택한 부분이 바뀌어 넣을 수 없습니다" data-insert-error="본문에 넣지 못했습니다" data-save-error="AI 글자 수를 저장하지 못했습니다"></span>
+    <span class="ai-card__spacer"></span>
+    <button class="ai-card__btn ai-card__btn--ghost" type="button" data-ai-act="cancel">취소</button>
+    <button class="ai-card__btn" type="button" data-ai-act="insert" hidden>아래에 넣기</button>
+    <button class="ai-card__btn ai-card__btn--primary" type="button" data-ai-act="apply" hidden>바꾸기</button>
+    <button class="ai-card__btn ai-card__btn--primary" type="button" data-ai-act="retry" hidden>다시 시도</button>
   </div>
-  <div class="ai-card__diff"><del class="ai-card__old"></del><ins class="ai-card__new"></ins></div>
-  <div class="ai-card__status" role="status" hidden
-       data-waiting="고쳐 쓰는 중…" data-slow="시간이 걸리고 있습니다" data-timeout="시간이 너무 오래 걸렸습니다"
-       data-saving="AI 글자 수를 저장하는 중…"
-       data-send-error="요청을 보내지 못했습니다" data-invalid-result="결과를 세 안으로 나누지 못했습니다"
-       data-changed="선택한 부분이 바뀌어 넣을 수 없습니다" data-insert-error="본문에 넣지 못했습니다" data-save-error="AI 글자 수를 저장하지 못했습니다"></div>
-  <div class="ai-card__actions">
-    <button type="button" class="ai-card__btn ai-card__btn--primary" data-ai-act="apply">적용</button>
-    <button type="button" class="ai-card__btn" data-ai-act="insert">아래에 삽입</button>
-    <button type="button" class="ai-card__btn" data-ai-act="retry">다시 시도</button>
-    <button type="button" class="ai-card__btn ai-card__btn--ghost" data-ai-act="cancel">취소</button>
-  </div>
+  <p class="ai-card__text"></p>
 </div>
 
 <div class="app">

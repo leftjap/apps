@@ -143,10 +143,27 @@ function hideFloatingToolbar() {
   }
 }
 
+function aiMenuHasFocus() {
+  return document.activeElement?.closest('#aiEditMenu:not([hidden])');
+}
+
+function positionFloatingToolbar(rect) {
+  const ft = document.getElementById('floatingToolbar');
+  if (!ft || ft.style.display !== 'flex') return;
+  const tbW = ft.offsetWidth;
+  const tbH = ft.offsetHeight;
+  const margin = 8;
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - tbW - margin));
+  const below = rect.bottom + margin;
+  const top = below + tbH <= window.innerHeight - margin ? below : rect.top - tbH - margin;
+  ft.style.left = left + 'px';
+  ft.style.top = Math.max(margin, top) + 'px';
+}
+
 function checkSelection() {
   const sel = window.getSelection();
   const ft = document.getElementById('floatingToolbar');
-  if (!ft) return;
+  if (!ft || aiMenuHasFocus()) return;
   if (!sel || sel.isCollapsed || sel.toString().trim() === '') {
     hideFloatingToolbar();
     return;
@@ -168,16 +185,7 @@ function checkSelection() {
   ft.classList.add('show');
   ft.style.display = 'flex';
 
-  const tbW = ft.offsetWidth || 220;
-  const tbH = ft.offsetHeight || 38;
-  const margin = 8;
-  let left = rect.left + rect.width / 2 - tbW / 2;
-  let top = rect.top - tbH - margin - 6;
-  if (left < margin) left = margin;
-  if (left + tbW > window.innerWidth - margin) left = window.innerWidth - tbW - margin;
-  if (top < margin) top = rect.bottom + margin;
-  ft.style.left = left + 'px';
-  ft.style.top = top + 'px';
+  positionFloatingToolbar(rect);
   updateFtActiveStates();
 }
 
@@ -210,8 +218,7 @@ function updateFtActiveStates() {
         isActive = false;
       }
     }
-    btn.style.background = isActive ? 'rgba(255,255,255,.2)' : '';
-    btn.style.color = isActive ? '#fff' : '';
+    btn.classList.toggle('is-active', isActive);
   });
 }
 
@@ -342,7 +349,7 @@ function setupGlobalDismissHandlers() {
   // 본문에서 selection 변동 → bubble 검사 (touch / mouse / keyboard 모두 커버)
   document.addEventListener('selectionchange', () => {
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return;
+    if (!sel || sel.rangeCount === 0 || aiMenuHasFocus()) return;
     const anc = sel.anchorNode;
     const body = getEditorBody();
     if (!body || !anc || !body.contains(anc)) {
@@ -408,6 +415,7 @@ export const Editor = {
   toggleAaMenu,
   aaPopupAction,
   hideFloatingToolbar,
+  positionFloatingToolbar,
   checkSelection,
 };
 

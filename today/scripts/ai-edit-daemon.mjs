@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv, promisify } from 'node:util';
-import { AI_EDIT_MENUS, checkSource, countNonSpace } from '../src/features/aiEditRules.js';
-import { fillPrompt, loadConfig, quantityLine, splitAlternatives } from './ai-edit-lib.mjs';
+import { AI_EDIT_CUSTOM_MENU, AI_EDIT_MENUS, checkInstruction, checkSource, countNonSpace } from '../src/features/aiEditRules.js';
+import { customQuantityLine, fillPrompt, loadConfig, quantityLine, splitAlternatives } from './ai-edit-lib.mjs';
 
 const TABLE = 'today_ai_edits';
 const HOME = os.homedir();
@@ -53,14 +53,18 @@ async function claudePass(input, { runClaude = runFile, oauthToken, tmpDir = os.
 async function generate(row, deps) {
   const { menu, source } = row;
   const { ok, n } = checkSource(source);
-  if (!ok || !AI_EDIT_MENUS.includes(menu)) return { n, error: '요청을 확인해 주세요' };
+  const custom = menu === AI_EDIT_CUSTOM_MENU;
+  const instruction = custom ? checkInstruction(row.instruction) : null;
+  if (!ok || !(custom ? instruction.ok : AI_EDIT_MENUS.includes(menu))) return { n, error: '요청을 확인해 주세요' };
 
   let input;
   try {
     const configDir = deps.configDir ?? CONFIG_DIR;
     const ratios = loadConfig(configDir);
-    const template = fs.readFileSync(path.join(configDir, 'prompts', menu + '.txt'), 'utf8');
-    input = fillPrompt(template, source, quantityLine(n, ratios[menu]));
+    const template = fs.readFileSync(path.join(configDir, 'prompts', custom ? '_직접.txt' : menu + '.txt'), 'utf8');
+    input = custom
+      ? fillPrompt(template, source, customQuantityLine(n), instruction.value)
+      : fillPrompt(template, source, quantityLine(n, ratios[menu]));
   } catch (error) {
     let reason = error.message;
     if (error instanceof SyntaxError) reason = 'ratios.json JSON 형식 오류';
@@ -96,7 +100,7 @@ export async function processRequest(row, deps) {
   if (!dryRun) {
     const { data, error } = await sb.from(TABLE)
       .update({ status: 'running', claimed_at: new Date(started).toISOString(), finished_at: null, error: null, results: null })
-      .eq('id', id).eq('status', row.status).select('id,menu,source,claimed_at').maybeSingle();
+      .eq('id', id).eq('status', row.status).select('id,menu,source,instruction,claimed_at').maybeSingle();
     if (error) throw new Error('요청을 잡지 못했습니다');
     if (!data) return false;
     row = data;
@@ -116,7 +120,7 @@ export async function processRequest(row, deps) {
     .update({ status, results: results ?? null, error: error ?? null, finished_at: new Date(finished).toISOString() })
     .eq('id', id).eq('status', 'running').eq('claimed_at', row.claimed_at).select('id').maybeSingle();
   if (saveError) throw new Error('요청 결과를 저장하지 못했습니다');
-  const menu = AI_EDIT_MENUS.includes(row.menu) ? row.menu : '-';
+  const menu = row.menu === AI_EDIT_CUSTOM_MENU || AI_EDIT_MENUS.includes(row.menu) ? row.menu : '-';
   const summary = `${id} ${menu} ${n}자 ${seconds}초`;
   log(data ? `${summary} ${status}${error ? ' ' + (reason ?? error) : ''}` : `${summary} 취소`);
   return Boolean(data && !error);
@@ -124,7 +128,7 @@ export async function processRequest(row, deps) {
 
 export async function runOnce(id, deps) {
   const { sb, log = writeLog } = deps;
-  const { data, error } = await sb.from(TABLE).select('id,menu,source,status').eq('id', id).maybeSingle();
+  const { data, error } = await sb.from(TABLE).select('id,menu,source,instruction,status').eq('id', id).maybeSingle();
   if (error) throw new Error('요청을 읽지 못했습니다');
   if (!data || !['pending', 'error'].includes(data.status)) {
     log('처리 가능한 요청이 없습니다');
