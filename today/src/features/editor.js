@@ -144,7 +144,20 @@ function hideFloatingToolbar() {
 }
 
 function aiMenuHasFocus() {
-  return document.activeElement?.closest('#aiEditMenu.is-open');
+  return document.activeElement?.closest('#aiEditMenu:not([hidden])');
+}
+
+function positionFloatingToolbar(rect) {
+  const ft = document.getElementById('floatingToolbar');
+  if (!ft || ft.style.display !== 'flex') return;
+  const tbW = ft.offsetWidth;
+  const tbH = ft.offsetHeight;
+  const margin = 8;
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - tbW - margin));
+  const below = rect.bottom + margin;
+  const top = below + tbH <= window.innerHeight - margin ? below : rect.top - tbH - margin;
+  ft.style.left = left + 'px';
+  ft.style.top = Math.max(margin, top) + 'px';
 }
 
 function checkSelection() {
@@ -172,16 +185,7 @@ function checkSelection() {
   ft.classList.add('show');
   ft.style.display = 'flex';
 
-  const tbW = ft.offsetWidth || 220;
-  const tbH = ft.offsetHeight || 38;
-  const margin = 8;
-  let left = rect.left + rect.width / 2 - tbW / 2;
-  let top = rect.top - tbH - margin - 6;
-  if (left < margin) left = margin;
-  if (left + tbW > window.innerWidth - margin) left = window.innerWidth - tbW - margin;
-  if (top < margin) top = rect.bottom + margin;
-  ft.style.left = left + 'px';
-  ft.style.top = top + 'px';
+  positionFloatingToolbar(rect);
   updateFtActiveStates();
 }
 
@@ -214,8 +218,7 @@ function updateFtActiveStates() {
         isActive = false;
       }
     }
-    btn.style.background = isActive ? 'rgba(255,255,255,.2)' : '';
-    btn.style.color = isActive ? '#fff' : '';
+    btn.classList.toggle('is-active', isActive);
   });
 }
 
@@ -412,6 +415,7 @@ export const Editor = {
   toggleAaMenu,
   aaPopupAction,
   hideFloatingToolbar,
+  positionFloatingToolbar,
   checkSelection,
 };
 

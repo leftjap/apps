@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import markup from '../../mocks/today-mac.html?raw';
 import { Queries } from '../db/queries.js';
 import { mountAiEdit } from './aiEdit.js';
+import { AI_EDIT_MENUS } from './aiEditRules.js';
 import { Editor } from './editor.js';
 
 vi.mock('../db/queries.js', () => ({ Queries: { addEntryAiChars: vi.fn() } }));
@@ -10,13 +11,13 @@ vi.mock('../services/supabase.js', () => ({ supabase: null }));
 const entryId = '00000000-0000-4000-8000-000000000002';
 const result = 'abcdefghijkl';
 
-function element(selectors = {}, items = []) {
+function element(selectors = {}, items = {}) {
   const events = {};
   return {
     dataset: {}, style: {}, offsetHeight: 100, offsetWidth: 200,
-    classList: { add() {}, remove() {}, toggle() {} },
+    classList: { add() {}, remove() {}, toggle: vi.fn() },
     querySelector: (selector) => selectors[selector],
-    querySelectorAll: () => items,
+    querySelectorAll: (selector) => items[selector] ?? [],
     addEventListener: (type, listener) => { events[type] = listener; },
     fire: (type, event) => events[type]?.(event),
     setAttribute: vi.fn(),
@@ -26,28 +27,40 @@ function element(selectors = {}, items = []) {
 }
 
 function openMenu({ sourceText = 'abcdefghij', hasImage = false } = {}) {
-  const button = element();
-  const toolbar = element({ '[data-ai-open]': button, '.ft-sep': element() });
+  const toolbar = element();
   toolbar.style.display = 'flex';
-  const menuItem = { dataset: { aiMenu: '간결하게' }, focus: () => { doc.activeElement = menuItem; } };
-  const note = { ...element(), hidden: true, dataset: { short: '10자 이상 선택하세요', image: '이미지가 든 부분은 고칠 수 없습니다' } };
+  const menuItem = { ...element(), dataset: { aiMenu: '간결하게' } };
+  const customOpen = element();
+  const customRow = { ...element(), hidden: true };
+  const customSend = element();
+  const note = { ...element(), hidden: true, dataset: {
+    short: '10자 이상 선택하세요', image: '이미지가 든 부분은 고칠 수 없습니다',
+    offline: '오프라인에서는 쓸 수 없습니다', long: '1,000자 이하로 선택하세요',
+  } };
   const input = { value: '', focus: () => { doc.activeElement = input; } };
-  const menu = element({ '.ai-menu__note': note, '[data-ai-instruction]': input }, [menuItem]);
-  input.closest = menuItem.closest = (selector) => selector === '#aiEditMenu.is-open' ? menu : null;
+  const menu = element({
+    '.sel-menu__note': note, '[data-ai-instruction]': input, '.sel-menu__custom': customRow,
+    '[data-ai-custom-open]': customOpen, '[data-ai-custom-send]': customSend,
+  }, { '[data-ai-menu]': [menuItem] });
+  input.closest = (selector) => selector === '#aiEditMenu:not([hidden])' && !menu.hidden ? menu : null;
   menu.contains = (target) => target === input || target === menuItem;
   toolbar.contains = menu.contains;
   const status = element();
-  const [statusTag] = markup.match(/<div class="ai-card__status"[^>]*>/);
+  const [statusTag] = markup.match(/<\w+ class="ai-card__status"[^>]*>/);
   for (const [, name, value] of statusTag.matchAll(/data-([\w-]+)="([^"]+)"/g)) {
     status.dataset[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
   }
-  const actions = Object.fromEntries(['prev', 'next', 'apply', 'insert', 'retry', 'cancel'].map((aiAct) => [
+  const actions = Object.fromEntries(['apply', 'insert', 'retry', 'cancel'].map((aiAct) => [
     aiAct, { ...element(), dataset: { aiAct } },
   ]));
+  const retryIcon = { ...element(), dataset: { aiAct: 'retry' } };
+  const tabs = [0, 1, 2, 3].map((i) => ({ ...element(), dataset: { i: String(i) } }));
+  const text = element();
   const card = element({
-    '.ai-card__menu': element(), '.ai-card__nav': element(), '.ai-card__page': element(),
-    '.ai-card__diff': element(), del: element(), ins: element(), '.ai-card__status': status,
-  }, Object.values(actions));
+    '.ai-card__menu span': element(), '.ai-card__tabs': element(), '.ai-card__text': text, '.ai-card__status': status,
+    '.ai-card__icon': retryIcon, '[data-ai-act="apply"]': actions.apply, '[data-ai-act="insert"]': actions.insert,
+    '[data-ai-act="retry"].ai-card__btn': actions.retry,
+  }, { '.ai-card__tab': tabs });
   const body = { ...element(), innerHTML: 'abcdefghij', isContentEditable: true, contains: (node) => node === body, focus() {} };
   const article = element({ '.doc__body': body });
   article.dataset.entryId = entryId;
@@ -64,16 +77,18 @@ function openMenu({ sourceText = 'abcdefghij', hasImage = false } = {}) {
   const selection = {
     get rangeCount() { return selected ? 1 : 0; },
     getRangeAt: () => selected,
+    toString: () => sourceText,
     removeAllRanges: () => { selected = null; },
     addRange: (next) => { selected = next; },
   };
   const pointer = { ...element(), matches: true };
-  const win = { ...element(), matchMedia: () => pointer, getSelection: () => selection };
+  const win = { ...element(), innerWidth: 1280, innerHeight: 800, matchMedia: () => pointer, getSelection: () => selection };
   const doc = {
     ...element(), body: element(), execCommand: vi.fn((_, __, text) => {
       body.innerHTML = text;
       return true;
     }),
+    querySelector: () => body,
     getElementById: (id) => ({ mainView: main, floatingToolbar: toolbar, aiEditMenu: menu, aiEditCard: card })[id],
   };
   let observeChange;
@@ -94,17 +109,33 @@ function openMenu({ sourceText = 'abcdefghij', hasImage = false } = {}) {
     return { cancel() {} };
   });
   mountAiEdit({ id: 'test-user' }, sendRequest);
-  doc.fire('click', { target: button, detail: 1 });
-  const click = (action) => card.fire('click', { target: { closest: () => actions[action] } });
+  const click = (action) => card.fire('click', { target: {
+    closest: (selector) => selector === '[data-ai-act]' ? (action === 'retryIcon' ? retryIcon : actions[action]) : null,
+  } });
+  const clickTab = (index) => card.fire('click', { target: {
+    closest: (selector) => selector === '.ai-card__tab' ? tabs[index] : null,
+  } });
   const finish = () => update({ status: 'done', results: [result, 'second', 'third'] });
-  const choosePreset = () => menu.fire('click', { target: { closest: () => menuItem } });
+  const clickMenu = (selector, element) => menu.fire('click', { target: {
+    closest: (candidate) => candidate === selector ? element : null,
+  } });
+  const choosePreset = () => clickMenu('[data-ai-menu]', menuItem);
+  const chooseCustom = () => clickMenu('[data-ai-custom-open]', customOpen);
+  const sendCustom = () => clickMenu('[data-ai-custom-send]', customSend);
   const key = (key, target = input, extra = {}) => {
     const preventDefault = vi.fn();
     menu.fire('keydown', { key, target, preventDefault, ...extra });
     return preventDefault;
   };
-  return { status, actions, click, card, doc, win, sendRequest, refresh, range, source, observeChange,
-    input, menu, toolbar, menuItem, note, key, finish, choosePreset, selection };
+  return { status, actions, click, card, doc, main, win, sendRequest, refresh, range, source, observeChange,
+    input, menu, toolbar, menuItem, note, key, finish, choosePreset, selection,
+    chooseCustom, sendCustom, customOpen, customRow, tabs, clickTab, text, retryIcon };
+}
+
+function openCustom(options) {
+  const ui = openMenu(options);
+  ui.chooseCustom();
+  return ui;
 }
 
 function openResult() {
@@ -115,15 +146,61 @@ function openResult() {
 }
 
 afterEach(() => {
-  window.fire('pagehide');
+  globalThis.window?.fire('pagehide');
   vi.resetAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
+describe('AI 편집 선택 메뉴', () => {
+  it('웃기게부터 지시서 순서로 바로 누를 수 있는 칩을 제공한다', () => {
+    const expected = ['웃기게', '유려하게', '간결하게', '디테일하게', '긴장감 있게', '묘사 생생하게', '설명이 아닌 장면으로'];
+    const chips = [...markup.matchAll(/<button class="ai-chip" type="button" data-ai-menu="([^"]+)">/g)];
+    expect(chips.map(([, name]) => name)).toEqual(expected);
+    expect(AI_EDIT_MENUS).toEqual(expected);
+  });
+
+  it('메뉴를 선택 범위 왼쪽 아래에 두고 공간이 없으면 위에 둔다', () => {
+    const { range, toolbar } = openMenu();
+    range.getBoundingClientRect.mockReturnValue({ left: 120, top: 110, bottom: 140, width: 40, height: 30 });
+    Editor.checkSelection();
+    expect(toolbar.style.left).toBe('120px');
+    expect(toolbar.style.top).toBe('148px');
+    range.getBoundingClientRect.mockReturnValue({ left: 120, top: 750, bottom: 780, width: 40, height: 30 });
+    Editor.checkSelection();
+    expect(toolbar.style.top).toBe('642px');
+  });
+
+  it('오프라인일 때 AI 칩만 막고 상태를 표시한다', () => {
+    const { win, menu, menuItem, customOpen, note } = openMenu();
+    navigator.onLine = false;
+    win.fire('offline');
+    expect(menu.classList.toggle).toHaveBeenCalledWith('is-off', true);
+    expect(menuItem.disabled).toBe(true);
+    expect(customOpen.disabled).toBe(true);
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toBe('오프라인에서는 쓸 수 없습니다');
+    navigator.onLine = true;
+    win.fire('online');
+    expect(menuItem.disabled).toBe(false);
+    expect(note.hidden).toBe(true);
+  });
+
+  it('5자 선택 안내는 요청 없이 2초만 표시한다', () => {
+    vi.useFakeTimers();
+    const { choosePreset, note, sendRequest } = openMenu({ sourceText: '가나다라마' });
+    choosePreset();
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toBe('10자 이상 선택하세요');
+    expect(sendRequest).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2000);
+    expect(note.hidden).toBe(true);
+  });
+});
+
 describe('AI 편집 지시 직접 입력', () => {
   it('입력 칸을 눌러도 메뉴가 열려 있고 본문 선택이 사라져도 원문을 요청한다', () => {
-    const { input, menu, toolbar, doc, selection, key, sendRequest, card, finish } = openMenu();
+    const { input, menu, toolbar, doc, selection, key, sendRequest, card, finish } = openCustom();
     const preventDefault = vi.fn();
     menu.fire('mousedown', { target: input, preventDefault });
     doc.fire('mousedown', { target: input });
@@ -133,36 +210,36 @@ describe('AI 편집 지시 직접 입력', () => {
     doc.fire('selectionchange');
     Editor.checkSelection();
     expect(toolbar.style.display).toBe('flex');
-    expect(menu.setAttribute).toHaveBeenLastCalledWith('aria-hidden', 'false');
+    expect(menu.hidden).toBe(false);
 
     input.value = ' 웃프게 ';
     key('Enter');
     expect(sendRequest).toHaveBeenCalledWith({ userId: 'test-user', entryId,
       source: 'abcdefghij', menu: '직접 입력', instruction: '웃프게' }, expect.any(Function));
     finish();
-    expect(card.querySelector('.ai-card__menu').textContent).toBe('웃프게');
+    expect(card.querySelector('.ai-card__menu span').textContent).toBe('웃프게');
     expect(input.value).toBe('');
   });
 
-  it('다시 시도하면 같은 지시를 보낸다', () => {
-    const { input, key, finish, click, sendRequest } = openMenu();
+  it('다시 받기를 누르면 같은 지시를 보낸다', () => {
+    const { input, key, finish, click, sendRequest } = openCustom();
     input.value = '웃프게';
     key('Enter');
     finish();
-    click('retry');
+    click('retryIcon');
     expect(sendRequest).toHaveBeenCalledTimes(2);
     expect(sendRequest.mock.calls[1][0]).toEqual(sendRequest.mock.calls[0][0]);
   });
 
   it('기존 메뉴 이름을 입력하면 지시 없이 기존 메뉴로 요청한다', () => {
-    const { input, key, sendRequest } = openMenu();
+    const { input, sendCustom, sendRequest } = openCustom();
     input.value = ' 웃기게 ';
-    key('Enter');
+    sendCustom();
     expect(sendRequest).toHaveBeenCalledWith({ userId: 'test-user', entryId, source: 'abcdefghij', menu: '웃기게' }, expect.any(Function));
   });
 
   it('한글 조합 중 Enter와 빈 값 Enter는 무시한다', () => {
-    const { input, key, sendRequest } = openMenu();
+    const { input, key, sendRequest } = openCustom();
     input.value = '웃프게';
     expect(key('Enter', input, { isComposing: true })).not.toHaveBeenCalled();
     expect(key('Enter', input, { keyCode: 229 })).not.toHaveBeenCalled();
@@ -176,7 +253,7 @@ describe('AI 편집 지시 직접 입력', () => {
     [{ hasImage: true }, '이미지가 든 부분은 고칠 수 없습니다'],
   ])('잘못된 선택에는 기존 안내를 표시한다 (%j)', (selection, message) => {
     vi.useFakeTimers();
-    const { input, key, sendRequest, note } = openMenu(selection);
+    const { input, key, sendRequest, note } = openCustom(selection);
     input.value = '웃프게';
     key('Enter');
     expect(note.hidden).toBe(false);
@@ -185,7 +262,7 @@ describe('AI 편집 지시 직접 입력', () => {
   });
 
   it('오프라인이거나 안내가 표시된 동안에는 요청하지 않는다', () => {
-    const { input, key, note, sendRequest } = openMenu();
+    const { input, key, note, sendRequest } = openCustom();
     input.value = '웃프게';
     navigator.onLine = false;
     key('Enter');
@@ -195,24 +272,75 @@ describe('AI 편집 지시 직접 입력', () => {
     expect(sendRequest).not.toHaveBeenCalled();
   });
 
-  it('마지막 항목과 입력 칸 사이를 이동하고 Escape로 닫으면 입력 값을 지운다', () => {
-    const { input, key, doc, menu, menuItem } = openMenu();
-    key('ArrowDown', menuItem);
+  it('직접 입력을 펼쳐 포커스하고 Escape로 닫으면 입력 값을 지운다', () => {
+    const { input, key, doc, menuItem, customOpen, customRow } = openCustom();
+    expect(customOpen.hidden).toBe(true);
+    expect(customRow.hidden).toBe(false);
     expect(doc.activeElement).toBe(input);
-    key('ArrowDown');
-    expect(doc.activeElement).toBe(input);
-    expect(key('ArrowLeft')).not.toHaveBeenCalled();
-    expect(key(' ')).not.toHaveBeenCalled();
-    key('ArrowUp');
-    expect(doc.activeElement).toBe(menuItem);
+    expect(key('ArrowDown', menuItem)).not.toHaveBeenCalled();
+    expect(key('ArrowUp')).not.toHaveBeenCalled();
     input.value = '웃프게';
     doc.fire('keydown', { key: 'Escape' });
     expect(input.value).toBe('');
-    expect(menu.setAttribute).toHaveBeenLastCalledWith('aria-hidden', 'true');
+    expect(customRow.hidden).toBe(true);
+    expect(customOpen.hidden).toBe(false);
   });
 });
 
 describe('AI 편집 카드', () => {
+  it('탭에 지시서의 좌우 여백을 쓰고 개별 너비는 고정하지 않는다', () => {
+    const [, style] = markup.match(/\.ai-card__tab\s*\{([^}]+)\}/);
+    expect(style).toMatch(/\bpadding:\s*0 14px\s*;/);
+    expect(style).not.toMatch(/\bwidth\s*:/);
+  });
+
+  it('카드 너비에 따라 지시서의 버튼 줄을 줄바꿈하지 않는다', () => {
+    const [, style] = markup.match(/\.ai-card\s*\{([^}]+)\}/);
+    expect(style).not.toMatch(/\bcontainer-type\s*:/);
+    expect(markup).not.toMatch(/@container[^{}]*\{\s*\.ai-card__head\b/);
+  });
+
+  it('대기 중 원문을 표시하고 안 1부터 탭으로 읽으며 원문 탭에서는 넣을 수 없다', () => {
+    const { text, tabs, choosePreset, finish, clickTab, click, actions, retryIcon, doc } = openMenu();
+    choosePreset();
+    expect(text.textContent).toBe('abcdefghij');
+    expect(actions.apply.hidden).toBe(true);
+    expect(retryIcon.hidden).toBe(true);
+    finish();
+    expect(tabs[1].setAttribute).toHaveBeenLastCalledWith('aria-selected', 'true');
+    expect(text.textContent).toBe(result);
+    clickTab(3);
+    expect(text.textContent).toBe('third');
+    clickTab(0);
+    expect(text.textContent).toBe('abcdefghij');
+    expect(actions.apply.disabled).toBe(true);
+    expect(actions.insert.disabled).toBe(true);
+    click('apply');
+    expect(doc.execCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['스크롤', ({ main }) => main.fire('scroll')],
+    ['본문 변경', ({ observeChange }) => { observeChange(); vi.advanceTimersByTime(100); }],
+  ])('%s 때 긴 탭의 높이와 관계없이 카드가 선택 범위를 따라간다', (_, reposition) => {
+    vi.useFakeTimers();
+    const ui = openMenu();
+    const { card, range, text, choosePreset, finish, clickTab } = ui;
+    const rect = { left: 120, top: 680, bottom: 710, width: 40, height: 30 };
+    range.getBoundingClientRect.mockReturnValue(rect);
+    Object.defineProperty(card, 'offsetHeight', { get: () => text.textContent === 'third' ? 580 : 160 });
+    choosePreset();
+    finish();
+    expect(card.style.top).toBe('632px');
+
+    clickTab(3);
+    expect(card.style.top).toBe('632px');
+    range.getBoundingClientRect.mockReturnValue({ ...rect, top: 620, bottom: 650 });
+    reposition(ui);
+    expect(card.style.top).toBe('608px');
+    expect(card.style.maxHeight).toBe('calc(100dvh - 616px)');
+  });
+
   it('AI 글자 수를 저장하는 동안 진행 상태를 보여 준다', () => {
     Queries.addEntryAiChars.mockReturnValueOnce(new Promise(() => {}));
     const { click, status } = openResult();
