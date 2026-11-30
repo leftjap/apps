@@ -117,7 +117,7 @@ test('본문을 건드리지 않고 세 안을 보여 주고 바꾸기 때만 �
   expect(cardRect.x).toBeCloseTo(columnRect.x - 16, 0);
   expect(cardRect.width).toBeCloseTo(columnRect.width + 32, 0);
   expect(cardRect.y).toBeCloseTo(selection.top - 12, 0);
-  for (const property of ['font-size', 'line-height']) {
+  for (const property of ['font-size', 'line-height', 'word-break']) {
     await expect(text).toHaveCSS(property, await body.evaluate((el, property) => getComputedStyle(el).getPropertyValue(property), property));
   }
   await expect(text).toHaveText(results[0]);
