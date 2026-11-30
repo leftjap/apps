@@ -23,7 +23,7 @@ function setup() {
   const sb = { from: vi.fn(() => table), channel: vi.fn(() => channel), removeChannel: vi.fn() };
   const onUpdate = vi.fn();
   return { sb, table, channel, maybeSingle, selectById, deleteById, onUpdate,
-    start: () => requestAiEdit(sb, params, onUpdate),
+    start: (overrides) => requestAiEdit(sb, { ...params, ...overrides }, onUpdate),
     update: (row) => receive({ new: row }),
   };
 }
@@ -32,6 +32,13 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('requestAiEdit', () => {
+  it('직접 입력한 지시를 요청 행에 넣는다', async () => {
+    const f = setup();
+    const request = f.start({ menu: '직접 입력', instruction: '웃프게' });
+    expect(f.table.insert).toHaveBeenCalledWith(expect.objectContaining({ menu: '직접 입력', instruction: '웃프게' }));
+    await request.cancel();
+  });
+
   it('요청 행을 넣고 해당 id의 UPDATE만 구독한다', async () => {
     const f = setup();
     const request = f.start();

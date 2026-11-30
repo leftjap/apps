@@ -1,7 +1,7 @@
 import { Queries } from '../db/queries.js';
 import { isValidUuid } from '../db/sync.js';
 import { supabase } from '../services/supabase.js';
-import { aiCharsAdded, checkSource } from './aiEditRules.js';
+import { AI_EDIT_CUSTOM_MENU, AI_EDIT_MENUS, aiCharsAdded, checkInstruction, checkSource } from './aiEditRules.js';
 import { requestAiEdit } from './aiEditRequest.js';
 import { Editor } from './editor.js';
 
@@ -58,6 +58,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
   const button = toolbar.querySelector('[data-ai-open]');
   const separator = toolbar.querySelector('.ft-sep');
   const menuItems = [...menu.querySelectorAll('[data-ai-menu]')];
+  const instructionInput = menu.querySelector('[data-ai-instruction]');
   const note = menu.querySelector('.ai-menu__note');
   const heading = card.querySelector('.ai-card__menu');
   const nav = card.querySelector('.ai-card__nav');
@@ -97,7 +98,8 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
   }
 
   function updateButton() {
-    button.hidden = separator.hidden = !pointer.matches || !containsRange(currentBody(), selectedRange());
+    const range = menuSelection && menu.contains(document.activeElement) ? menuSelection.range : selectedRange();
+    button.hidden = separator.hidden = !pointer.matches || !containsRange(currentBody(), range);
     const offline = isOffline();
     button.disabled = offline || !!active;
     button.setAttribute('aria-disabled', String(button.disabled));
@@ -109,6 +111,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     menuSelection = null;
     clearTimeout(noteTimer);
     note.hidden = true;
+    instructionInput.value = '';
     menu.classList.remove('is-open');
     menu.setAttribute('aria-hidden', 'true');
     button.setAttribute('aria-expanded', 'false');
@@ -155,7 +158,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     const waiting = state.status === 'waiting' || state.status === 'slow';
     const saving = state.status === 'saving';
     const changed = done && !sourceMatches(state);
-    heading.textContent = state.menu;
+    heading.textContent = state.instruction ?? state.menu;
     nav.hidden = diff.hidden = !done;
     page.textContent = `${state.index + 1}/3`;
     original.textContent = done ? state.source : '';
@@ -173,9 +176,9 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     positionCard();
   }
 
-  function start({ body, entryId, range, source, rect }, menuName) {
+  function start({ body, entryId, range, source, rect }, menuName, instruction) {
     const previous = active;
-    const state = { body, entryId, range, source, rect, menu: menuName, status: 'waiting', index: 0 };
+    const state = { body, entryId, range, source, rect, menu: menuName, instruction, status: 'waiting', index: 0 };
     active = state;
     closeMenu();
     Editor.hideFloatingToolbar();
@@ -186,7 +189,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     }
     renderCard();
     try {
-      state.request = sendRequest({ userId: user.id, entryId, menu: menuName, source }, (row) => {
+      state.request = sendRequest({ userId: user.id, entryId, menu: menuName, source, ...(instruction && { instruction }) }, (row) => {
         if (active !== state) return;
         if (row.status === 'missing') {
           closeCard();
@@ -269,10 +272,8 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     if (event.detail === 0) menuItems[0].focus();
   }, { ...options, capture: true });
 
-  menu.addEventListener('mousedown', (event) => event.preventDefault(), options);
-  menu.addEventListener('click', (event) => {
-    const item = event.target.closest('[data-ai-menu]');
-    if (!item || !menuSelection || isOffline() || active) return;
+  function submit(menuName, instruction) {
+    if (!menuSelection || isOffline() || active) return;
     const snapshot = menuSelection;
     if (!isCurrent(snapshot) || !containsRange(snapshot.body, snapshot.range)) {
       closeMenu();
@@ -291,14 +292,35 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
       noteTimer = setTimeout(() => { note.hidden = true; }, 2000);
       return;
     }
-    start(snapshot, item.dataset.aiMenu);
+    start(snapshot, menuName, instruction);
+  }
+
+  menu.addEventListener('mousedown', (event) => {
+    if (event.target !== instructionInput) event.preventDefault();
+  }, options);
+  menu.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-ai-menu]');
+    if (item) submit(item.dataset.aiMenu);
   }, options);
 
   menu.addEventListener('keydown', (event) => {
+    if (event.target === instructionInput) {
+      if (event.key === 'ArrowUp') {
+        menuItems.at(-1).focus();
+      } else if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
+        const { ok, value } = checkInstruction(instructionInput.value);
+        if (ok && note.hidden) {
+          if (AI_EDIT_MENUS.includes(value)) submit(value);
+          else submit(AI_EDIT_CUSTOM_MENU, value);
+        }
+      } else if (event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      return;
+    }
     const index = menuItems.indexOf(event.target);
     if (index === -1) return;
     if (event.key === 'Enter' || event.key === ' ') event.target.click();
-    else if (event.key === 'ArrowDown') menuItems[(index + 1) % menuItems.length].focus();
+    else if (event.key === 'ArrowDown') (menuItems[index + 1] ?? instructionInput).focus();
     else if (event.key === 'ArrowUp') menuItems[(index + menuItems.length - 1) % menuItems.length].focus();
     else return;
     event.preventDefault();
@@ -310,7 +332,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     if (action === 'cancel') closeCard();
     else if (action === 'retry') {
       if (active.status === 'saveError') saveAiChars(active);
-      else if (!isOffline()) start(active, active.menu);
+      else if (!isOffline()) start(active, active.menu, active.instruction);
     } else if (action === 'apply' || action === 'insert') apply(action === 'apply' ? 'replace' : 'insert');
     else if (action === 'prev' || action === 'next') {
       active.index += action === 'next' ? 1 : -1;

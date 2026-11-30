@@ -3,7 +3,7 @@ const POLL_MS = 2000;
 const SLOW_MS = 45_000;
 const TIMEOUT_MS = 240_000;
 
-export function requestAiEdit(sb, { userId, entryId, menu, source }, onUpdate) {
+export function requestAiEdit(sb, { userId, entryId, menu, source, instruction }, onUpdate) {
   const id = crypto.randomUUID();
   let channel;
   let pollTimer;
@@ -49,7 +49,9 @@ export function requestAiEdit(sb, { userId, entryId, menu, source }, onUpdate) {
 
   async function send() {
     try {
-      const { error } = await sb.from(TABLE).insert({ id, user_id: userId, entry_id: entryId, menu, source });
+      const { error } = await sb.from(TABLE).insert({
+        id, user_id: userId, entry_id: entryId, menu, source, ...(instruction && { instruction }),
+      });
       if (error) throw error;
     } catch (_) {
       finish({ status: 'send-error' });

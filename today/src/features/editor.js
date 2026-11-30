@@ -143,10 +143,14 @@ function hideFloatingToolbar() {
   }
 }
 
+function aiMenuHasFocus() {
+  return document.activeElement?.closest('#aiEditMenu.is-open');
+}
+
 function checkSelection() {
   const sel = window.getSelection();
   const ft = document.getElementById('floatingToolbar');
-  if (!ft) return;
+  if (!ft || aiMenuHasFocus()) return;
   if (!sel || sel.isCollapsed || sel.toString().trim() === '') {
     hideFloatingToolbar();
     return;
@@ -342,7 +346,7 @@ function setupGlobalDismissHandlers() {
   // 본문에서 selection 변동 → bubble 검사 (touch / mouse / keyboard 모두 커버)
   document.addEventListener('selectionchange', () => {
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return;
+    if (!sel || sel.rangeCount === 0 || aiMenuHasFocus()) return;
     const anc = sel.anchorNode;
     const body = getEditorBody();
     if (!body || !anc || !body.contains(anc)) {

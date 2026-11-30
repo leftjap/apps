@@ -2,16 +2,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AI_EDIT_MENUS } from '../src/features/aiEditRules.js';
 
+const CUSTOM_INCREASE_RATIOS = [1.5, 1.9, 1.45];
+const CUSTOM_DECREASE_RATIOS = [0.8, 0.65, 0.7];
+
+function quantityTargets(n, ratios) {
+  return ratios.map(ratio => Math.max(5, Math.round(n * ratio / 5) * 5));
+}
+
 export function quantityLine(n, ratios) {
-  const [a, b, c] = ratios.map(ratio => Math.max(5, Math.round(n * ratio / 5) * 5));
+  const [a, b, c] = quantityTargets(n, ratios);
   return `고쳐 쓸 원문은 공백을 빼고 ${n}자다. 예시의 분량 비율에 맞추면 결과 1은 약 ${a}자, 결과 2는 약 ${b}자, 결과 3은 약 ${c}자다.`;
 }
 
-export function fillPrompt(template, source, line) {
-  if (!template.includes('{{분량}}') || !template.includes('{{원문}}')) {
+export function customQuantityLine(n) {
+  const [a, b, c] = quantityTargets(n, CUSTOM_INCREASE_RATIOS);
+  const [d, e, f] = quantityTargets(n, CUSTOM_DECREASE_RATIOS);
+  return `고쳐 쓸 원문은 공백을 빼고 ${n}자다. 지시가 글을 줄이라는 뜻이 아니면 결과 1은 약 ${a}자, 결과 2는 약 ${b}자, 결과 3은 약 ${c}자로 쓰고, 줄이라는 뜻이면 결과 1은 약 ${d}자, 결과 2는 약 ${e}자, 결과 3은 약 ${f}자로 쓴다.`;
+}
+
+export function fillPrompt(template, source, line, instruction) {
+  const custom = instruction !== undefined;
+  if (!template.includes('{{분량}}') || !template.includes('{{원문}}') || (custom && !template.includes('{{지시}}'))) {
     throw new Error('지시문에 분량 또는 원문 자리가 없습니다');
   }
-  return template.replace(/\{\{(?:분량|원문)\}\}/g, marker => marker === '{{분량}}' ? line : source);
+  const values = { 분량: line, 원문: source, 지시: instruction };
+  return template.replace(/\{\{(분량|원문|지시)\}\}/g, (marker, name) => name === '지시' && !custom ? marker : values[name]);
 }
 
 const numbered = /^(?:\([ \t]*(?<parenthesized>\d+)[ \t]*\)|안[ \t]+(?<prefixed>\d+)(?=[ \t:：]|$)|(?<number>\d+)(?:[ \t]*[)]|[ \t]*\.(?!\d)|[ \t]*(?:번|안)(?=[ \t:：]|$)|(?=[ \t]*$))|(?<circled>[①-⑳]))/u;

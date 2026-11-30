@@ -29,7 +29,7 @@ function fakeSupabase(rows) {
       const filters = [];
       let update;
       let remove = false;
-      let returning = false;
+      let columns;
       let order;
       let limit;
       const query = {
@@ -37,7 +37,7 @@ function fakeSupabase(rows) {
         lt(key, value) { filters.push(row => row[key] !== null && row[key] < value); return query; },
         update(values) { update = values; return query; },
         delete() { remove = true; return query; },
-        select() { returning = true; return query; },
+        select(fields) { columns = fields.split(','); return query; },
         order(key) { order = key; return query; },
         limit(value) { limit = value; return query; },
         async maybeSingle() {
@@ -50,7 +50,7 @@ function fakeSupabase(rows) {
           if (limit !== undefined) selected = selected.slice(0, limit);
           if (update) for (const row of selected) Object.assign(row, update);
           if (remove) for (const row of selected) rows.splice(rows.indexOf(row), 1);
-          const data = returning ? selected.map(row => ({ ...row })) : null;
+          const data = columns ? selected.map(row => Object.fromEntries(columns.map(key => [key, row[key]]))) : null;
           return Promise.resolve({ data, error: null }).then(resolve, reject);
         },
       };
@@ -78,6 +78,56 @@ afterEach(() => {
 });
 
 describe('AI 편집 요청 처리', () => {
+  it('직접 입력 지시를 전용 지시문에 채우고 로그에는 메뉴 이름만 남긴다', async () => {
+    Object.assign(row, { menu: '직접 입력', instruction: ' 가짜\n 지시 ' });
+    await expect(processRequest(row, deps)).resolves.toBe(true);
+    const [, args] = deps.runClaude.mock.calls[0];
+    expect(args.at(-1)).toMatch(/^가짜 직접 입력: 가짜 지시\n/);
+    expect(args.at(-1)).toContain(SOURCE);
+    expect(row.status).toBe('done');
+    expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('직접 입력'));
+    expect(JSON.stringify(deps.log.mock.calls)).not.toContain('가짜 지시');
+  });
+
+  it.each([null, '가'.repeat(61)])('유효하지 않은 직접 입력 지시는 실행하지 않는다 (%j)', async (instruction) => {
+    Object.assign(row, { menu: '직접 입력', instruction });
+    await expect(processRequest(row, deps)).resolves.toBe(false);
+    expect(row).toMatchObject({ status: 'error', error: '요청을 확인해 주세요' });
+    expect(deps.runClaude).not.toHaveBeenCalled();
+  });
+
+  it('직접 입력 지시문 파일 또는 지시 자리가 없으면 설정 오류를 알린다', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), '.test-ai-edit-'));
+    try {
+      fs.copyFileSync(path.join(fixtureDir, 'ratios.json'), path.join(dir, 'ratios.json'));
+      const promptsDir = path.join(dir, 'prompts');
+      fs.mkdirSync(promptsDir);
+      Object.assign(row, { menu: '직접 입력', instruction: '가짜 지시' });
+      await expect(processRequest(row, { ...deps, configDir: dir })).resolves.toBe(false);
+      expect(row.error).toBe('맥에 지시문 설정이 없습니다');
+      fs.copyFileSync(path.join(fixtureDir, 'prompts/간결하게.txt'), path.join(promptsDir, '_직접.txt'));
+      row.status = 'pending';
+      await expect(processRequest(row, { ...deps, configDir: dir })).resolves.toBe(false);
+      expect(row.error).toBe('맥에 지시문 설정이 없습니다');
+      expect(deps.runClaude).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('기존 메뉴는 직접 입력 지시문 파일이 없어도 실행한다', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), '.test-ai-edit-'));
+    try {
+      fs.copyFileSync(path.join(fixtureDir, 'ratios.json'), path.join(dir, 'ratios.json'));
+      const promptsDir = path.join(dir, 'prompts');
+      fs.mkdirSync(promptsDir);
+      fs.copyFileSync(path.join(fixtureDir, 'prompts/간결하게.txt'), path.join(promptsDir, '간결하게.txt'));
+      await expect(processRequest(row, { ...deps, configDir: dir })).resolves.toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('대기 중인 요청을 먼저 잡고 결과 세 안을 저장한다', async () => {
     deps.runClaude.mockImplementation(async () => {
       expect(row).toMatchObject({ status: 'running', claimed_at: '2026-01-12T01:00:00.000Z' });
@@ -199,6 +249,12 @@ describe('AI 편집 요청 처리', () => {
 });
 
 describe('수동 실행', () => {
+  it('직접 입력 지시를 단발 시험 실행에도 넘긴다', async () => {
+    Object.assign(row, { menu: '직접 입력', instruction: '가짜 지시' });
+    await expect(runOnce(row.id, { ...deps, dryRun: true })).resolves.toBe(true);
+    expect(deps.runClaude.mock.calls[0][1].at(-1)).toContain('가짜 지시');
+  });
+
   it('dry-run은 행을 바꾸지 않고 결과의 글자 수와 초만 기록한다', async () => {
     Object.assign(row, { status: 'error', error: '가짜 오류' });
     const original = { ...row };

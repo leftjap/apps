@@ -37,9 +37,11 @@
 - 실행은 `node scripts/ai-edit-daemon.mjs`. 맥이 켜져 있고 로그인된 상태에서 `scripts/ai-edit-daemon-install.sh`로 등록합니다. Label은 `com.gio.today-ai-edit-daemon`이고 설치 스크립트에 `--print`, `--status`, `--uninstall` 옵션이 있습니다.
 - Supabase 주소(`SUPABASE_URL` 또는 `VITE_SUPABASE_URL`)와 `SUPABASE_SERVICE_ROLE_KEY`는 이 앱의 `.env.local`에서 읽습니다. Claude OAuth 토큰은 `~/.config/navi-daemon/oauth-token`을 같이 씁니다.
 - 기본 설정 폴더는 `~/.config/today-ai-edit`이며 `AI_EDIT_CONFIG_DIR`로 바꿀 수 있습니다. `prompts/<메뉴>.txt`에는 `{{분량}}`과 `{{원문}}`이 각각 하나 이상 있어야 합니다. `ratios.json`에는 일곱 메뉴 이름을 키로 두고 값마다 양수 세 개를 배열로 넣습니다. 폴더 권한은 700, 파일 권한은 600으로 둡니다. 실제 지시문과 비율에는 비공개 편집 자료가 들어가므로 저장소에는 가짜 시험 자료만 둡니다.
+- 직접 입력용 `prompts/_직접.txt`에는 `{{지시}}`, `{{분량}}`, `{{원문}}`이 각각 하나 이상 있어야 합니다.
 - 수동 시험은 `node scripts/ai-edit-daemon.mjs --once <요청_id> --dry-run`으로 합니다. `pending` 또는 `error` 행을 읽어 세 결과의 공백 제외 글자 수와 걸린 초를 출력합니다. `--dry-run`을 빼면 결과를 저장합니다.
-- 로그 경로는 `~/.local/state/today-ai-edit/stdout.log`와 `stderr.log`입니다. 로그에 요청 ID, 메뉴, 글자 수, 상태, 처리 시간과 실패 사유를 남기며 원문과 결과 본문은 기록에서 제외합니다.
+- 로그 경로는 `~/.local/state/today-ai-edit/stdout.log`와 `stderr.log`입니다. 로그에 요청 ID, 메뉴, 글자 수, 상태, 처리 시간과 실패 사유를 남기며 직접 적은 지시, 원문과 결과 본문은 기록에서 제외합니다.
 - 화면에서 마우스로 본인 글의 본문을 선택하고 서식 버블의 `AI`를 누르면 세 가지 고쳐 쓰기 안을 볼 수 있습니다. 「적용」과 「아래에 삽입」을 누를 때 본문에 넣습니다.
+- AI 메뉴의 「직접 입력」에 편집 지시를 적고 Enter를 눌러도 같은 결과 카드를 받습니다. 직접 적은 지시는 `today_ai_edits.instruction`에 저장합니다.
 
 ## 글쓰기 시간·작가 눈금
 

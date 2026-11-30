@@ -2587,6 +2587,20 @@
     user-select: none;
   }
   .ai-menu__item:hover, .ai-menu__item:focus-visible { background: var(--hover-bg); }
+  .ai-menu__input {
+    display: block;
+    width: 100%;
+    contain: inline-size;
+    padding: 8px 12px;
+    border: 0;
+    border-top: 1px solid var(--line);
+    outline: none;
+    background: transparent;
+    color: var(--ink-1);
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.3;
+  }
   .ai-menu__note { padding: 8px 12px; color: var(--danger); font-size: 13px; }
   .ai-card {
     position: fixed;
@@ -2605,6 +2619,7 @@
   .ai-card.is-open { display: flex; flex-direction: column; gap: 12px; }
   .ai-card__head, .ai-card__nav, .ai-card__actions { display: flex; align-items: center; gap: 8px; }
   .ai-card__head { justify-content: space-between; font-weight: 600; }
+  .ai-card__menu { overflow-wrap: anywhere; }
   .ai-card__nav { color: var(--ink-3); }
   .ai-card__diff { min-height: 0; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; }
   .ai-card__old, .ai-card__new { display: block; white-space: pre-wrap; }
@@ -5090,6 +5105,7 @@
     <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="간결하게">간결하게</div>
     <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="디테일하게">디테일하게</div>
     <div class="ai-menu__item" role="menuitem" tabindex="-1" data-ai-menu="묘사 생생하게">묘사 생생하게</div>
+    <input class="ai-menu__input" type="text" data-ai-instruction maxlength="60" placeholder="직접 입력" aria-label="편집 지시 직접 입력" autocomplete="off" spellcheck="false">
     <div class="ai-menu__note" role="status" data-short="10자 이상 선택하세요" data-long="1,000자 이하로 선택하세요" data-image="이미지가 든 부분은 고칠 수 없습니다" hidden></div>
   </div>
 </div>

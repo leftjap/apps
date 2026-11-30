@@ -69,6 +69,26 @@ async function finish(page) {
   await expect(page.locator('.ai-card__page')).toHaveText('1/3');
 }
 
+test('직접 입력에 포커스를 옮겨도 선택한 원문으로 요청하고 카드에 지시를 표시한다', async ({ page }) => {
+  await selectFirstBlock(page);
+  await page.locator('[data-ai-open]').click();
+  const input = page.getByRole('textbox', { name: '편집 지시 직접 입력' });
+  await input.click();
+  await expect(input).toBeFocused();
+  await page.evaluate(() => {
+    window.getSelection().collapse(document.body, 0);
+    window.todayEditor.checkSelection();
+  });
+  await expect(input).toBeVisible();
+  await input.fill('웃프게');
+  await input.press('Enter');
+  expect(await page.evaluate(() => window.aiEditParams)).toEqual({
+    userId: user.id, entryId: row.id, menu: '직접 입력', source, instruction: '웃프게',
+  });
+  await finish(page);
+  await expect(page.locator('.ai-card__menu')).toHaveText('웃프게');
+});
+
 test('본문을 건드리지 않고 세 안을 보여 주고 적용 때만 한 번 입력한다', async ({ page }) => {
   const body = page.locator('.doc__body');
   await request(page);

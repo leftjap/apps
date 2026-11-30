@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { checkSource, aiCharsAdded } from './aiEditRules.js';
+import { checkInstruction, checkSource, aiCharsAdded } from './aiEditRules.js';
+
+describe('checkInstruction', () => {
+  it.each([
+    [' \n 웃프게\t  다듬기 \r\n', { ok: true, value: '웃프게 다듬기' }],
+    [' \n\t ', { ok: false, reason: 'empty' }],
+    ['가'.repeat(60), { ok: true, value: '가'.repeat(60) }],
+    ['가'.repeat(61), { ok: false, reason: 'too_long' }],
+  ])('정리한 지시의 글자 수를 검사한다 (%j)', (text, expected) => {
+    expect(checkInstruction(text)).toEqual(expected);
+  });
+});
 
 describe('checkSource', () => {
   it.each([
