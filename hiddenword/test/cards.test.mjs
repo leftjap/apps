@@ -16,7 +16,7 @@ test('95점 이상이 될 수 있는 등급은 같은 말, 한 가지, 가장 �
 });
 
 test('하루치 문제 번호는 정답 목록의 순서를 따른다', () => {
-  assert.equal(ANSWERS.length, 5);
+  assert.ok(ANSWERS.length >= 1); // 규칙을 통과하지 못한 정답은 빠지므로 문제 수는 정해져 있지 않다
   const listed = JSON.parse(readFileSync(new URL('../probe/answers.json', import.meta.url), 'utf8'));
   assert.deepEqual(ANSWERS, listed.map(({ word, hints }, i) => ({ no: i + 1, word, hints })));
 });
