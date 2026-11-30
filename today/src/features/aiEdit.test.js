@@ -26,7 +26,7 @@ function element(selectors = {}, items = {}) {
   };
 }
 
-function openMenu({ sourceText = 'abcdefghij', hasImage = false } = {}) {
+function openMenu({ sourceText = 'abcdefghij', hasImage = false, setupHistory } = {}) {
   const toolbar = element();
   toolbar.style.display = 'flex';
   const menuItem = { ...element(), dataset: { aiMenu: '간결하게' } };
@@ -108,6 +108,7 @@ function openMenu({ sourceText = 'abcdefghij', hasImage = false } = {}) {
     update = callback;
     return { cancel() {} };
   });
+  setupHistory?.({ body, card, doc });
   mountAiEdit({ id: 'test-user' }, sendRequest);
   const click = (action) => card.fire('click', { target: {
     closest: (selector) => selector === '[data-ai-act]' ? (action === 'retryIcon' ? retryIcon : actions[action]) : null,
@@ -195,6 +196,138 @@ describe('AI 편집 선택 메뉴', () => {
     expect(sendRequest).not.toHaveBeenCalled();
     vi.advanceTimersByTime(2000);
     expect(note.hidden).toBe(true);
+  });
+});
+
+describe('AI 편집 이력 갱신', () => {
+  const key = 'today.aiEditHistory.test-user';
+  const record = { id: 'history-1', entryId, original: '원래 문장', applied: '12345678' };
+
+  function openHistory(records = [record], values = [record.applied]) {
+    vi.useFakeTimers();
+    const storage = new Map([[key, JSON.stringify(records)]]);
+    const highlights = new Map();
+    vi.stubGlobal('localStorage', {
+      getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    });
+    vi.stubGlobal('CSS', { highlights });
+    vi.stubGlobal('Highlight', SetHighlight);
+    vi.stubGlobal('Range', { START_TO_START: 0, END_TO_END: 2 });
+    let nodes = makeNodes(values);
+
+    function makeNodes(values) {
+      return values.map((nodeValue) => ({ nodeValue, nodeType: 3, childNodes: [] }));
+    }
+
+    const { doc, observeChange } = openMenu({ setupHistory({ body, card, doc }) {
+      const tabList = element();
+      const actions = Object.fromEntries(['cancel', 'forget', 'revert'].map((name) => [`[data-ai-act="${name}"]`, element()]));
+      const { querySelector, querySelectorAll } = card;
+      card.querySelector = (selector) => actions[selector] ?? (selector === '.ai-card__tabs--history' ? tabList : querySelector(selector));
+      card.querySelectorAll = (selector) => [...querySelectorAll(selector), ...[0, 1].map((h) => ({ ...element(), dataset: { h } }))];
+      const { getElementById } = doc;
+      const pill = element();
+      doc.getElementById = (id) => id === 'aiAppliedPill' ? pill : getElementById(id);
+      body.ownerDocument = doc;
+      body.contains = (node) => node === body || nodes.includes(node);
+      doc.defaultView = { NodeFilter: { SHOW_TEXT: 4 } };
+      doc.createTreeWalker = vi.fn(() => {
+        const walk = nodes.values();
+        return { nextNode: () => walk.next().value };
+      });
+      doc.createRange = () => ({
+        setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+        setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; },
+        get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; },
+        compareBoundaryPoints(how, other) {
+          return how === Range.START_TO_START ? this.startOffset - other.startOffset : this.endOffset - other.endOffset;
+        },
+        toString() { return this.startContainer.nodeValue.slice(this.startOffset, this.endOffset); },
+        cloneContents() { return { childNodes: makeNodes([this.toString()]), querySelector: () => null }; },
+      });
+    } });
+    const refresh = () => { observeChange(); vi.advanceTimersByTime(300); };
+    const ranges = () => [...(highlights.get('ai-edit-applied') ?? [])];
+    return {
+      render: (...values) => { nodes = makeNodes(values); refresh(); },
+      edit: (value) => {
+        const [range] = ranges();
+        nodes[0].nodeValue = value;
+        range.endOffset = value.length;
+        refresh();
+      },
+      marks: () => ranges().map(String),
+      records: () => JSON.parse(storage.get(key) ?? '[]'),
+      walk: doc.createTreeWalker,
+    };
+  }
+
+  class SetHighlight extends Set {
+    constructor(...ranges) { super(ranges); }
+  }
+
+  it('본문을 다시 그린 뒤 같은 글이 두 곳이면 기록을 남기고 표시하지 않는다', () => {
+    const ui = openHistory();
+    ui.render(record.applied, record.applied);
+    expect(ui.marks()).toEqual([]);
+    expect(ui.records()).toMatchObject([record]);
+  });
+
+  it('중복으로 위치를 잃은 기록을 남은 사본에 다시 연결하지 않는다', () => {
+    const ui = openHistory();
+    ui.render(record.applied, record.applied);
+    ui.render('다시 바꾼 문장', record.applied);
+    expect(ui.marks()).toEqual([]);
+
+    mountAiEdit({ id: 'test-user' });
+    expect(ui.marks()).toEqual([]);
+    expect(ui.records()).toMatchObject([record]);
+  });
+
+  it('기록들이 본문 색인을 공유하고 이미 모호해진 기록은 다시 검색하지 않는다', () => {
+    const other = { ...record, id: 'history-2', applied: 'abcdefgh' };
+    const copies = [record.applied, record.applied, other.applied, other.applied];
+    const ui = openHistory([record, other], [record.applied, other.applied]);
+    ui.walk.mockClear();
+    ui.render(...copies);
+    expect(ui.walk).toHaveBeenCalledTimes(1);
+
+    ui.walk.mockClear();
+    ui.render(...copies, '새 문장');
+    expect(ui.walk).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { initialAppliedLength: 8 }])('수정 전 길이의 절반 미만이 되면 기록을 버린다 (%j)', (length) => {
+    const ui = openHistory([{ ...record, ...length }]);
+    ui.edit('1234');
+    expect(ui.marks()).toEqual(['1234']);
+    ui.edit('123');
+    expect(ui.marks()).toEqual([]);
+    expect(ui.records()).toEqual([]);
+  });
+
+  it.each(['앞에 12345678', '12345678 뒤에'])('늘어난 범위의 바깥쪽 글자를 표시와 기록에서 뺀다 (%s)', (value) => {
+    const ui = openHistory();
+    ui.edit(value);
+    expect(ui.marks()).toEqual([record.applied]);
+    expect(ui.records()).toEqual([record]);
+  });
+
+  it('범위 앞에 붙은 글이 원문과 같은 문장을 만들어도 바꾼 글에만 표시한다', () => {
+    const original = '앞에 12345678';
+    const ui = openHistory([{ ...record, original }]);
+    ui.edit(original);
+    expect(ui.marks()).toEqual([record.applied]);
+    expect(ui.records()).toEqual([{ ...record, original }]);
+  });
+
+  it('바꾼 글을 모두 지우면 현재 글의 기록만 버린다', () => {
+    const other = { ...record, id: 'history-2', entryId: '00000000-0000-4000-8000-000000000003' };
+    const ui = openHistory([record, other]);
+    ui.edit('');
+    expect(ui.marks()).toEqual([]);
+    expect(ui.records()).toEqual([other]);
   });
 });
 

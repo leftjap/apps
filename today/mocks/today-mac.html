@@ -2613,6 +2613,26 @@
   }
   .ai-card__text.is-source { color: var(--ink-2); }
   ::highlight(ai-edit-source) { background-color: rgba(217, 119, 87, 0.18); }
+  .ai-card__tabs--history { width: auto; }
+
+  /* AI로 바꾼 글 — 점선 밑줄로 표시하고, 마우스를 올리면 옅게 칠하고 「원문 보기」를 띄운다 */
+  ::highlight(ai-edit-applied) {
+    text-decoration: underline dotted rgba(217, 119, 87, 0.75);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 5px;
+  }
+  ::highlight(ai-edit-applied-hover) { background-color: rgba(217, 119, 87, 0.10); }
+  .ai-applied-pill {
+    position: fixed; z-index: 980;
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 28px; padding: 0 11px 0 9px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: var(--tone-255); box-shadow: 0 4px 12px -6px rgba(20, 18, 14, .25);
+    color: var(--crail-deep); font: 600 12.5px Pretendard, "Apple SD Gothic Neo", system-ui, sans-serif;
+    white-space: nowrap; cursor: pointer;
+  }
+  .ai-applied-pill:hover { background: var(--hover-bg); }
+  .ai-applied-pill[hidden] { display: none; }
 
   /* Aa 팝업 (모바일/태블릿) */
   .lp-popup-overlay {
@@ -5112,6 +5132,10 @@
       <button class="ai-card__tab" role="tab" type="button" data-i="2" aria-selected="false">안 2</button>
       <button class="ai-card__tab" role="tab" type="button" data-i="3" aria-selected="false">안 3</button>
     </div>
+    <div class="ai-card__tabs ai-card__tabs--history" role="tablist" aria-label="원문과 바꾼 글" hidden>
+      <button class="ai-card__tab" role="tab" type="button" data-h="0" aria-selected="true">원문</button>
+      <button class="ai-card__tab" role="tab" type="button" data-h="1" aria-selected="false">바꾼 글</button>
+    </div>
     <button class="ai-card__icon" type="button" data-ai-act="retry" aria-label="다시 받기" title="다시 받기" hidden>
       <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
     </button>
@@ -5119,15 +5143,23 @@
          data-waiting="고쳐 쓰는 중…" data-slow="시간이 걸리고 있습니다" data-timeout="시간이 너무 오래 걸렸습니다"
          data-saving="AI 글자 수를 저장하는 중…"
          data-send-error="요청을 보내지 못했습니다" data-invalid-result="결과를 세 안으로 나누지 못했습니다"
-         data-changed="선택한 부분이 바뀌어 넣을 수 없습니다" data-insert-error="본문에 넣지 못했습니다" data-save-error="AI 글자 수를 저장하지 못했습니다"></span>
+         data-changed="선택한 부분이 바뀌어 넣을 수 없습니다" data-insert-error="본문에 넣지 못했습니다" data-save-error="AI 글자 수를 저장하지 못했습니다"
+         data-missing="바꾼 글을 본문에서 찾지 못했습니다"></span>
     <span class="ai-card__spacer"></span>
-    <button class="ai-card__btn ai-card__btn--ghost" type="button" data-ai-act="cancel">취소</button>
+    <button class="ai-card__btn ai-card__btn--ghost" type="button" data-ai-act="cancel" data-close-label="닫기">취소</button>
     <button class="ai-card__btn" type="button" data-ai-act="insert" hidden>아래에 넣기</button>
     <button class="ai-card__btn ai-card__btn--primary" type="button" data-ai-act="apply" hidden>바꾸기</button>
     <button class="ai-card__btn ai-card__btn--primary" type="button" data-ai-act="retry" hidden>다시 시도</button>
+    <button class="ai-card__btn" type="button" data-ai-act="forget" hidden>표시 지우기</button>
+    <button class="ai-card__btn ai-card__btn--primary" type="button" data-ai-act="revert" hidden>원문으로 되돌리기</button>
   </div>
   <p class="ai-card__text"></p>
 </div>
+<!-- AI로 바꾼 글 위에 마우스를 올리면 뜨는 버튼 — 누르면 위 카드가 원문 보기로 열린다 -->
+<button class="ai-applied-pill" id="aiAppliedPill" type="button" title="AI로 바꾼 글입니다" hidden>
+  <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3l2.1 5.4L19.5 10.5l-5.4 2.1L12 18l-2.1-5.4L4.5 10.5l5.4-2.1z"/></svg>
+  원문 보기
+</button>
 
 <div class="app">
 

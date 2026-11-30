@@ -237,7 +237,7 @@ export async function updateEntry(id, patch, { aiChars = 0 } = {}) {
     if (aiChars) {
       const savedAi = existing.meta?.ai_chars;
       const previous = Number.isInteger(savedAi) && savedAi > 0 ? savedAi : 0;
-      row.meta = { ...row.meta, ai_chars: previous + aiChars };
+      row.meta = { ...row.meta, ai_chars: Math.max(0, previous + aiChars) };
     }
     const day = isoDay(now);
     const bodyChanged = row.content !== existing.content;
@@ -260,6 +260,13 @@ export async function updateEntry(id, patch, { aiChars = 0 } = {}) {
 
 export async function addEntryAiChars(id, n, { content } = {}) {
   const aiChars = Number.isInteger(n) && n > 0 ? n : 0;
+  if (!aiChars && content === undefined) return null;
+  return updateEntry(id, content === undefined ? {} : { content }, { aiChars });
+}
+
+/** AI 고쳐 쓰기를 되돌릴 때 — 그때 더한 AI 글자 수를 뺀다(0 아래로는 내려가지 않음). */
+export async function removeEntryAiChars(id, n, { content } = {}) {
+  const aiChars = Number.isInteger(n) && n > 0 ? -n : 0;
   if (!aiChars && content === undefined) return null;
   return updateEntry(id, content === undefined ? {} : { content }, { aiChars });
 }
@@ -833,6 +840,7 @@ export const Queries = {
   createEntry,
   updateEntry,
   addEntryAiChars,
+  removeEntryAiChars,
   softDeleteEntry,
   restoreEntry,
   togglePin,
