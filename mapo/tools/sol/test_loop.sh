@@ -66,7 +66,7 @@ EOF
   cat > "$REPO/fake/run.sh" <<'EOF'
 #!/bin/bash
 # 가짜 tools/sol/run.sh. 인자는 <단계> <실행 이름> <에포트> <지시문 파일>.
-echo "sol $2 effort=$3 sandbox=${SOL_SANDBOX:-없음}" >> "$FAKE_LOG"
+echo "sol $2 effort=$3 sandbox=${SOL_SANDBOX:-없음} model=${SOL_MODEL:-기본}" >> "$FAKE_LOG"
 # 진짜 run.sh 처럼 실행마다 장부에 한 줄을 더한다(검수 중이어도)
 echo "$2" >> "$FAKE_REPO/docs/redraw-orders/sol-ledger.tsv"
 out="${SOL_OUT:-tmp/sol}"; mkdir -p "$out"
@@ -661,7 +661,29 @@ case38() { echo "㊳ 문서에 없는 종료로 죽은 루프: watch.sh 는 옛 
   chk "㊳ 옛 status.md 문장은 붙이지 않음" 0 "$(printf '%s\n' "$w" | grep -c '같은 문제로 FAIL' | tr -d ' ')"
 }
 
-for c in ${LOOP_TEST_CASES:-case1 case2 case3 case4 case5 case6 case7 case8 case9 case10 case11 case12 case13 case14 case15 case16 case17 case18 case19 case20 case21 case22 case23 case24 case25 case26 case27 case28 case29 case30 case31 case32 case33 case34 case35 case36 case37 case38}; do "$c"; done
+case39() { echo "㊴ astra 는 Codex 의 다른 모델: run.sh 에 SOL_MODEL 을 넘기고 한도는 Codex 것으로 본다"
+  setup; add_task t1 "첫 일감" "$(IMPL_M=sol REVIEW_M=astra env_task)"; commit_all
+  verdicts PASS
+  code=$(run_loop)
+  chk "㊴ 종료(구현 sol, 검수 astra)" 0 "$code"
+  chk "㊴ 구현은 sol 모델" 1 "$(hits 'sol t1-impl.*model=gpt-6.2-sol')"
+  chk "㊴ 검수는 astra 모델" 1 "$(hits 'sol t1-review.*sandbox=read-only model=gpt-6.2-astra')"
+  chk "㊴ claude 는 부르지 않음" 0 "$(hits '^claude ')"
+  chk "㊴ 커밋 수" 2 "$(commits)"
+  setup; add_task t1 "첫 일감" "$(IMPL_M=astra REVIEW_M=opus env_task)"; commit_all
+  verdicts PASS
+  code=$(run_loop)
+  chk "㊴ 종료(구현 astra, 검수 opus)" 0 "$code"
+  chk "㊴ 구현은 astra 모델" 1 "$(hits 'sol t1-impl.*model=gpt-6.2-astra')"
+  chk "㊴ 검수는 claude opus" 1 "$(hits 'claude review model=opus')"
+  setup; add_task t1 "첫 일감" "$(IMPL_M=opus REVIEW_M=astra env_task)"; commit_all
+  printf '{"type":"event_msg","payload":{"rate_limits":{"primary":{"used_percent":95.0}}}}\n' \
+    > "$REPO/fake/sessions/2026/11/25/rollout-2026-11-25T00-00-00-aaaa.jsonl"
+  code=$(run_loop)
+  chk "㊴ Codex 한도 95% 면 astra 검수 일감을 시작하지 않음" 7 "$code"
+}
+
+for c in ${LOOP_TEST_CASES:-case1 case2 case3 case4 case5 case6 case7 case8 case9 case10 case11 case12 case13 case14 case15 case16 case17 case18 case19 case20 case21 case22 case23 case24 case25 case26 case27 case28 case29 case30 case31 case32 case33 case34 case35 case36 case37 case38 case39}; do "$c"; done
 [ -n "${LOOP_TEST_KEEP:-}" ] || wipe
 printf '\n문법 검사: '; for f in "$LOOP_SRC" "$HERE/retry.sh" "$HERE/watch.sh" "$HERE/resume.sh"; do bash -n "$f" || { echo "FAIL $f"; BADN=$((BADN + 1)); }; done; echo ok
 # 변수 이름 바로 뒤에 ASCII 가 아닌 글자가 붙은 자리는 ${이름} 으로 감싸야 한다(실행 경로와 상관없이 도구 전체에서 센다)

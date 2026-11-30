@@ -316,19 +316,20 @@
 ## Sol 실행 도구
 - `tools/sol/codemap.py` (93줄): docs/code-map.md 를 코드에서 자동으로 만든다(손으로 고치지 않는다).
   - describe 25-40 · symbols 41-63 · main 64-93
-- `tools/sol/loop.sh` (609줄)
+- `tools/sol/loop.sh` (650줄)
 - `tools/sol/proc.sh` (44줄)
 - `tools/sol/responder.md` (45줄)
-- `tools/sol/resume.sh` (17줄)
+- `tools/sol/resume.sh` (18줄)
 - `tools/sol/retry.sh` (67줄)
-- `tools/sol/run.sh` (70줄)
+- `tools/sol/run.sh` (74줄)
 - `tools/sol/stop.sh` (21줄)
-- `tools/sol/test_loop.sh` (604줄)
-- `tools/sol/test_watchdog.sh` (163줄)
+- `tools/sol/test_loop.sh` (701줄)
+- `tools/sol/test_run.sh` (48줄)
+- `tools/sol/test_watchdog.sh` (191줄)
 - `tools/sol/usage.py` (62줄): Codex 세션 파일(~/.codex/sessions)에서 실제 토큰 내역을 뽑는다.
   - events 16-32 · main 33-62
-- `tools/sol/watch.sh` (99줄)
-- `tools/sol/watchdog-install.sh` (75줄)
-- `tools/sol/watchdog.sh` (172줄)
+- `tools/sol/watch.sh` (113줄)
+- `tools/sol/watchdog-install.sh` (79줄)
+- `tools/sol/watchdog.sh` (184줄)
 - `tools/sol/where.py` (76줄): Sol(Codex) 실행 기록에서 문맥으로 들어간 출력이 어디서 왔는지 센다.
   - blocks 19-41 · kind_of 42-48 · main 49-76

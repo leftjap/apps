@@ -147,8 +147,11 @@ for line in open(sys.argv[1], errors='replace'):
 print(pct)
 PY
 }
-over_limit() { # 모델 이름(opus|sonnet|haiku|sol) → 남은 한도가 모자라면 0
-  if [ "$1" != sol ]; then
+# Codex 로 돌리는 모델(sol·astra)이면 0. astra 는 run.sh 에 SOL_MODEL 로 넘긴다
+is_codex() { case "$1" in sol|astra) return 0 ;; esac; return 1; }
+codex_model() { [ "$1" = astra ] && echo gpt-6.2-astra || echo gpt-6.2-sol; }
+over_limit() { # 모델 이름(opus|sonnet|haiku|sol|astra) → 남은 한도가 모자라면 0
+  if ! is_codex "$1"; then
     pct="${CLAUDE_WEEKLY_USED:-}"
     [ -n "$pct" ] || { log "한도 미확인(Claude: CLAUDE_WEEKLY_USED 가 없다). 검사를 생략한다"; return 1; }
   else
@@ -374,8 +377,8 @@ while :; do
     [ -n "$x" ] || finish 2 "일감 $id 의 task.env 에 $v 가 없다"
   done
   SIGNAL="${SIGNAL:-}"; STAGE_END="${STAGE_END:-}"; SHOTS="${SHOTS:-}"
-  case "$IMPL" in opus|sonnet|haiku|sol) ;; *) finish 2 "일감 $id 의 IMPL 은 opus·sonnet·haiku·sol 가운데 하나다(지금 $IMPL)";; esac
-  case "$REVIEW" in opus|sonnet|haiku|sol) ;; *) finish 2 "일감 $id 의 REVIEW 는 opus·sonnet·haiku·sol 가운데 하나다(지금 $REVIEW)";; esac
+  case "$IMPL" in opus|sonnet|haiku|sol|astra) ;; *) finish 2 "일감 $id 의 IMPL 은 opus·sonnet·haiku·sol·astra 가운데 하나다(지금 $IMPL)";; esac
+  case "$REVIEW" in opus|sonnet|haiku|sol|astra) ;; *) finish 2 "일감 $id 의 REVIEW 는 opus·sonnet·haiku·sol·astra 가운데 하나다(지금 $REVIEW)";; esac
   [ "$IMPL" != "$REVIEW" ] || finish 2 "일감 $id: 구현자와 검수자가 같은 모델이다($IMPL). 검수는 다른 모델이 한다"
   case "$IMPL_EFFORT" in low|medium|high) ;; *) finish 2 "일감 $id 의 IMPL_EFFORT 는 low·medium·high 가운데 하나다";; esac
   case "$REVIEW_EFFORT" in low|medium|high) ;; *) finish 2 "일감 $id 의 REVIEW_EFFORT 는 low·medium·high 가운데 하나다";; esac
@@ -456,14 +459,14 @@ while :; do
     CAPPED=
     if { [ "$n" = 1 ] && [ -n "$skip_impl1" ]; } || [ "$n" = "$skip_n" ]; then
       icode=0
-    elif [ "$IMPL" != sol ]; then
+    elif ! is_codex "$IMPL"; then
       run_capped "$IMPL_CAP" "$CLAUDE" -p --model "$IMPL" --effort "$IMPL_EFFORT" --output-format json \
         --permission-mode bypassPermissions "$(cat "$bf")" > "$WORK/impl-$n.json" 2>"$WORK/impl-$n.err"
       icode=$?
       icost=$(json_cost "$WORK/impl-$n.json")
     else
       # 구현 지시문에는 앞 회차 검수 의견이 붙으므로 Sol 지시문 상한을 넓혀 준다
-      run_capped "$IMPL_CAP" env SOL_MAX_BRIEF="${LOOP_SOL_IMPL_MAX_BRIEF:-24000}" "$SOL_RUN" "$STAGE-$id-i$n" "$id-impl-$n-$(date +%H%M%S)" "$IMPL_EFFORT" "$bf" > "$WORK/impl-$n.log" 2>&1
+      run_capped "$IMPL_CAP" env SOL_MODEL="$(codex_model "$IMPL")" SOL_MAX_BRIEF="${LOOP_SOL_IMPL_MAX_BRIEF:-24000}" "$SOL_RUN" "$STAGE-$id-i$n" "$id-impl-$n-$(date +%H%M%S)" "$IMPL_EFFORT" "$bf" > "$WORK/impl-$n.log" 2>&1
       icode=$?
       icost="$id-impl-$n"
     fi
@@ -474,7 +477,7 @@ while :; do
     if [ -n "$CAPPED" ]; then
       finish 8 "일감 $id 의 ${n}회차 구현이 시간 상한(${IMPL_CAP}분)을 넘어 그 프로세스와 자식들을 끝냈다. 작업 트리는 그대로 두었다. 걸린 까닭(멈춘 명령, 너무 큰 일감)을 본 뒤 tools/sol/loop.sh --continue 로 이어 간다(그 회차 구현부터 다시 한다). 상한은 task.env 의 IMPL_MAX_MIN."
     fi
-    if [ "$IMPL" != sol ] && [ -e "$WORK/impl-$n.json" ] && impl_cut "$WORK/impl-$n.json"; then
+    if ! is_codex "$IMPL" && [ -e "$WORK/impl-$n.json" ] && impl_cut "$WORK/impl-$n.json"; then
       finish 7 "일감 $id 의 ${n}회차 구현이 한도나 오류로 끊겼다($WORK/impl-$n.json). 작업 트리는 그대로 두었다. 한도가 풀리면 tools/sol/loop.sh --continue 로 이어 간다."
     fi
     if [ "$task_sig0" != "$(task_sig)" ]; then
@@ -546,11 +549,11 @@ while :; do
       echo "열 줄 안쪽으로 까닭을 적고, 맨 마지막 줄에 JSON 한 줄만 둔다:"
       echo '{"verdict":"PASS|FAIL|STOP","blame":"impl|task","repeat":false,"reasons":["..."],"fixes":["..."]}'
     } > "$rf"
-    [ "$REVIEW" = sol ] && cap_bytes "$rf" "$MAX_REVIEW_BRIEF"
+    is_codex "$REVIEW" && cap_bytes "$rf" "$MAX_REVIEW_BRIEF"
 
     sig0=$(tree_sig)
     t0=$(date +%s)
-    if [ "$REVIEW" != sol ]; then
+    if ! is_codex "$REVIEW"; then
       run_capped "$REVIEW_MAX_MIN" "$CLAUDE" -p --model "$REVIEW" --effort "$REVIEW_EFFORT" --output-format json \
         --permission-mode bypassPermissions --disallowedTools Edit Write NotebookEdit < "$rf" > "$WORK/review-$n.out" 2>"$WORK/review-$n.err"
       rcode=$?
@@ -558,7 +561,7 @@ while :; do
       vfiles="$WORK/review-$n.out"
     else
       rname="$id-review-$n-$(date +%H%M%S)"
-      run_capped "$REVIEW_MAX_MIN" env SOL_SANDBOX=read-only "$SOL_RUN" "$STAGE-$id-r$n" "$rname" "$REVIEW_EFFORT" "$rf" > "$WORK/review-$n.log" 2>&1
+      run_capped "$REVIEW_MAX_MIN" env SOL_MODEL="$(codex_model "$REVIEW")" SOL_SANDBOX=read-only "$SOL_RUN" "$STAGE-$id-r$n" "$rname" "$REVIEW_EFFORT" "$rf" > "$WORK/review-$n.log" 2>&1
       rcode=$?
       rcost="$rname"
       # 판정은 답 파일에서만 읽는다(기록에는 지시문의 답 본보기가 되풀이된다)
@@ -572,7 +575,7 @@ while :; do
       finish 8 "일감 $id 의 ${n}회차 검수가 시간 상한(${REVIEW_MAX_MIN}분)을 넘어 그 프로세스와 자식들을 끝냈다. 작업 트리는 그대로 두었다. tools/sol/loop.sh --continue 로 검사·검수부터 다시 한다."
     fi
     # 판정 대신 오류(로그인·한도)로 답했으면 FAIL 로 세지 않는다. 답은 이름을 바꿔 --continue 가 FAIL 회차로 읽지 않게 하고, 다시 돌리면 검사·검수부터 한다
-    if [ "$REVIEW" != sol ] && review_cut "$WORK/review-$n.out"; then
+    if ! is_codex "$REVIEW" && review_cut "$WORK/review-$n.out"; then
       mv "$WORK/review-$n.out" "$WORK/review-$n.error"
       ledger "$id" "$n" review "$REVIEW" "$REVIEW_EFFORT" "$(mins_since "$t0")" "$rcost" "오류(종료 $rcode)"
       cli_stop "$WORK/review-$n.error" "일감 $id 의 ${n}회차 검수가" "판정으로 세지 않았고 작업 트리는 그대로 두었다. " "tools/sol/loop.sh --continue 로 검사·검수부터 다시 한다."
