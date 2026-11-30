@@ -316,14 +316,14 @@
 ## Sol 실행 도구
 - `tools/sol/codemap.py` (93줄): docs/code-map.md 를 코드에서 자동으로 만든다(손으로 고치지 않는다).
   - describe 25-40 · symbols 41-63 · main 64-93
-- `tools/sol/loop.sh` (650줄)
+- `tools/sol/loop.sh` (657줄)
 - `tools/sol/proc.sh` (44줄)
 - `tools/sol/responder.md` (45줄)
 - `tools/sol/resume.sh` (18줄)
 - `tools/sol/retry.sh` (67줄)
 - `tools/sol/run.sh` (74줄)
 - `tools/sol/stop.sh` (21줄)
-- `tools/sol/test_loop.sh` (701줄)
+- `tools/sol/test_loop.sh` (722줄)
 - `tools/sol/test_run.sh` (48줄)
 - `tools/sol/test_watchdog.sh` (191줄)
 - `tools/sol/usage.py` (62줄): Codex 세션 파일(~/.codex/sessions)에서 실제 토큰 내역을 뽑는다.

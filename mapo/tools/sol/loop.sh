@@ -9,6 +9,7 @@
 #   8 단계(구현·검사·검수·계획)가 시간 상한을 넘었다(작업 트리 그대로), 9 검수가 일감이 틀렸다고 판정했다(blame task, 작업 트리 그대로),
 #   10 검수·계획의 Claude CLI 가 로그인 오류로 답했다(기다려도 풀리지 않는다. resume.sh 는 다시 시도하지 않고, 상시 감시는 응급 처치 없이 마스터 몫으로 적는다)
 #   검수·계획의 CLI 가 판정 대신 오류로 답하면 FAIL 로 세지 않는다: 로그인 오류는 10, 그 밖(한도 등)은 7. status.md 에 오류 원문을 적는다
+#   Codex(sol·astra) 검수가 판정 없이 0 이 아닌 종료로 끝나도 FAIL 로 세지 않고 7 로 선다
 # 멈출 때마다 tmp/loop/last-exit 에 「코드 시각(epoch) 일감」 한 줄을 쓴다(tools/sol/watch.sh 가 읽는다)
 set -u
 cd "$(dirname "$0")/../.." || exit 2
@@ -579,6 +580,12 @@ while :; do
       mv "$WORK/review-$n.out" "$WORK/review-$n.error"
       ledger "$id" "$n" review "$REVIEW" "$REVIEW_EFFORT" "$(mins_since "$t0")" "$rcost" "오류(종료 $rcode)"
       cli_stop "$WORK/review-$n.error" "일감 $id 의 ${n}회차 검수가" "판정으로 세지 않았고 작업 트리는 그대로 두었다. " "tools/sol/loop.sh --continue 로 검사·검수부터 다시 한다."
+    fi
+    # Codex 검수가 판정 없이 0 이 아닌 종료로 끝났으면(run.sh 의 거절, 한도, 로그인) 그것도 FAIL 로 세지 않는다
+    if is_codex "$REVIEW" && [ "$rcode" != 0 ] && [ -z "$(read_verdict "$WORK/review-$n.out")" ]; then
+      rm -f "$WORK/review-$n.out"; tail -5 "$WORK/review-$n.log" > "$WORK/review-$n.error" 2>/dev/null
+      ledger "$id" "$n" review "$REVIEW" "$REVIEW_EFFORT" "$(mins_since "$t0")" "$rcost" "오류(종료 $rcode)"
+      finish 7 "일감 $id 의 ${n}회차 검수(Codex)가 판정 없이 종료 $rcode 로 끝났다($WORK/review-$n.log). 판정으로 세지 않았고 작업 트리는 그대로 두었다. 까닭(한도, 로그인, run.sh 의 거절)을 본 뒤 tools/sol/loop.sh --continue 로 검사·검수부터 다시 한다. 기록 끝: $(tail -3 "$WORK/review-$n.log" 2>/dev/null | tr '\n' ' ')"
     fi
     sig1=$(tree_sig)
     verdict=$(read_verdict "$vfiles")

@@ -76,6 +76,8 @@ case "$2" in
     echo "impl" >> "$FAKE_REPO/seed.txt"
     echo "sol 구현 끝" > "$out/$2-answer.md" ;;
   *)
+    # 진짜 run.sh 가 거절하거나 codex 가 한도·로그인으로 죽으면 답 파일 없이 0 이 아닌 종료로 끝난다
+    if [ -n "${FAKE_SOL_REVIEW_FAIL:-}" ]; then echo "sol/run.sh: 다른 Sol 실행이 5400초 넘게 끝나지 않는다" >&2; exit 2; fi
     [ -n "${FAKE_REVIEW_SLEEP:-}" ] && sleep "$FAKE_REVIEW_SLEEP"
     v=$(head -1 "$FAKE_VERDICTS"); tail -n +2 "$FAKE_VERDICTS" > "$FAKE_VERDICTS.n"; mv "$FAKE_VERDICTS.n" "$FAKE_VERDICTS"
     r=false; b=; case "$v" in *:r*) r=true;; esac; case "$v" in *:t*) b='"blame":"task",';; *:i*) b='"blame":"impl",';; esac; v=${v%%:*}
@@ -683,7 +685,26 @@ case39() { echo "㊴ astra 는 Codex 의 다른 모델: run.sh 에 SOL_MODEL 을
   chk "㊴ Codex 한도 95% 면 astra 검수 일감을 시작하지 않음" 7 "$code"
 }
 
-for c in ${LOOP_TEST_CASES:-case1 case2 case3 case4 case5 case6 case7 case8 case9 case10 case11 case12 case13 case14 case15 case16 case17 case18 case19 case20 case21 case22 case23 case24 case25 case26 case27 case28 case29 case30 case31 case32 case33 case34 case35 case36 case37 case38 case39}; do "$c"; done
+case40() { echo "㊵ Codex 검수가 판정 없이 0 이 아닌 종료로 끝나면 FAIL 로 세지 않고 종료 7 → --continue 는 검사·검수부터"
+  setup; add_task t1 "첫 일감" "$(IMPL_M=opus REVIEW_M=sol env_task)"; commit_all
+  verdicts PASS
+  code=$(run_loop FAKE_SOL_REVIEW_FAIL=1)
+  chk "㊵ 종료" 7 "$code"
+  chk "㊵ 구현 한 번" 1 "$(hits 'claude impl')"
+  chk "㊵ FAIL 회차로 남기지 않음" 0 "$(have "$REPO/tmp/loop/t1/review-1.out")"
+  chk "㊵ 오류 표시를 남김" 1 "$([ -e "$REPO/tmp/loop/t1/review-1.error" ] && echo 1 || echo 0)"
+  chk "㊵ 트리 그대로" 1 "$(have "$REPO/work.txt")"
+  chk "㊵ 일감 그대로" 1 "$(qmark ' ' t1)"
+  chk "㊵ status.md 에 기록 끝을 붙임" 1 "$(grep -c '5400초 넘게' "$REPO/tmp/loop/status.md" | tr -d ' ')"
+  chk "㊵ 장부에 오류로 적음" 1 "$(grep -c 'review.*오류(종료 2)' "$REPO/docs/redraw-orders/loop-ledger.tsv" | tr -d ' ')"
+  LOOP_ARGS="--continue"
+  code=$(run_loop)
+  chk "㊵ 이어서 종료" 0 "$code"
+  chk "㊵ 구현 다시 안 부름" 1 "$(hits 'claude impl')"
+  chk "㊵ 커밋 수" 2 "$(commits)"
+}
+
+for c in ${LOOP_TEST_CASES:-case1 case2 case3 case4 case5 case6 case7 case8 case9 case10 case11 case12 case13 case14 case15 case16 case17 case18 case19 case20 case21 case22 case23 case24 case25 case26 case27 case28 case29 case30 case31 case32 case33 case34 case35 case36 case37 case38 case39 case40}; do "$c"; done
 [ -n "${LOOP_TEST_KEEP:-}" ] || wipe
 printf '\n문법 검사: '; for f in "$LOOP_SRC" "$HERE/retry.sh" "$HERE/watch.sh" "$HERE/resume.sh"; do bash -n "$f" || { echo "FAIL $f"; BADN=$((BADN + 1)); }; done; echo ok
 # 변수 이름 바로 뒤에 ASCII 가 아닌 글자가 붙은 자리는 ${이름} 으로 감싸야 한다(실행 경로와 상관없이 도구 전체에서 센다)
