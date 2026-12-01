@@ -182,7 +182,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     clearTimeout(cardRenderTimer);
     const request = active?.request;
     active = null;
-    card.classList.remove('is-open');
+    card.classList.remove('is-open', 'is-waiting');
     card.setAttribute('aria-hidden', 'true');
     heading.textContent = text.textContent = status.textContent = '';
     globalThis.CSS?.highlights?.delete(HIGHLIGHT);
@@ -250,6 +250,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     tabList.hidden = replaceButton.hidden = insertButton.hidden = retryIcon.hidden = !done;
     retryButton.hidden = !failed;
     status.classList.toggle('is-error', failed || !!state.error);
+    card.classList.toggle('is-waiting', waiting);
     updateRetry();
     renderCardText();
     card.classList.add('is-open');
@@ -593,6 +594,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     retryButton.hidden = !saveError;
     cancelButton.textContent = cancelButton.dataset.closeLabel || '닫기';
     status.classList.toggle('is-error', saveError || !!state.error);
+    card.classList.remove('is-waiting');
     updateRetry();
     renderHistoryText();
     card.classList.add('is-open');

@@ -156,6 +156,25 @@ test('본문을 건드리지 않고 세 안을 보여 주고 바꾸기 때만 �
   expect(await page.evaluate(() => window.aiEditCancels)).toBe(1);
 });
 
+test('고쳐 쓰는 동안 진행 막대·도는 표시·원문 위를 지나는 빛이 움직이고 결과가 오면 멈춘다', async ({ page }) => {
+  await request(page);
+  const card = page.locator('#aiEditCard');
+  await expect(card).toHaveClass(/is-waiting/);
+  await expect(card.locator('.ai-card__progress')).toBeVisible();
+  const running = await card.evaluate((el) => [
+    getComputedStyle(el.querySelector('.ai-card__progress'), '::before').animationName,
+    getComputedStyle(el.querySelector('.ai-card__status'), '::before').animationName,
+    getComputedStyle(el.querySelector('.ai-card__text')).animationName,
+    getComputedStyle(el.querySelector('.ai-card__menu svg')).animationName,
+  ]);
+  expect(running).toEqual(['aiEditProgress', 'aiEditSpin', 'aiEditSweep', 'aiEditSparkle']);
+
+  await finish(page);
+  await expect(card).not.toHaveClass(/is-waiting/);
+  await expect(card.locator('.ai-card__progress')).toBeHidden();
+  expect(await card.locator('.ai-card__text').evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
+});
+
 test('선택한 블록을 보존하고 바로 다음 블록에 넣는다', async ({ page }) => {
   await request(page);
   await finish(page);

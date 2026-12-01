@@ -2615,6 +2615,29 @@
   ::highlight(ai-edit-source) { background-color: rgba(217, 119, 87, 0.18); }
   .ai-card__tabs--history { width: auto; }
 
+  /* 고쳐 쓰는 중 — 위쪽 진행 막대, 도는 표시, 원문 위를 지나가는 빛, 반짝이는 별 */
+  .ai-card__progress { display: none; position: absolute; top: 0; left: 14px; right: 14px; height: 3px; overflow: hidden; border-radius: 0 0 3px 3px; background: color-mix(in oklch, var(--crail-base) 16%, transparent); pointer-events: none; }
+  .ai-card.is-waiting .ai-card__progress { display: block; }
+  .ai-card__progress::before { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 38%; border-radius: 3px; background: linear-gradient(90deg, transparent, var(--crail-base) 30%, var(--crail-deep) 70%, transparent); animation: aiEditProgress 1.15s cubic-bezier(.45, 0, .55, 1) infinite; }
+  @keyframes aiEditProgress { from { transform: translateX(-100%); } to { transform: translateX(265%); } }
+  .ai-card.is-waiting { border-color: color-mix(in oklch, var(--crail-base) 45%, var(--line)); }
+  .ai-card.is-waiting .ai-card__status { display: inline-flex; align-items: center; gap: 8px; color: var(--crail-deep); font-weight: 600; }
+  .ai-card.is-waiting .ai-card__status::before { content: ''; flex: none; width: 13px; height: 13px; border-radius: 50%; border: 2px solid color-mix(in oklch, var(--crail-base) 28%, transparent); border-top-color: var(--crail-deep); animation: aiEditSpin .75s linear infinite; }
+  @keyframes aiEditSpin { to { transform: rotate(360deg); } }
+  .ai-card.is-waiting .ai-card__menu svg { animation: aiEditSparkle 1.3s ease-in-out infinite; }
+  @keyframes aiEditSparkle { 0%, 100% { transform: scale(1) rotate(0); opacity: 1; } 50% { transform: scale(1.3) rotate(45deg); opacity: .55; } }
+  .ai-card.is-waiting .ai-card__text {
+    color: transparent;
+    background: linear-gradient(100deg, var(--ink-3) 0 38%, var(--crail-base) 47%, var(--crail-deep) 50%, var(--crail-base) 53%, var(--ink-3) 62% 100%) 100% 0 / 260% 100% local;
+    -webkit-background-clip: text; background-clip: text;
+    animation: aiEditSweep 1.7s linear infinite;
+  }
+  @keyframes aiEditSweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .ai-card__progress::before { width: 100%; opacity: .7; }
+    .ai-card.is-waiting .ai-card__text { color: var(--ink-3); background: none; }
+  }
+
   /* AI로 바꾼 글 — 점선 밑줄로 표시하고, 마우스를 올리면 옅게 칠하고 「원문 보기」를 띄운다 */
   ::highlight(ai-edit-applied) {
     text-decoration: underline dotted rgba(217, 119, 87, 0.75);
@@ -5121,6 +5144,7 @@
   </div>
 </div>
 <div class="ai-card" id="aiEditCard" role="dialog" aria-label="AI 고쳐 쓰기" aria-hidden="true">
+  <div class="ai-card__progress" aria-hidden="true"></div>
   <div class="ai-card__head">
     <span class="ai-card__menu">
       <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.1 5.4L19.5 10.5l-5.4 2.1L12 18l-2.1-5.4L4.5 10.5l5.4-2.1z"/></svg>
