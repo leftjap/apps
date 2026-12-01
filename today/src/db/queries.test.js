@@ -225,6 +225,20 @@ describe('addEntryAiChars', () => {
   });
 });
 
+describe('removeEntryAiChars', () => {
+  it('되돌린 만큼 빼고 0 아래로 내려가지 않으며 본문을 함께 저장한다', async () => {
+    const e = await createEntry({ owner_id: OWNER, kind: 'navi', meta: { tags: ['예시'] } });
+    await Queries.addEntryAiChars(e.id, 10);
+    await Queries.removeEntryAiChars(e.id, 4, { content: '원문' });
+    expect(await getEntry(e.id)).toMatchObject({ content: '원문', meta: { tags: ['예시'], ai_chars: 6 } });
+    await Queries.removeEntryAiChars(e.id, 20);
+    expect((await getEntry(e.id)).meta.ai_chars).toBe(0);
+    const before = await getEntry(e.id);
+    await Queries.removeEntryAiChars(e.id, -3);
+    expect(await getEntry(e.id)).toEqual(before);
+  });
+});
+
 describe('본문 저장일별 분량', () => {
   const yesterday = '2026-04-08';
   const today = '2026-04-09';

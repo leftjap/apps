@@ -29,13 +29,16 @@ test.beforeEach(async ({ page }) => {
     document.head.append(parsed.querySelector('style'));
     const main = document.createElement('main');
     main.id = 'mainView';
-    document.body.replaceChildren(parsed.querySelector('#floatingToolbar'), parsed.querySelector('#aiEditCard'), main);
+    document.body.replaceChildren(parsed.querySelector('#floatingToolbar'), parsed.querySelector('#aiEditCard'),
+      parsed.querySelector('#aiAppliedPill'), main);
     document.body.dataset.authState = 'in';
     window.todayEntries.mountEntriesView(user);
     window.todayEntries.renderDocFromRow(row);
     window.todayEditor.mountEditorTools();
     window.aiEditAdded = [];
     window.todayQueries.addEntryAiChars = async (...args) => { window.aiEditAdded.push(args); };
+    window.aiEditRemoved = [];
+    window.todayQueries.removeEntryAiChars = async (...args) => { window.aiEditRemoved.push(args); };
     window.aiEditInputs = 0;
     window.aiEditCancels = 0;
     main.addEventListener('input', () => { window.aiEditInputs++; });
@@ -117,7 +120,7 @@ test('본문을 건드리지 않고 세 안을 보여 주고 바꾸기 때만 �
   expect(cardRect.x).toBeCloseTo(columnRect.x - 16, 0);
   expect(cardRect.width).toBeCloseTo(columnRect.width + 32, 0);
   expect(cardRect.y).toBeCloseTo(selection.top - 12, 0);
-  for (const property of ['font-size', 'line-height']) {
+  for (const property of ['font-size', 'line-height', 'word-break']) {
     await expect(text).toHaveCSS(property, await body.evaluate((el, property) => getComputedStyle(el).getPropertyValue(property), property));
   }
   await expect(text).toHaveText(results[0]);
@@ -127,7 +130,9 @@ test('본문을 건드리지 않고 세 안을 보여 주고 바꾸기 때만 �
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
     await expect(text).toHaveText(value);
-    expect(await buttonRects()).toEqual(initialRects);
+    // 선택한 탭만 굵어져 생기는 1px 미만의 차이는 눈에 보이지 않으므로 반올림해 비교한다.
+    const round = (rects) => rects.map(({ x, y, width, height }) => [x, y, width, height].map(Math.round));
+    expect(round(await buttonRects())).toEqual(round(initialRects));
     if (name === '원문') {
       await expect(text).toHaveClass(/is-source/);
       await expect(replace).toBeDisabled();
@@ -151,6 +156,25 @@ test('본문을 건드리지 않고 세 안을 보여 주고 바꾸기 때만 �
     { content: `<div>${results[1]}</div><div>그다음 문단입니다.</div>` },
   ]]);
   expect(await page.evaluate(() => window.aiEditCancels)).toBe(1);
+});
+
+test('고쳐 쓰는 동안 진행 막대·도는 표시·원문 위를 지나는 빛이 움직이고 결과가 오면 멈춘다', async ({ page }) => {
+  await request(page);
+  const card = page.locator('#aiEditCard');
+  await expect(card).toHaveClass(/is-waiting/);
+  await expect(card.locator('.ai-card__progress')).toBeVisible();
+  const running = await card.evaluate((el) => [
+    getComputedStyle(el.querySelector('.ai-card__progress'), '::before').animationName,
+    getComputedStyle(el.querySelector('.ai-card__status'), '::before').animationName,
+    getComputedStyle(el.querySelector('.ai-card__text')).animationName,
+    getComputedStyle(el.querySelector('.ai-card__menu svg')).animationName,
+  ]);
+  expect(running).toEqual(['aiEditProgress', 'aiEditSpin', 'aiEditSweep', 'aiEditSparkle']);
+
+  await finish(page);
+  await expect(card).not.toHaveClass(/is-waiting/);
+  await expect(card.locator('.ai-card__progress')).toBeHidden();
+  expect(await card.locator('.ai-card__text').evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
 });
 
 test('선택한 블록을 보존하고 바로 다음 블록에 넣는다', async ({ page }) => {
@@ -262,5 +286,213 @@ test.describe('터치 기기 크기', () => {
     await expect(format.getByRole('button')).toHaveCount(5);
     await expect(menu.locator('#aiEditMenu')).toBeHidden();
     expect((await menu.boundingBox()).width - (await format.boundingBox()).width).toBe(2);
+  });
+});
+
+test.describe('바꾼 뒤 원문 보기와 되돌리기', () => {
+  const compact = (value) => value.replace(/\s/g, '').length;
+  const added = compact(results[1]) - compact(source);
+
+  async function replaceWith(page, index = 2) {
+    await request(page);
+    await finish(page);
+    await page.getByRole('tab', { name: `안 ${index}` }).click();
+    await page.getByRole('button', { name: '바꾸기' }).click();
+    await expect(page.locator('#aiEditCard')).toBeHidden();
+  }
+
+  const marked = (page) => page.evaluate(() => {
+    const highlight = CSS.highlights.get('ai-edit-applied');
+    return highlight ? [...highlight].map((range) => range.toString()) : [];
+  });
+
+  async function hoverFirstBlock(page) {
+    const rect = await page.locator('.doc__body > div').first().boundingBox();
+    await page.mouse.move(rect.x + 20, rect.y + 8);
+    await page.mouse.move(rect.x + 30, rect.y + 10);
+  }
+
+  async function openOriginal(page) {
+    await hoverFirstBlock(page);
+    const pill = page.getByRole('button', { name: '원문 보기' });
+    await expect(pill).toBeVisible();
+    await pill.click();
+    await expect(page.getByRole('tab', { name: '원문', exact: true })).toHaveAttribute('aria-selected', 'true');
+  }
+
+  test('바꾼 글에 표시가 남고, 원문을 보고 되돌리면 원문과 AI 글자 수가 돌아온다', async ({ page }) => {
+    const body = page.locator('.doc__body');
+    await replaceWith(page);
+    await expect.poll(() => marked(page)).toEqual([results[1]]);
+
+    const pill = page.getByRole('button', { name: '원문 보기' });
+    await expect(pill).toBeHidden();
+    await hoverFirstBlock(page);
+    await expect(pill).toBeVisible();
+    const pillRect = await pill.boundingBox();
+    const columnRect = await body.boundingBox();
+    expect(pillRect.x).toBeGreaterThan(columnRect.x + columnRect.width);
+    // 칼럼 오른쪽 빈자리를 지나 버튼으로 가도 사라지지 않는다.
+    await page.mouse.move(pillRect.x - 4, pillRect.y + pillRect.height / 2);
+    await page.mouse.move(pillRect.x + 8, pillRect.y + pillRect.height / 2);
+    await pill.click();
+
+    const card = page.getByRole('dialog', { name: 'AI 고쳐 쓰기' });
+    const text = card.locator('.ai-card__text');
+    await expect(card.locator('.ai-card__menu')).toHaveText('웃기게');
+    await expect(text).toHaveText(source);
+    await expect(text).toHaveClass(/is-source/);
+    await expect(card.getByRole('tab')).toHaveText(['원문', '바꾼 글']);
+    await expect(card.locator('.ai-card__head [data-ai-act]:visible')).toHaveText(['닫기', '표시 지우기', '원문으로 되돌리기']);
+    await card.getByRole('tab', { name: '바꾼 글' }).click();
+    await expect(text).toHaveText(results[1]);
+    await expect(text).not.toHaveClass(/is-source/);
+    await expect(body).toHaveText(`${results[1]}그다음 문단입니다.`);
+
+    await card.getByRole('button', { name: '원문으로 되돌리기' }).click();
+    await expect(page.locator('#aiEditCard')).toBeHidden();
+    await expect(body).toHaveText(`${source}그다음 문단입니다.`);
+    expect(await page.evaluate(() => window.aiEditRemoved)).toEqual([[
+      row.id, added, { content: await body.evaluate((el) => el.innerHTML) },
+    ]]);
+    await expect.poll(() => marked(page)).toEqual([]);
+    expect(await page.evaluate((key) => localStorage.getItem(key), `today.aiEditHistory.${user.id}`)).toBeNull();
+  });
+
+  test('닫기는 그대로 두고, 표시 지우기는 바꾼 글을 남긴 채 표시만 없앤다', async ({ page }) => {
+    const body = page.locator('.doc__body');
+    await replaceWith(page);
+    await openOriginal(page);
+    await page.getByRole('button', { name: '닫기' }).click();
+    await expect(page.locator('#aiEditCard')).toBeHidden();
+    await expect.poll(() => marked(page)).toEqual([results[1]]);
+
+    await openOriginal(page);
+    await page.getByRole('button', { name: '표시 지우기' }).click();
+    await expect(page.locator('#aiEditCard')).toBeHidden();
+    await expect(body).toHaveText(`${results[1]}그다음 문단입니다.`);
+    await expect.poll(() => marked(page)).toEqual([]);
+    await hoverFirstBlock(page);
+    await expect(page.getByRole('button', { name: '원문 보기' })).toBeHidden();
+    expect(await page.evaluate(() => window.aiEditRemoved)).toEqual([]);
+  });
+
+  test('바꾼 글을 손으로 고쳐도 따라가고, 되돌리면 고친 부분까지 원문으로 돌아간다', async ({ page }) => {
+    const body = page.locator('.doc__body');
+    await replaceWith(page);
+    await page.locator('.doc__body > div').first().evaluate((block) => {
+      const node = block.firstChild;
+      const range = document.createRange();
+      range.setStart(node, 3);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page.keyboard.type('고친');
+    const edited = await page.locator('.doc__body > div').first().textContent();
+    expect(edited).not.toBe(results[1]);
+    await expect.poll(() => marked(page)).toEqual([edited]);
+    await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key))[0].applied,
+      `today.aiEditHistory.${user.id}`)).toBe(edited);
+
+    await openOriginal(page);
+    await page.getByRole('tab', { name: '바꾼 글' }).click();
+    await expect(page.locator('.ai-card__text')).toHaveText(edited);
+    await page.getByRole('button', { name: '원문으로 되돌리기' }).click();
+    await expect(body).toHaveText(`${source}그다음 문단입니다.`);
+  });
+
+  test('글을 다시 열어도 표시가 남고, 같은 곳을 두 번 고쳐도 처음 원문으로 되돌린다', async ({ page }) => {
+    const body = page.locator('.doc__body');
+    await replaceWith(page);
+    await page.evaluate(({ row, content }) => window.todayEntries.renderDocFromRow({ ...row, content }),
+      { row, content: await body.evaluate((el) => el.innerHTML) });
+    await expect.poll(() => marked(page)).toEqual([results[1]]);
+
+    await selectFirstBlock(page);
+    await page.getByRole('button', { name: '간결하게' }).click();
+    expect(await page.evaluate(() => window.aiEditParams.source)).toBe(results[1]);
+    await finish(page);
+    await page.getByRole('button', { name: '바꾸기' }).click();
+    await expect(body).toHaveText(`${results[0]}그다음 문단입니다.`);
+    await expect.poll(() => marked(page)).toEqual([results[0]]);
+    const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), `today.aiEditHistory.${user.id}`);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ menu: '간결하게', original: source, applied: results[0], addedChars: added });
+
+    await openOriginal(page);
+    await expect(page.locator('.ai-card__text')).toHaveText(source);
+    await page.getByRole('button', { name: '원문으로 되돌리기' }).click();
+    await expect(body).toHaveText(`${source}그다음 문단입니다.`);
+    expect((await page.evaluate(() => window.aiEditRemoved))[0][1]).toBe(added);
+  });
+
+  const historyKey = `today.aiEditHistory.${user.id}`;
+  const history = (page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '[]'), historyKey);
+
+  test('본문을 다시 그렸을 때 바꾼 글이 두 곳이면 표시와 되돌리기가 꺼진다', async ({ page }) => {
+    await replaceWith(page);
+    await openOriginal(page);
+    const content = `<div>${results[1]}</div><div>${results[1]}</div><div>그다음 문단입니다.</div>`;
+    await page.evaluate((next) => {
+      window.todayEntries.clearArticleDirty(document.querySelector('article.doc'));
+      window.todayEntries.renderDocFromRow(next);
+    }, { ...row, content });
+    const body = page.locator('.doc__body');
+    await expect(body).toHaveJSProperty('innerHTML', content);
+    const revert = page.getByRole('button', { name: '원문으로 되돌리기' });
+    await expect(revert).toBeDisabled();
+    await expect(page.locator('#aiEditCard').getByRole('status')).toHaveText('바꾼 글을 본문에서 찾지 못했습니다');
+    await expect.poll(() => marked(page)).toEqual([]);
+    await revert.evaluate((button) => button.click());
+    await expect(body).toHaveJSProperty('innerHTML', content);
+    expect(await history(page)).toHaveLength(1);
+  });
+
+  test('바꾼 글을 여러 번 지워 처음 길이의 절반 아래로 줄면 기록을 버린다', async ({ page }) => {
+    await replaceWith(page);
+    const block = page.locator('.doc__body > div').first();
+    await block.evaluate((el) => el.firstChild.deleteData(0, '두 번째 시험 결과에 '.length));
+    await expect.poll(() => marked(page)).toEqual(['글자를 조금 더 넣었습니다.']);
+    await expect.poll(async () => (await history(page))[0]?.applied).toBe('글자를 조금 더 넣었습니다.');
+    await block.evaluate((el) => el.firstChild.deleteData(0, '글자를 조금 '.length));
+    await expect.poll(() => marked(page)).toEqual([]);
+    expect(await history(page)).toEqual([]);
+    await expect(block).toHaveText('더 넣었습니다.');
+  });
+
+  test('바꾼 글 앞에 같은 텍스트 노드로 입력한 글은 되돌린 뒤 남는다', async ({ page }) => {
+    await replaceWith(page);
+    await expect.poll(() => marked(page)).toEqual([results[1]]);
+    await page.evaluate(() => {
+      const [applied] = CSS.highlights.get('ai-edit-applied');
+      window.getSelection().collapse(applied.startContainer, applied.startOffset);
+    });
+    await page.keyboard.type('앞에 쓴 글 ');
+    await expect(page.locator('.doc__body > div').first()).toHaveText(`앞에 쓴 글 ${results[1]}`);
+    await expect.poll(() => marked(page)).toEqual([results[1]]);
+    expect((await history(page))[0].applied).toBe(results[1]);
+
+    await openOriginal(page);
+    await page.getByRole('button', { name: '원문으로 되돌리기' }).click();
+    await expect(page.locator('.doc__body')).toHaveText(`앞에 쓴 글 ${source}그다음 문단입니다.`);
+  });
+
+  test('바꾼 글을 모두 지우면 현재 글의 기록만 버린다', async ({ page }) => {
+    await replaceWith(page);
+    const [record] = await history(page);
+    const other = { ...record, id: 'other-history', entryId: '00000000-0000-4000-8000-000000000003' };
+    await page.evaluate(({ key, user, records }) => {
+      localStorage.setItem(key, JSON.stringify(records));
+      window.todayAiEdit.mountAiEdit(user);
+    }, { key: historyKey, user, records: [record, other] });
+    await expect.poll(() => marked(page)).toEqual([results[1]]);
+    await page.evaluate(() => {
+      const [applied] = CSS.highlights.get('ai-edit-applied');
+      applied.cloneRange().deleteContents();
+    });
+    await expect.poll(() => history(page)).toEqual([other]);
+    await expect.poll(() => marked(page)).toEqual([]);
   });
 });
