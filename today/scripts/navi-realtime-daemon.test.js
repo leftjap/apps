@@ -13,7 +13,6 @@ vi.mock('node:fs', async importOriginal => {
     existsSync(p) { return String(p).endsWith('/apps/today/.env.local') || real.existsSync(p); },
     readFileSync(p, ...args) {
       if (String(p).endsWith('/apps/today/.env.local')) return 'SUPABASE_URL=https://test.invalid\nSUPABASE_SERVICE_ROLE_KEY=test-only-key';
-      if (String(p).endsWith('/.config/navi-daemon/oauth-token')) return 'test-only-token';
       return real.readFileSync(p, ...args);
     },
     mkdirSync(p, ...args) {
@@ -72,7 +71,6 @@ const originalArgv = process.argv;
 let exitSpy;
 let logSpy;
 let hook;
-let claudeFailure;
 let onSpy;
 
 function aiComment(overrides = {}) {
@@ -87,21 +85,15 @@ beforeEach(() => {
   state.queryError = null;
   state.beforeInsert = null;
   hook = () => {};
-  claudeFailure = 'error';
   state.behavior = async (file, args, options) => {
-    const codex = file.endsWith('/codex');
-    const prompt = codex ? args.at(-1) : args[1];
-    const work = path.dirname(prompt.match(/\S+\/entry\.txt|\S+\/draft\.txt/)[0]);
-    const output = codex ? args[args.indexOf('--output-last-message') + 1]
-      : path.join(work, prompt.includes('verdict-fact.json') ? 'verdict-fact.json' : prompt.includes('verdict-tone.json') ? 'verdict-tone.json' : 'draft.txt');
-    state.calls.push({ codex, args, options, output });
-    if (!codex && claudeFailure === 'error') throw new Error('subscription inactive');
-    if (!codex && claudeFailure === 'empty') return { stdout: '', stderr: '' };
+    const output = args[args.indexOf('--output-last-message') + 1];
+    state.calls.push({ file, args, options, output });
+    if (!file.endsWith('/codex')) throw new Error(`unexpected model process: ${file}`);
     const text = /verdict-/.test(output)
-      ? JSON.stringify({ ok: !(!codex && claudeFailure === 'fact'), problems: [], fix: '' })
+      ? JSON.stringify({ ok: true, problems: [], fix: '' })
       : '산책 한 번에 오늘의 기분도 한 바퀴 돌았네요.';
     fs.writeFileSync(output, text);
-    hook({ codex, output });
+    hook({ output });
     return { stdout: text, stderr: '' };
   };
   exitSpy = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`test exit ${code}`); });
@@ -123,41 +115,40 @@ async function run(mode = '--once', extra = []) {
   });
 }
 
-describe('automatic comment fallback and submission guards', () => {
-  it.each(['navi', 'soyoun_navi'])('uses Sol 6.1 for %s when Claude cannot run', async kind => {
+function expectSolCalls(calls) {
+  for (const { file, args, options } of calls) {
+    expect(file).toMatch(/\/codex$/);
+    expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.2-sol');
+    expect(args).toContain('model_reasoning_effort="xhigh"');
+    expect(args[args.indexOf('--sandbox') + 1]).toBe('read-only');
+    expect(options.env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(options.env).not.toHaveProperty('SUPABASE_SERVICE_ROLE_KEY');
+  }
+}
+
+describe('automatic comments with Sol and submission guards', () => {
+  it.each(['navi', 'soyoun_navi'])('uses GPT-6.2 Sol xhigh for all passes on %s', async kind => {
     state.entries[0].kind = kind;
     await run();
     expect(state.comments).toHaveLength(1);
     expect(state.comments[0].body).toBe('산책 한 번에 오늘의 기분도 한 바퀴 돌았네요.');
-    const calls = state.calls.filter(c => c.codex);
-    expect(calls).toHaveLength(3);
-    expect(calls.every(c => c.args[c.args.indexOf('--model') + 1] === 'gpt-6.1-sol')).toBe(true);
-    expect(calls.every(c => c.args[c.args.indexOf('--sandbox') + 1] === 'read-only')).toBe(true);
-    expect(calls.every(c => !c.options.env.CLAUDE_CODE_OAUTH_TOKEN && !c.options.env.SUPABASE_SERVICE_ROLE_KEY)).toBe(true);
+    expect(state.calls.map(c => path.basename(c.output))).toEqual(['draft.txt', 'verdict-fact.json', 'verdict-tone.json']);
+    expectSolCalls(state.calls);
+    expect(state.calls.map(c => c.args.find(arg => arg.startsWith('web_search=')))).toEqual([
+      'web_search="disabled"', 'web_search="live"', 'web_search="disabled"',
+    ]);
   });
-  it('logs the CLI error Claude prints to stdout, not only the command line', async () => {
-    const ok = state.behavior;
+  it('holds the comment and logs the CLI error when Sol is unavailable', async () => {
     state.behavior = async (file, args, options) => {
-      if (file.endsWith('/codex')) return ok(file, args, options);
-      throw Object.assign(new Error(`Command failed: ${file} -p ${args[1]}\n`), { stdout: 'Claude AI usage limit reached\n', stderr: '' });
+      state.calls.push({ file, args, options });
+      throw Object.assign(new Error('Command failed'), { stdout: 'Codex usage limit reached\n', stderr: '' });
     };
     await run();
     const lines = logSpy.mock.calls.map(c => c.join(' '));
-    expect(lines.find(l => l.includes('MODEL-FALLBACK'))).toContain('Claude AI usage limit reached');
-    expect(lines.find(l => l.includes('generation failed') && l.includes('provider=claude'))).toContain('Claude AI usage limit reached');
-  });
-  it('keeps successful Claude comments and does not call Sol', async () => {
-    claudeFailure = null;
-    await run();
-    expect(state.comments).toHaveLength(1);
-    expect(state.comments[0].body).not.toContain('GPT');
-    expect(state.calls.filter(c => c.codex)).toHaveLength(0);
-  });
-  it.each(['empty', 'fact'])('falls back when Claude produces %s output', async failure => {
-    claudeFailure = failure;
-    await run();
-    expect(state.comments).toHaveLength(1);
-    expect(state.comments[0].body).toBe('산책 한 번에 오늘의 기분도 한 바퀴 돌았네요.');
+    expect(lines.find(l => l.includes('generation failed'))).toContain('Codex usage limit reached');
+    expect(state.comments).toHaveLength(0);
+    expect(state.calls).toHaveLength(1);
+    expectSolCalls(state.calls);
   });
   it.each([null, '2026-01-01T04:00:00Z'])('does not recreate an existing or deleted AI comment (%s)', async deleted_at => {
     state.comments = [aiComment({ deleted_at })];
@@ -166,15 +157,15 @@ describe('automatic comment fallback and submission guards', () => {
     expect(state.calls).toHaveLength(0);
   });
   it('discards a draft if another AI comment arrives during generation', async () => {
-    hook = ({ codex }) => { if (codex && !state.comments.length) state.comments.push(aiComment()); };
+    hook = () => { if (!state.comments.length) state.comments.push(aiComment()); };
     await run();
     expect(state.comments.map(c => c.id)).toEqual(['existing-ai']);
   });
   it('discards a draft if the entry changes during generation', async () => {
-    hook = ({ codex }) => { if (codex) state.entries[0].updated_at = '2026-01-01T05:00:00Z'; };
+    hook = () => { state.entries[0].updated_at = '2026-01-01T05:00:00Z'; };
     await run();
     expect(state.comments).toHaveLength(0);
-    expect(state.calls.filter(c => c.codex)).toHaveLength(3);
+    expect(state.calls).toHaveLength(3);
   });
   it.each([{ is_shared: false }, { deleted_at: '2026-01-01T05:00:00Z' }, { kind: 'memo' }, { content: '<p></p>' }])('does not generate for an ineligible entry %o', async change => {
     Object.assign(state.entries[0], change);
@@ -193,21 +184,26 @@ describe('automatic comment fallback and submission guards', () => {
     await run('--reply');
     expect(state.comments).toHaveLength(3);
     expect(state.comments[2].body).toBe('산책 한 번에 오늘의 기분도 한 바퀴 돌았네요.');
+    expect(state.calls).toHaveLength(3);
+    expectSolCalls(state.calls);
     vi.resetModules();
     await run('--reply');
     expect(state.comments).toHaveLength(3);
   });
-  it('does not publish when Sol fact verification also fails', async () => {
-    hook = ({ codex, output }) => {
-      if (codex && output.endsWith('verdict-fact.json')) fs.writeFileSync(output, '{"ok":false,"problems":["unverified"]}');
+  it('uses Sol for both revisions and holds when fact verification still fails', async () => {
+    hook = ({ output }) => {
+      if (output.endsWith('verdict-fact.json')) fs.writeFileSync(output, '{"ok":false,"problems":["unverified"]}');
+      if (output.endsWith('revised.txt')) expect(fs.readFileSync(path.join(path.dirname(output), 'draft.txt'), 'utf8')).not.toBe('');
     };
     await run();
     expect(state.comments).toHaveLength(0);
-    expect(state.calls.filter(c => c.codex)).not.toHaveLength(0);
+    expect(state.calls).toHaveLength(9);
+    expect(state.calls.filter(c => c.output.endsWith('revised.txt'))).toHaveLength(2);
+    expectSolCalls(state.calls);
   });
   it('dry run verifies but does not insert', async () => {
     await run('--once', ['--dry-run']);
-    expect(state.calls.filter(c => c.codex)).toHaveLength(3);
+    expect(state.calls).toHaveLength(3);
     expect(state.comments).toHaveLength(0);
   });
   it('treats a concurrent deterministic-ID insert as already submitted', async () => {
@@ -218,8 +214,8 @@ describe('automatic comment fallback and submission guards', () => {
   });
   it('does not publish a stale reply when a new human message arrives', async () => {
     state.comments = [aiComment(), aiComment({ id: 'reply-1', author_id: 'human', created_at: '2026-01-01T04:00:00Z' })];
-    hook = ({ codex }) => {
-      if (codex && state.comments.length === 2) state.comments.push(aiComment({ id: 'reply-2', author_id: 'human', created_at: '2026-01-01T05:00:00Z' }));
+    hook = () => {
+      if (state.comments.length === 2) state.comments.push(aiComment({ id: 'reply-2', author_id: 'human', created_at: '2026-01-01T05:00:00Z' }));
     };
     await run('--reply');
     expect(state.comments.map(c => c.id)).toEqual(['existing-ai', 'reply-1', 'reply-2']);
@@ -256,7 +252,7 @@ describe('daemon scheduling', () => {
   });
   it('retries missed comments on the next scan without a reconnect', async () => {
     const success = state.behavior;
-    state.behavior = async () => { throw new Error('all providers temporarily unavailable'); };
+    state.behavior = async () => { throw new Error('Codex temporarily unavailable'); };
     await start();
     expect(state.comments).toHaveLength(0);
     state.behavior = success;
