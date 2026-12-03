@@ -1016,6 +1016,15 @@ describe('saveArticle — Dexie create/update + .save 갱신', () => {
     expect(article.dataset.entryId).toBe(row.id);
   });
 
+  it('팬케이크 새 글은 메뉴가 바뀐 뒤 저장해도 팬케이크 비공개 글이다', async () => {
+    const article = makeMockArticle({
+      title: '제목', content: '<p>본문</p>',
+      dataset: { entryId: 'new-12345', entryKind: 'fiction' },
+    });
+    const row = await saveArticle(article, { id: OWNER }, 'navi');
+    expect(row).toMatchObject({ kind: 'fiction', is_shared: 0 });
+  });
+
   it('실 entryId → updateEntry (id 보존, content 갱신)', async () => {
     const article = makeMockArticle({ title: '원제', content: '<p>원본</p>' });
     const user = { id: OWNER };

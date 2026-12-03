@@ -224,8 +224,10 @@ it('선택한 종류로 달력을 바로 다시 그리고 가계부에서는 기
     const previousCell = cell('2026-4-8');
     const todayCell = cell('2026-4-9');
     mountWritingTime({ id: owner_id });
-    article = { dataset: { entryId: fiction.id }, querySelector: () => ({ innerHTML: '가'.repeat(1000) }) };
+    article = { dataset: { entryId: fiction.id, entryKind: fiction.kind }, querySelector: () => ({ innerHTML: '가'.repeat(1000) }) };
     renderWritingTime();
+    expect(strip.hidden).toBe(false);
+    expect(writerRuler.renderRuler).toHaveBeenCalledTimes(1);
     expect(cell('2026-4-8')).toBe(previousCell);
     expect(cell('2026-4-9')).toBe(todayCell);
     expect(todayCell.title).toBe('오늘 · 600자 · 2분');
@@ -246,11 +248,24 @@ it('선택한 종류로 달력을 바로 다시 그리고 가계부에서는 기
     expect(todayCell.title).toBe('오늘 · 500자 · 2분');
 
     category = 'navi';
+    const removeRuler = vi.fn();
+    article = {
+      dataset: { entryId: navi.id, entryKind: navi.kind },
+      style: { paddingBottom: '20px' },
+      querySelector: (selector) => selector === '.doc__body'
+        ? { innerHTML: '가'.repeat(500) }
+        : { remove: removeRuler },
+    };
     changeCategory();
-    expect(total.textContent).toBe('2');
-    expect(cell('2026-4-9').title).toBe('오늘 · 400자 · 2분');
+    expect(strip.hidden).toBe(true);
+    expect(writerRuler.renderRuler).toHaveBeenCalledTimes(1);
+    expect(removeRuler).toHaveBeenCalledOnce();
+    expect(article.style.paddingBottom).toBe('');
+    expect(total.textContent).toBe('2.5');
+    expect(cell('2026-4-9').title).toBe('오늘 · 500자 · 2분');
 
     category = 'expense';
+    article = null;
     changeCategory();
     expect(total.textContent).toBe('7.5');
     expect(cell('2026-4-8').title).toBe('4월 8일 · 900자');

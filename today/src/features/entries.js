@@ -350,6 +350,7 @@ export function renderDocFromRow(row, doc = document) {
   // 클릭 핸들러가 DB 조회(await) 없이 navigator.share 를 동기 호출해야 하기 때문 —
   // iOS Safari 는 await 뒤 share() 호출 시 user activation 만료로 NotAllowedError.
   const shareUrl = buildEntryShareUrl(row) || '';
+  const entryKind = row.kind || '';
   const existing = view.querySelector?.('article.doc');
   if (existing && existing.dataset?.entryId === row.id) {
     // Wave 11.X — IME composition 중에도 외부 reload 시 body 재패치 차단 (caret 보존).
@@ -379,11 +380,12 @@ export function renderDocFromRow(row, doc = document) {
     if (existing.dataset.readOnly !== (readOnly ? '1' : '')) {
       existing.dataset.readOnly = readOnly ? '1' : '';
     }
+    if (existing.dataset.entryKind !== entryKind) existing.dataset.entryKind = entryKind;
     if (existing.dataset.shareUrl !== shareUrl) existing.dataset.shareUrl = shareUrl;
   } else {
     const editableAttr = readOnly ? '' : 'contenteditable';
     view.innerHTML = `
-      <article class="doc" data-entry-id="${escapeHtml(row.id)}" data-read-only="${readOnly ? '1' : ''}" data-share-url="${escapeHtml(shareUrl)}">
+      <article class="doc" data-entry-id="${escapeHtml(row.id)}" data-entry-kind="${escapeHtml(entryKind)}" data-read-only="${readOnly ? '1' : ''}" data-share-url="${escapeHtml(shareUrl)}">
         <h1 class="doc__h1" ${editableAttr} spellcheck="false" data-empty-title="제목 없음">${escapeHtml(titleText)}</h1>
         <div class="doc__meta">${meta}</div>
         <div class="doc__body" ${editableAttr} spellcheck="false">${bodyInner}</div>
@@ -785,7 +787,9 @@ export function setSaveStatus(article, text) {
 /** article 의 h1 / body 에서 데이터 추출 + Dexie create/update. */
 export async function saveArticle(article, user, kind) {
   if (!article || !user?.id) return null;
-  if (!Queries.ENTRY_KINDS.includes(kind)) return null;
+  // 저장 타이머가 실행되기 전에 사이드바 메뉴가 바뀔 수 있다.
+  const entryKind = article.dataset.entryKind || kind;
+  if (!Queries.ENTRY_KINDS.includes(entryKind)) return null;
   // 파트너 글 read-only 보호 — UI 차단 우회 시(devtools 등) 저장 자체 막기.
   if (article.dataset?.readOnly === '1') return null;
   const h1 = article.querySelector('.doc__h1');
@@ -800,8 +804,9 @@ export async function saveArticle(article, user, kind) {
   try {
     let row;
     if (!id || id.startsWith('new-')) {
-      row = await Queries.createEntry({ owner_id: user.id, kind, title, content }, { trackDay: true });
+      row = await Queries.createEntry({ owner_id: user.id, kind: entryKind, title, content }, { trackDay: true });
       article.dataset.entryId = row.id;
+      if (article.dataset.entryKind !== row.kind) article.dataset.entryKind = row.kind;
       // 새 글 article 은 wrapNewArticle 이 만들어 renderDocFromRow 를 안 거친다 →
       // 여기서 공유 URL 을 채워야 저장 직후 공유 버튼이 동작 (createEntry 가 kind_number 부여).
       article.dataset.shareUrl = buildEntryShareUrl(row) || '';
@@ -1075,9 +1080,7 @@ export function scheduleRecentsRefresh(kind, doc = document) {
 function getDebouncedSaver(article) {
   if (_saveDebounced.has(article)) return _saveDebounced.get(article);
   const fn = debounce(() => {
-    const kind = getCurrentKind();
-    if (!kind) return;
-    saveArticle(article, _currentUser, kind);
+    saveArticle(article, _currentUser, getCurrentKind());
   }, 800);
   _saveDebounced.set(article, fn);
   return fn;
@@ -1325,6 +1328,7 @@ export function wrapNewArticle(doc = document) {
   // 새 글에서도 공유 토글이 숨겨지는 버그 fix — readonly 해제 + 라벨도 본인 글 기준으로 동기화.
   {
     const kind = getCurrentKind(doc);
+    article.dataset.entryKind = kind || '';
     const sharedDefault = kind === 'navi' || kind === 'soyoun_navi';
     syncShareToggleFromRow({ is_shared: sharedDefault ? 1 : 0, owner_id: _currentUser?.id }, doc);
   }

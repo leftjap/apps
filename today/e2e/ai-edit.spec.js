@@ -9,6 +9,7 @@ const source = '선택한 이 문장은 화면 시험에만 쓰입니다.';
 const results = ['<b>첫 번째 시험 결과</b>', '두 번째 시험 결과에 글자를 조금 더 넣었습니다.', '세 번째 시험 결과입니다. '.repeat(100).trim()];
 const row = {
   id: '00000000-0000-4000-8000-000000000002', owner_id: user.id, title: '화면 시험',
+  kind: 'fiction',
   content: `<div>${source}</div><div>그다음 문단입니다.</div>`,
 };
 
@@ -201,6 +202,23 @@ test('대기 중 원문이 바뀌면 적용과 삽입을 막는다', async ({ pa
   await expect(page.getByRole('button', { name: '다시 받기' })).toBeEnabled();
 });
 
+test('팬케이크에서 네비 글로 바꾸면 AI 메뉴 없이 기본 서식은 쓸 수 있다', async ({ page }) => {
+  await request(page);
+  const menu = page.locator('#aiEditMenu');
+  const card = page.getByRole('dialog', { name: 'AI 고쳐 쓰기' });
+  for (const kind of ['navi', 'soyoun_navi', 'memo', 'blog']) {
+    await page.evaluate((entry) => window.todayEntries.renderDocFromRow(entry), { ...row, kind });
+    await selectFirstBlock(page);
+    await expect(menu).toHaveJSProperty('hidden', true);
+    await expect(card).toBeHidden();
+    await expect(page.locator('#floatingToolbar [data-cmd="bold"]')).toBeVisible();
+  }
+  expect(await page.evaluate(() => window.aiEditCancels)).toBe(1);
+  await page.evaluate((entry) => window.todayEntries.renderDocFromRow(entry), row);
+  await selectFirstBlock(page);
+  await expect(menu).toBeVisible();
+});
+
 test('읽기 전용과 저장 전 글에는 AI 영역이 표시되지 않는다', async ({ page }) => {
   const menu = page.locator('#aiEditMenu');
   for (const change of [{ owner_id: 'test-reader' }, { id: 'new-1' }]) {
@@ -211,6 +229,13 @@ test('읽기 전용과 저장 전 글에는 AI 영역이 표시되지 않는다'
     await selectFirstBlock(page);
     await expect(menu).toHaveJSProperty('hidden', true);
   }
+});
+
+test('관리 화면으로 넘어가면 아직 열린 팬케이크 요청을 취소한다', async ({ page }) => {
+  await request(page);
+  await page.evaluate(() => document.body.classList.add('is-admin'));
+  await expect(page.getByRole('dialog', { name: 'AI 고쳐 쓰기' })).toBeHidden();
+  expect(await page.evaluate(() => window.aiEditCancels)).toBe(1);
 });
 
 test('선택 아래에 메뉴가 뜨고 화면 아래 줄에서는 위에 뜬다', async ({ page }) => {
@@ -319,6 +344,19 @@ test.describe('바꾼 뒤 원문 보기와 되돌리기', () => {
     await pill.click();
     await expect(page.getByRole('tab', { name: '원문', exact: true })).toHaveAttribute('aria-selected', 'true');
   }
+
+  test('네비 글로 넘어가는 즉시 원문 보기와 AI 표시가 사라진다', async ({ page }) => {
+    await replaceWith(page);
+    await expect.poll(() => marked(page)).toEqual([results[1]]);
+    await hoverFirstBlock(page);
+    await expect(page.getByRole('button', { name: '원문 보기' })).toBeVisible();
+    const hidden = await page.evaluate(async (entry) => {
+      window.todayEntries.renderDocFromRow(entry);
+      await Promise.resolve();
+      return document.getElementById('aiAppliedPill').hidden && !CSS.highlights.has('ai-edit-applied');
+    }, { ...row, kind: 'navi' });
+    expect(hidden).toBe(true);
+  });
 
   test('바꾼 글에 표시가 남고, 원문을 보고 되돌리면 원문과 AI 글자 수가 돌아온다', async ({ page }) => {
     const body = page.locator('.doc__body');

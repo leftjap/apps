@@ -119,9 +119,11 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
   }
 
   function currentBody() {
-    if (document.body.dataset.authState === 'out') return null;
+    const { dataset, classList } = document.body;
+    if (dataset.authState === 'out' || classList.contains('is-admin') || classList.contains('is-expense')) return null;
     const article = main.querySelector('article.doc');
-    if (!article || article.dataset.readOnly === '1' || !isValidUuid(article.dataset.entryId)) return null;
+    if (article?.dataset.entryKind !== 'fiction' || article.dataset.readOnly === '1'
+      || !isValidUuid(article.dataset.entryId)) return null;
     const body = article.querySelector('.doc__body');
     return body?.isContentEditable ? body : null;
   }
@@ -760,7 +762,8 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
 
   const observer = new MutationObserver(() => {
     updateAvailability();
-    scheduleMarks();
+    if (currentBody()) scheduleMarks();
+    else refreshMarks();
     if (active && !isCurrent(active)) closeCard();
     else if (active?.kind === 'history' && active.status === 'history') {
       clearTimeout(cardRenderTimer);
@@ -777,8 +780,8 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     }
   });
   observer.observe(main, { childList: true, characterData: true, subtree: true,
-    attributes: true, attributeFilter: ['data-entry-id', 'data-read-only', 'contenteditable'] });
-  observer.observe(document.body, { attributes: true, attributeFilter: ['data-auth-state'] });
+    attributes: true, attributeFilter: ['data-entry-id', 'data-entry-kind', 'data-read-only', 'contenteditable'] });
+  observer.observe(document.body, { attributes: true, attributeFilter: ['data-auth-state', 'class'] });
   unmount = () => {
     closeMenu();
     closeCard();

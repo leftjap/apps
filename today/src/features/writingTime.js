@@ -205,6 +205,7 @@ function scheduleRender() {
 
 let _articleSeen = null;
 let _idSeen = '';
+let _kindSeen = '';
 /** 이 세션에서 새 글(new-…)로 시작해 저장된 글 id → 만든 날 key. 집계가 따라오기 전에도 오늘 글로 본다. */
 const _newDocDays = new Map();
 
@@ -214,14 +215,16 @@ function syncWriting() {
   step(setWriting, on, Date.now());
   const art = document.querySelector('#mainView article.doc');
   const id = art?.dataset.entryId || '';
+  const kind = art?.dataset.entryKind || '';
   // 새 글의 첫 저장 — 같은 article 의 id 가 new-… 에서 진짜 id 로 바뀜
   if (art && art === _articleSeen && _idSeen.startsWith('new-') && id && !id.startsWith('new-')) {
     _newDocDays.set(id, localDayKey(new Date()));
   }
-  if (on !== _writing || art !== _articleSeen || id !== _idSeen) {
+  if (on !== _writing || art !== _articleSeen || id !== _idSeen || kind !== _kindSeen) {
     _writing = on;
     _articleSeen = art;
     _idSeen = id;
+    _kindSeen = kind;
     render();
   }
 }
@@ -235,10 +238,15 @@ export function render(doc = (typeof document !== 'undefined' ? document : null)
   const strip = doc?.getElementById('writeStrip');
   if (!strip) return;
   const writing = isWritingView(doc);
-  strip.hidden = !writing;
   const article = doc.querySelector('#mainView article.doc');
-  if (!writing) {
+  const showWriterTools = writing && article.dataset.entryKind === 'fiction';
+  strip.hidden = !showWriterTools;
+  if (!showWriterTools) {
+    _seenArticle = null;
+    _typed = false;
     clearRuler(article);
+  }
+  if (!writing) {
     SidebarCal.renderToday(doc);
     return;
   }
@@ -247,6 +255,7 @@ export function render(doc = (typeof document !== 'undefined' ? document : null)
   const now = new Date();
   const live = liveToday(doc, data, now);
   SidebarCal.renderToday(doc, now, live);
+  if (!showWriterTools) return;
   const sheets = charsToSheets(live.todayChars);
   const seconds = secs.get(localDayKey(now)) || 0;
   const best = bestBefore(allDays(agg, secs), now);
@@ -340,7 +349,7 @@ function installHandlers() {
       // 같은 글의 본문이 밖에서 바뀜(동기화·realtime 재패치) → 본문 자 위치 다시 계산
       if (records.some((r) => r.target?.closest?.('.doc__body'))) scheduleRender();
     }).observe(view, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['data-read-only', 'data-entry-id'],
+      childList: true, subtree: true, attributes: true, attributeFilter: ['data-read-only', 'data-entry-id', 'data-entry-kind'],
     });
   }
   new MutationObserver(syncWriting).observe(document.body, { attributes: true, attributeFilter: ['class'] });

@@ -15,7 +15,7 @@ function element(selectors = {}, items = {}) {
   const events = {};
   return {
     dataset: {}, style: {}, offsetHeight: 100, offsetWidth: 200,
-    classList: { add() {}, remove() {}, toggle: vi.fn() },
+    classList: { add() {}, remove() {}, contains: () => false, toggle: vi.fn() },
     querySelector: (selector) => selectors[selector],
     querySelectorAll: (selector) => items[selector] ?? [],
     addEventListener: (type, listener) => { events[type] = listener; },
@@ -64,6 +64,7 @@ function openMenu({ sourceText = 'abcdefghij', hasImage = false, setupHistory } 
   const body = { ...element(), innerHTML: 'abcdefghij', isContentEditable: true, contains: (node) => node === body, focus() {} };
   const article = element({ '.doc__body': body });
   article.dataset.entryId = entryId;
+  article.dataset.entryKind = 'fiction';
   body.closest = () => article;
   const main = element({ 'article.doc': article });
   const source = { nodeType: 3, nodeValue: sourceText, childNodes: [] };
