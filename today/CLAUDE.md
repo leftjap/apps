@@ -36,7 +36,7 @@
 
 - 데몬은 `~/apps`(여러 세션이 함께 쓰는 작업 트리)가 아니라 전용 작업 사본 `~/apps-wt/today-daemon/today`(origin/main, detached)에서 돈다. 갱신은 그 사본에서 `git fetch origin && git checkout --detach origin/main` 뒤 설치 스크립트를 다시 실행한다. `.env.local` 은 그 사본에 따로 복사해 둔다.
 - 실행은 `node scripts/ai-edit-daemon.mjs`. 맥이 켜져 있고 로그인된 상태에서 `scripts/ai-edit-daemon-install.sh`로 등록합니다. Label은 `com.gio.today-ai-edit-daemon`이고 설치 스크립트에 `--print`, `--status`, `--uninstall` 옵션이 있습니다.
-- Supabase 주소(`SUPABASE_URL` 또는 `VITE_SUPABASE_URL`)와 `SUPABASE_SERVICE_ROLE_KEY`는 이 앱의 `.env.local`에서 읽습니다. 고쳐 쓰기는 Mac에서 로그인한 공식 Antigravity CLI(`/Applications/Gemini.app/Contents/Helpers/agy`)의 `claude-opus-5-5-low`(환경변수 `AI_EDIT_MODEL`로 변경 가능)로 생성합니다. 데몬은 빈 워커 하나를 백그라운드에 사전 예열해 시동 지연을 없애며, CLI에는 표준 입력으로 요청을 보내고 도구 권한을 제한합니다.
+- Supabase 주소(`SUPABASE_URL` 또는 `VITE_SUPABASE_URL`)와 `SUPABASE_SERVICE_ROLE_KEY`는 이 앱의 `.env.local`에서 읽습니다. 고쳐 쓰기는 Mac에서 로그인한 공식 Antigravity CLI(`/Applications/Gemini.app/Contents/Helpers/agy`)의 `gemini-4-neon-medium`(환경변수 `AI_EDIT_MODEL`로 변경 가능)로 생성합니다. 데몬은 빈 워커 하나를 백그라운드에 사전 예열해 시동 지연을 없애며, CLI에는 표준 입력으로 요청을 보내고 도구 권한을 제한합니다.
 - 기본 설정 폴더는 `~/.config/today-ai-edit`이며 `AI_EDIT_CONFIG_DIR`로 바꿀 수 있습니다. `prompts/<메뉴>.txt`에는 `{{원문}}`이 필수이고 `{{문맥}}`(글 제목·앞뒤 문단)과 `{{분량}}`은 선택입니다(`{{분량}}`을 쓰는 메뉴가 있을 때만 `ratios.json`을 읽음). 폴더 권한은 700, 파일 권한은 600으로 둡니다. 실제 지시문과 비율에는 비공개 편집 자료가 들어가므로 저장소에는 가짜 시험 자료만 둡니다.
 - 직접 입력용 `prompts/_직접.txt`에는 `{{지시}}`, `{{원문}}`이 필수이고 `{{분량}}`, `{{문맥}}`을 함께 쓸 수 있습니다.
 - 응답은 JSON(`{"edits": ["1안", "2안", "3안"]}`)을 우선 파싱하고, 일반 번호 형식(`1.`, `2.`, `3.`)도 보조로 인식합니다.

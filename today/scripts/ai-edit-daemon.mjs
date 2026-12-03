@@ -15,7 +15,7 @@ const HOME = os.homedir();
 const PATH = '/opt/homebrew/bin:/usr/bin:/bin';
 const CONFIG_DIR = path.join(HOME, '.config/today-ai-edit');
 const AGY = '/Applications/Gemini.app/Contents/Helpers/agy';
-const DEFAULT_MODEL = 'claude-opus-5-5-low';
+const DEFAULT_MODEL = 'gemini-4-neon-medium';
 const AGY_SETTINGS = JSON.stringify({
   permissions: {
     deny: ['read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'command(*)', 'mcp(*)'],

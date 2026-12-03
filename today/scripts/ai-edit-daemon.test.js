@@ -89,7 +89,7 @@ describe('AI 편집 요청 처리', () => {
     expect(deps.runGemini).toHaveBeenCalledTimes(1);
     const [file, args, options, input] = deps.runGemini.mock.calls[0];
     expect(file).toBe('/Applications/Gemini.app/Contents/Helpers/agy');
-    expect(args).toEqual(expect.arrayContaining(['claude-opus-5-5-low', '--disable-slash-commands', '--input-format', 'stream-json', '--output-format', '--settings']));
+    expect(args).toEqual(expect.arrayContaining(['gemini-4-neon-medium', '--disable-slash-commands', '--input-format', 'stream-json', '--output-format', '--settings']));
     expect(args.join(' ')).not.toMatch(/가짜 자유 입력|가짜원문/);
     expect(JSON.parse(input)).toMatchObject({
       event: 'user', message: { content: expect.stringContaining('가짜 직접 입력: 가짜 자유 입력') },
@@ -191,7 +191,7 @@ describe('AI 편집 요청 처리', () => {
         deny: ['read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'command(*)', 'mcp(*)'],
       },
     });
-    expect(args).toEqual(['--mode', 'plan', '--model', 'claude-opus-5-5-low', '--disable-slash-commands',
+    expect(args).toEqual(['--mode', 'plan', '--model', 'gemini-4-neon-medium', '--disable-slash-commands',
       '--settings', JSON.stringify(settings), '--input-format', 'stream-json', '--output-format', 'stream-json']);
     expect(JSON.parse(payload).message.content).toContain(SOURCE);
     expect(options).toMatchObject({ timeout: 95_000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
