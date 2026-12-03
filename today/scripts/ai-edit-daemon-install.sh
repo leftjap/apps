@@ -72,7 +72,17 @@ trap 'rm -f "$pending"' EXIT
 plist > "$pending"
 plutil -lint "$pending" > /dev/null
 mv "$pending" "$PLIST"
+replacing=0
 if launchctl print "$DOMAIN/$LABEL" > /dev/null 2>&1; then
   launchctl bootout "$DOMAIN/$LABEL"
+  replacing=1
 fi
-launchctl bootstrap "$DOMAIN" "$PLIST"
+status=0
+launchctl bootstrap "$DOMAIN" "$PLIST" || status=$?
+if [ "$replacing" -eq 1 ] && [ "$status" -eq 5 ]; then
+  # launchd may still be unloading the previous registration.
+  sleep 1
+  launchctl bootstrap "$DOMAIN" "$PLIST"
+elif [ "$status" -ne 0 ]; then
+  exit "$status"
+fi

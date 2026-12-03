@@ -42,8 +42,10 @@ test.beforeEach(async ({ page }) => {
     window.todayQueries.removeEntryAiChars = async (...args) => { window.aiEditRemoved.push(args); };
     window.aiEditInputs = 0;
     window.aiEditCancels = 0;
+    window.aiEditRequests = 0;
     main.addEventListener('input', () => { window.aiEditInputs++; });
     window.todayAiEdit.mountAiEdit(user, (params, onUpdate) => {
+      window.aiEditRequests++;
       window.aiEditParams = params;
       window.finishAiEdit = onUpdate;
       return { cancel: () => { window.aiEditCancels++; } };
@@ -100,6 +102,72 @@ test('직접 입력에 포커스를 옮겨도 선택한 원문으로 요청하�
   });
   await finish(page);
   await expect(page.locator('.ai-card__menu')).toHaveText('웃프게');
+});
+
+test('한글 조합 중 Enter는 제출하지 않고 조합을 끝낸 뒤 한 번만 제출한다', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium CDP로 실제 조합 이벤트를 생성한다');
+  await selectFirstBlock(page);
+  await page.getByRole('button', { name: '직접 입력' }).click();
+  const input = page.getByRole('textbox', { name: '편집 지시 직접 입력' });
+  await expect(input).toBeFocused();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: '웃프게', selectionStart: 3, selectionEnd: 3 });
+  await expect(input).toHaveValue('웃프게');
+  await input.evaluate((element) => {
+    element.addEventListener('keydown', (event) => { window.aiEditEnteredWhileComposing = event.isComposing; }, { once: true });
+  });
+
+  await input.press('Enter');
+  expect(await page.evaluate(() => window.aiEditEnteredWhileComposing)).toBe(true);
+  expect(await page.evaluate(() => window.aiEditRequests)).toBe(0);
+  await cdp.send('Input.insertText', { text: '웃프게' });
+  await input.press('Enter');
+  expect(await page.evaluate(() => [window.aiEditRequests, window.aiEditParams.instruction])).toEqual([1, '웃프게']);
+  await page.getByRole('button', { name: '취소' }).click();
+  await expect(page.locator('.doc__body')).toHaveJSProperty('innerHTML', row.content);
+});
+
+test('취소로 결과 카드를 숨길 때 포커스가 카드 안에 남지 않는다', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium 접근성 경고를 확인한다');
+  const cdp = await page.context().newCDPSession(page);
+  const warnings = [];
+  await cdp.send('Log.enable');
+  await cdp.send('Accessibility.enable');
+  cdp.on('Log.entryAdded', ({ entry }) => {
+    if (entry.text.startsWith('Blocked aria-hidden')) warnings.push(entry.text);
+  });
+  await request(page);
+  await finish(page);
+  const cancel = page.getByRole('button', { name: '취소' });
+  const card = page.locator('#aiEditCard');
+  await cancel.evaluate((button) => {
+    button.addEventListener('blur', () => {
+      window.aiEditBlurredBeforeHide = button.closest('#aiEditCard').getAttribute('aria-hidden') === 'false';
+    }, { once: true });
+  });
+  await cancel.focus();
+  await expect(cancel).toBeFocused();
+  await cdp.send('Accessibility.getFullAXTree');
+  await cancel.click();
+  await cdp.send('Accessibility.getFullAXTree');
+  await expect(card).toBeHidden();
+  expect(await card.evaluate((element) => [
+    window.aiEditBlurredBeforeHide, element.contains(document.activeElement),
+  ])).toEqual([true, false]);
+  expect(warnings).toEqual([]);
+  await expect(page.locator('.doc__body')).toHaveJSProperty('innerHTML', row.content);
+});
+
+test('Escape로 카드를 닫을 때 본문 포커스와 선택을 보존한다', async ({ page }) => {
+  await request(page);
+  await finish(page);
+  const body = page.locator('.doc__body');
+  await body.focus();
+  await selectFirstBlock(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#aiEditCard')).toBeHidden();
+  await expect(body).toBeFocused();
+  expect(await page.evaluate(() => window.getSelection().toString())).toBe(source);
 });
 
 test('본문을 건드리지 않고 세 안을 보여 주고 바꾸기 때만 한 번 입력한다', async ({ page }) => {

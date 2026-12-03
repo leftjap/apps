@@ -61,6 +61,8 @@ function openMenu({ sourceText = 'abcdefghij', hasImage = false, setupHistory } 
     '.ai-card__icon': retryIcon, '[data-ai-act="apply"]': actions.apply, '[data-ai-act="insert"]': actions.insert,
     '[data-ai-act="retry"].ai-card__btn': actions.retry,
   }, { '.ai-card__tab': tabs });
+  const cardControls = [...Object.values(actions), retryIcon, ...tabs];
+  card.contains = (target) => cardControls.includes(target) || target === card;
   const body = { ...element(), innerHTML: 'abcdefghij', isContentEditable: true, contains: (node) => node === body, focus() {} };
   const article = element({ '.doc__body': body });
   article.dataset.entryId = entryId;

@@ -36,9 +36,10 @@
 
 - 데몬은 `~/apps`(여러 세션이 함께 쓰는 작업 트리)가 아니라 전용 작업 사본 `~/apps-wt/today-daemon/today`(origin/main, detached)에서 돈다. 갱신은 그 사본에서 `git fetch origin && git checkout --detach origin/main` 뒤 설치 스크립트를 다시 실행한다. `.env.local` 은 그 사본에 따로 복사해 둔다.
 - 실행은 `node scripts/ai-edit-daemon.mjs`. 맥이 켜져 있고 로그인된 상태에서 `scripts/ai-edit-daemon-install.sh`로 등록합니다. Label은 `com.gio.today-ai-edit-daemon`이고 설치 스크립트에 `--print`, `--status`, `--uninstall` 옵션이 있습니다.
-- Supabase 주소(`SUPABASE_URL` 또는 `VITE_SUPABASE_URL`)와 `SUPABASE_SERVICE_ROLE_KEY`는 이 앱의 `.env.local`에서 읽습니다. Claude OAuth 토큰은 `~/.config/navi-daemon/oauth-token`을 같이 씁니다.
-- 기본 설정 폴더는 `~/.config/today-ai-edit`이며 `AI_EDIT_CONFIG_DIR`로 바꿀 수 있습니다. `prompts/<메뉴>.txt`에는 `{{분량}}`과 `{{원문}}`이 각각 하나 이상 있어야 합니다. `ratios.json`에는 일곱 메뉴 이름을 키로 두고 값마다 양수 세 개를 배열로 넣습니다. 폴더 권한은 700, 파일 권한은 600으로 둡니다. 실제 지시문과 비율에는 비공개 편집 자료가 들어가므로 저장소에는 가짜 시험 자료만 둡니다.
-- 직접 입력용 `prompts/_직접.txt`에는 `{{지시}}`, `{{분량}}`, `{{원문}}`이 각각 하나 이상 있어야 합니다.
+- Supabase 주소(`SUPABASE_URL` 또는 `VITE_SUPABASE_URL`)와 `SUPABASE_SERVICE_ROLE_KEY`는 이 앱의 `.env.local`에서 읽습니다. 고쳐 쓰기는 Mac에서 로그인한 공식 Antigravity CLI(`/Applications/Gemini.app/Contents/Helpers/agy`)의 `claude-opus-5-5-low`(환경변수 `AI_EDIT_MODEL`로 변경 가능)로 생성합니다. 데몬은 빈 워커 하나를 백그라운드에 사전 예열해 시동 지연을 없애며, CLI에는 표준 입력으로 요청을 보내고 도구 권한을 제한합니다.
+- 기본 설정 폴더는 `~/.config/today-ai-edit`이며 `AI_EDIT_CONFIG_DIR`로 바꿀 수 있습니다. `prompts/<메뉴>.txt`에는 `{{원문}}`이 필수이고 `{{문맥}}`(글 제목·앞뒤 문단)과 `{{분량}}`은 선택입니다(`{{분량}}`을 쓰는 메뉴가 있을 때만 `ratios.json`을 읽음). 폴더 권한은 700, 파일 권한은 600으로 둡니다. 실제 지시문과 비율에는 비공개 편집 자료가 들어가므로 저장소에는 가짜 시험 자료만 둡니다.
+- 직접 입력용 `prompts/_직접.txt`에는 `{{지시}}`, `{{원문}}`이 필수이고 `{{분량}}`, `{{문맥}}`을 함께 쓸 수 있습니다.
+- 응답은 JSON(`{"edits": ["1안", "2안", "3안"]}`)을 우선 파싱하고, 일반 번호 형식(`1.`, `2.`, `3.`)도 보조로 인식합니다.
 - 수동 시험은 `node scripts/ai-edit-daemon.mjs --once <요청_id> --dry-run`으로 합니다. `pending` 또는 `error` 행을 읽어 세 결과의 공백 제외 글자 수와 걸린 초를 출력합니다. `--dry-run`을 빼면 결과를 저장합니다.
 - 로그 경로는 `~/.local/state/today-ai-edit/stdout.log`와 `stderr.log`입니다. 로그에 요청 ID, 메뉴, 글자 수, 상태, 처리 시간과 실패 사유를 남기며 직접 적은 지시, 원문과 결과 본문은 기록에서 제외합니다.
 - 화면에서 마우스로 본인 글의 본문을 선택하고 「AI로 고쳐 쓰기」의 칩을 누르면 결과 카드에서 「원문」과 「안 1」~「안 3」을 볼 수 있습니다. 「바꾸기」나 「아래에 넣기」를 누를 때 본문에 넣습니다.

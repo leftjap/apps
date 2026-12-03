@@ -184,6 +184,8 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
     clearTimeout(cardRenderTimer);
     const request = active?.request;
     active = null;
+    const focused = document.activeElement;
+    if (card.contains(focused)) focused.blur?.();
     card.classList.remove('is-open', 'is-waiting');
     card.setAttribute('aria-hidden', 'true');
     heading.textContent = text.textContent = status.textContent = '';
