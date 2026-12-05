@@ -21,11 +21,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 // Supabase AuthClient 를 직접 잡고 있는 파일들 (앱별 auth 어댑터)
 export const AUTH_ADAPTERS = [
-  'study/src/services/auth.js',
   'today/src/services/auth.js',
   'gym/src/services/auth.js',
-  'book/src/services/auth.js',
-  'pick/src/services/auth.js',
   'cue/src/services/auth.js',
   'best/src/web/auth.js',
 ]
@@ -67,12 +64,16 @@ function main() {
   if (process.argv.includes('--self-test')) return selfTest()
 
   let violations = 0
+  let checked = 0
+  let skipped = 0
   for (const rel of AUTH_ADAPTERS) {
     const path = join(ROOT, rel)
     if (!existsSync(path)) {
       console.log(`  SKIP ${rel} (없음)`)
+      skipped += 1
       continue
     }
+    checked += 1
     const bad = findBadSignOut(readFileSync(path, 'utf8'))
     if (bad.length === 0) {
       console.log(`  OK   ${rel}`)
@@ -90,7 +91,8 @@ function main() {
     )
     process.exit(1)
   }
-  console.log(`\n[signout-scope] PASS — 어댑터 ${AUTH_ADAPTERS.length}개 전부 scope: 'local'`)
+  const suffix = skipped ? ` (스킵 ${skipped}개)` : ''
+  console.log(`\n[signout-scope] PASS — 검사한 어댑터 ${checked}개 전부 scope: 'local'${suffix}`)
 }
 
 main()

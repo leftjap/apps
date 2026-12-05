@@ -18,7 +18,7 @@ cat > "$ENV_PATH" <<'EOF'
 # 값 출처: Supabase Dashboard → Project Settings → API
 #   - Project URL          → VITE_SUPABASE_URL
 #   - publishable key      → VITE_SUPABASE_ANON_KEY
-# Study 와 같은 Supabase 프로젝트 공유 → Study 의 .env.local 값 그대로 재사용 가능.
+# Today 와 같은 Supabase 프로젝트 공유 → Today 의 .env.local 값 그대로 재사용 가능.
 # legacy JWT (eyJ...) 또는 신규 publishable (sb_publishable_...) 둘 다 동작.
 # secret 키 (sb_secret_*, service_role) 는 절대 번들 금지.
 
@@ -29,6 +29,6 @@ EOF
 echo "✅ .env.local placeholder 생성: $ENV_PATH"
 echo ""
 echo "다음 단계:"
-echo "  1. ~/apps/study/.env.local 의 두 값을 그대로 복사 (공유 프로젝트)"
+echo "  1. ~/apps/today/.env.local 의 두 값을 그대로 복사 (공유 프로젝트)"
 echo "     또는 Supabase Dashboard → Project Settings → API 에서 복사"
 echo "  2. pnpm bootstrap 으로 검증"

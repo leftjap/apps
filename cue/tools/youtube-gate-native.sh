@@ -28,7 +28,7 @@ while true; do
       print -r -- "$now" > "$LASTFIRE"
       print -r -- "$(date '+%H:%M:%S') youtube($reason)  url=$url  → cue-popup card" >> "$LOG"
       # 오늘 Cue due 활동 판정(service-role 헬퍼). 실패 시 stale 폴백. node 는 launchd 최소 PATH 대응 절대경로.
-      [[ -f "$HOME/.config/study/.env" ]] && { set -a; source "$HOME/.config/study/.env"; set +a; }
+      [[ -f "$HOME/.config/geo-apps/.env" ]] && { set -a; source "$HOME/.config/geo-apps/.env"; set +a; }
       export CUE_USER_ID=$(grep -o 'USER_ID_LEFTJAP=[0-9a-f-]*' "$HOME/apps/today/.env.local" 2>/dev/null | cut -d= -f2)
       due=$(/opt/homebrew/bin/node "$HOME/apps/cue/tools/due-now.mjs" 2>>"$LOG")
       [[ -z "$due" ]] && due=stale

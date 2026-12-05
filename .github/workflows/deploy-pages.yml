@@ -17,9 +17,6 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs:
-      mapo: ${{ steps.mapo.outcome }}
-      mapo_test: ${{ steps.mapo_test.outcome }}
     steps:
       - uses: actions/checkout@v4
 
@@ -32,14 +29,10 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: |
-            study/pnpm-lock.yaml
             gym/pnpm-lock.yaml
             today/pnpm-lock.yaml
-            book/pnpm-lock.yaml
-            pick/pnpm-lock.yaml
             cue/pnpm-lock.yaml
             best/pnpm-lock.yaml
-            mapo/pnpm-lock.yaml
 
       # 인증 게이트 (2026-07-11) — Supabase signOut() 의 기본 scope 는 global 이라
       # 한 기기 로그아웃이 그 계정의 모든 기기 세션을 서버에서 삭제한다(폰의 study·today 동반 로그아웃).
@@ -60,16 +53,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm vitest run
 
-      # 회귀 게이트 확장 (2026-07-04, 데이터 정확성 사고 후속) — study(세션 타이머 activeSec)·
-      # cue(어학 실학습 신호 게이트·화면시간 EXCLUDED_APPS) 회귀가 테스트 없이 배포되던 공백 차단.
-      - name: Test study (vitest)
-        env:
-          TZ: Asia/Seoul
-        run: |
-          cd study
-          pnpm install --frozen-lockfile
-          pnpm vitest run
-
+      # 회귀 게이트 확장 (2026-07-04, 데이터 정확성 사고 후속) — cue(어학 실학습 신호 게이트·화면시간 EXCLUDED_APPS).
       - name: Test cue (vitest)
         env:
           TZ: Asia/Seoul
@@ -98,18 +82,6 @@ jobs:
           pnpm build
           cp dist/index.html dist/404.html
 
-      - name: Build study
-        continue-on-error: true
-        env:
-          GH_PAGES: '1'
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-        run: |
-          cd study
-          pnpm install --frozen-lockfile
-          pnpm build
-          cp dist/index.html dist/404.html
-
       - name: Build today
         continue-on-error: true
         env:
@@ -118,30 +90,6 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
           cd today
-          pnpm install --frozen-lockfile
-          pnpm build
-          cp dist/index.html dist/404.html
-
-      - name: Build book
-        continue-on-error: true
-        env:
-          GH_PAGES: '1'
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-        run: |
-          cd book
-          pnpm install --frozen-lockfile
-          pnpm build
-          cp dist/index.html dist/404.html
-
-      - name: Build pick
-        continue-on-error: true
-        env:
-          GH_PAGES: '1'
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-        run: |
-          cd pick
           pnpm install --frozen-lockfile
           pnpm build
           cp dist/index.html dist/404.html
@@ -178,114 +126,24 @@ jobs:
           node --test test/*.test.js
           node build.mjs
 
-      # 마포 라이브 3D (2026-11-13) — 마포구 미니어처 웹 토이. 빌드한 뒤 시험을 따로 돌린다(아래).
-      # 지도 자료(public/data)는 구워서 커밋해 두므로 CI 에서는 OSM 을 받지 않는다.
-      # 실패해도 다른 앱 배포는 막지 않되, 아래 deploy 잡 끝에서 실행 결과를 실패로 표시한다
-      - name: Build mapo
-        id: mapo
-        continue-on-error: true
-        env:
-          TZ: Asia/Seoul
-          # 실시간 도시데이터 중계 함수 주소(repo 변수). 비어 있으면 시뮬레이션만 쓴다
-          VITE_CITYDATA_URL: ${{ vars.MAPO_CITYDATA_URL }}
-          # 실시간 열차 위치 중계 함수 주소(repo 변수). 비어 있으면 시간표 열차만 쓴다
-          VITE_SUBWAY_URL: ${{ vars.MAPO_SUBWAY_URL }}
-        run: |
-          cd mapo
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      # 빌드가 되면 그 결과를 '마지막 성공 빌드'로 캐시에 남기고, 빌드가 실패하면 그 캐시를 대신 배포해
-      # /apps/mapo/ 가 404 가 되지 않게 한다(2026-11-17 세 번째 404: 반쯤 된 WIP 커밋으로 빌드 실패)
-      - name: Save last good mapo build
-        if: steps.mapo.outcome == 'success'
-        uses: actions/cache/save@v4
-        with:
-          path: mapo/dist
-          key: mapo-dist-${{ github.run_id }}
-      - name: Clear failed mapo build
-        if: steps.mapo.outcome == 'failure'
-        run: rm -rf mapo/dist
-      - name: Restore last good mapo build
-        if: steps.mapo.outcome == 'failure'
-        uses: actions/cache/restore@v4
-        with:
-          path: mapo/dist
-          key: mapo-dist-none
-          restore-keys: mapo-dist-
-
-      # 시험은 빌드와 따로 돌린다. 시험이 실패해도 빌드가 되면 배포해 /apps/mapo/ 가 404 가 되지 않게 하고(2026-11-17 두 번째 404),
-      # 실패는 아래 deploy 잡 끝에서 실행 결과를 실패로 표시해 알린다
-      # 1·2단계(지도) 동안은 지도 시험만 실패로 표시하고, 차·사람 시뮬레이션 시험은 결과를 기록만 한다(2026-11-19 지오 결정, mapo/CLAUDE.md).
-      # 3단계에 들어가면 Test mapo sim 의 결과도 아래 Fail if 로 다시 묶는다
-      - name: Test mapo
-        id: mapo_test
-        continue-on-error: true
-        env:
-          TZ: Asia/Seoul
-        run: |
-          cd mapo
-          pnpm test:map
-
-      - name: Test mapo sim (record only)
-        continue-on-error: true
-        env:
-          TZ: Asia/Seoul
-        run: |
-          cd mapo
-          pnpm test:sim || echo "::warning::mapo 차·사람 시뮬레이션 시험 실패(1·2단계 동안 기록만)"
-
       - name: Combine into _site
         run: |
           mkdir -p _site
           [ -d gym/dist ] && cp -r gym/dist _site/gym || echo "::warning::gym build missing — skipping"
-          [ -d study/dist ] && cp -r study/dist _site/study || echo "::warning::study build missing — skipping"
           [ -d today/dist ] && cp -r today/dist _site/today || echo "::warning::today build missing — skipping"
-          [ -d book/dist ] && cp -r book/dist _site/book || echo "::warning::book build missing — skipping"
-          [ -d pick/dist ] && cp -r pick/dist _site/pick || echo "::warning::pick build missing — skipping"
           [ -d cue/dist ] && cp -r cue/dist _site/cue || echo "::warning::cue build missing — skipping"
           [ -d best/dist ] && cp -r best/dist _site/best || echo "::warning::best build missing — skipping"
           [ -d lietome/dist ] && cp -r lietome/dist _site/lietome || echo "::warning::lietome build missing — skipping"
-          [ -d mapo/dist ] && cp -r mapo/dist _site/mapo || echo "::warning::mapo build missing — skipping"
           # 빌드 없는 정적 안내 페이지 (2026-11-20). notes/<이름>/index.html → /apps/notes/<이름>/
           cp -r notes _site/notes
-          # 정식 경로 이관 (2026-06-10): pick/dist → /apps/pick/ (vite base 도 /apps/pick/). 폴더도 taste→pick 리네임 완료.
-          # 구 /apps/taste/ 는 redirect 스텁 + kill-SW — 구 SW 가 캐시된 옛 앱을 계속 서빙하는 것 차단.
-          # (한 origin 을 6개 앱이 공유 → kill-SW 캐시 삭제는 /apps/taste/ 스코프 키만 한정)
-          mkdir -p _site/taste
-          cat > _site/taste/index.html <<'HTML'
-          <!doctype html>
-          <html lang="ko"><head><meta charset="utf-8"><title>Pick</title>
-          <script>location.replace('/apps/pick/' + location.search + location.hash);</script>
-          <meta http-equiv="refresh" content="0; url=/apps/pick/">
-          </head><body><a href="/apps/pick/">Pick 앱으로 이동…</a></body></html>
-          HTML
-          cat > _site/taste/sw.js <<'JS'
-          // self-destroying SW — 구 taste 스코프 SW 교체용. 스코프 캐시 정리 후 unregister + 열린 탭 재네비게이트.
-          self.addEventListener('install', function () { self.skipWaiting(); });
-          self.addEventListener('activate', function (e) {
-            e.waitUntil((async function () {
-              try {
-                var keys = await caches.keys();
-                await Promise.all(keys.filter(function (k) { return k.indexOf('/apps/taste/') !== -1; }).map(function (k) { return caches.delete(k); }));
-              } catch (err) { /* noop */ }
-              await self.registration.unregister();
-              var cs = await self.clients.matchAll({ type: 'window' });
-              cs.forEach(function (c) { try { c.navigate(c.url); } catch (err) { /* noop */ } });
-            })());
-          });
-          JS
-          # 루트 index — leftjap.github.io/apps/ 진입 시 4 앱 링크 표시
+          # 루트 index — leftjap.github.io/apps/ 진입 시 활성 앱 링크 표시
           cat > _site/index.html <<'HTML'
           <!doctype html>
           <html lang="ko"><head><meta charset="utf-8"><title>Apps</title>
           <style>body{font:16px system-ui;max-width:560px;margin:80px auto;padding:0 20px}a{display:block;padding:14px;border:1px solid #ddd;border-radius:8px;margin:8px 0;text-decoration:none;color:#111}a:hover{background:#f6f6f6}</style>
           </head><body><h1>Apps</h1>
-          <a href="study/">📚 Study</a>
           <a href="gym/">💪 Gym</a>
           <a href="today/">📝 Today</a>
-          <a href="book/">📖 Book</a>
-          <a href="pick/">🎬 Pick</a>
           <a href="cue/">⚡ cue (런처)</a>
           <a href="best/">🔥 best (커뮤 인기글)</a>
           </body></html>
@@ -306,14 +164,3 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
-      # mapo 빌드·테스트가 실패했으면(이번 배포에서 mapo 가 빠졌으면) 다른 앱을 배포한 뒤 실행을 실패로 끝내 눈에 띄게 한다
-      - name: Fail if mapo build failed
-        if: needs.build.outputs.mapo == 'failure'
-        run: |
-          echo "::error::mapo 빌드가 실패해 마지막 성공 빌드를 대신 배포했습니다(캐시가 없으면 빠짐)."
-          exit 1
-      - name: Fail if mapo tests failed
-        if: needs.build.outputs.mapo_test == 'failure'
-        run: |
-          echo "::error::mapo 시험이 실패했습니다(빌드는 배포됨). 실패한 시험을 고칠 것."
-          exit 1

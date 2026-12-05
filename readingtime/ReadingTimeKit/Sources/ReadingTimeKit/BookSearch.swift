@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 // 알라딘 도서 검색 — Book 앱 Edge Function 프록시 재사용.
-// 정본: book/src/db/aladin.js (정규화) + pick/supabase/functions/aladin/index.ts (배포본 계약).
+// 정본: readingtime/supabase/functions/aladin/index.ts (배포본 계약).
 // 배포본 계약(2026-07-02 실측): Origin=https://leftjap.github.io 필수(없으면 403),
 // 하위 경로 ItemSearch.aspx|ItemLookUp.aspx 필수(없으면 404), 무인증(verify_jwt=false).
 // 상류(알라딘)가 8초 안에 JSON 을 못 주면(시간 초과·연결 실패·5xx) 프록시가 카카오 책 검색으로 재조회해 같은 모양(+source:"kakao")으로

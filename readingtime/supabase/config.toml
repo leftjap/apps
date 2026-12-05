@@ -1,0 +1,11 @@
+# Supabase 프로젝트 설정 — readingtime (geo-apps 공유 프로젝트).
+# functions deploy 시 gateway 기본 verify_jwt=true 사고 방지로 함수별 명시.
+#
+# 적용:
+#   cd readingtime && supabase functions deploy aladin --project-ref tcbooffrdacfatywdzcm --use-api
+
+project_id = "tcbooffrdacfatywdzcm"
+
+[functions.aladin]
+# 공개 도서검색 프록시 — 클라이언트가 인증 헤더 없이 직접 fetch. KAKAO_REST_API_KEY / ALADIN_TTB_KEY 는 secret 주입.
+verify_jwt = false

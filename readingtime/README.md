@@ -160,16 +160,16 @@
 앱은 실패를 삼켜 무반응이었다(→ 수정: 20초 안에 실패 안내 + 다시 시도, `lessons/aladin-proxy-upstream-hang.md`).
 **검색 소스가 하나뿐이라 장애 중엔 어떤 앱도 결과를 못 낸다.** 3단 대처, 우선순위 ① → ③ → ②.
 
-① **프록시 페일오버** — Book·Pick·리딩타임 공통, 클라이언트 3곳 무수정 (`pick/supabase/functions/aladin/index.ts`)
+① **프록시 페일오버** — 리딩타임 책 검색 프록시 (`readingtime/supabase/functions/aladin/index.ts`)
 - 상류 `fetch(target)` 에 `AbortSignal.timeout(8_000)`. 시간 초과·5xx·JSON 아님 → **카카오 책 검색 API** 로 재조회, 알라딘 응답 모양으로 정규화해 반환(`source:"kakao"` 필드만 추가).
   - `GET https://dapi.kakao.com/v3/search/book?query=&size=&target=title|isbn` 헤더 `Authorization: KakaoAK <REST 키>`. 무료 일 30,000건. 키 = Supabase secret `KAKAO_REST_API_KEY` — 없으면 페일오버 생략(지금처럼 상류 상태 전달).
   - 매핑: `title→title`, `authors.join(", ")→author`(클라이언트 cleanAuthor 가 첫 이름만 씀), `publisher→publisher`, `datetime[0..<10]→pubDate`, `thumbnail→cover`, `isbn "10 13"` 공백 분리→`isbn`/`isbn13`, `itemId` 생략(정규화가 isbn13 폴백), `categoryName ""`, `subInfo.subTitle ""`.
   - `ItemLookUp.aspx?ItemId=<isbn13>` → `target=isbn&query=<isbn13>` 같은 매핑. 밀리 편입 ISBN 매칭(`matchAdoptedMillieBook`)도 자동으로 혜택.
 - 둘 다 죽으면 `504 {"error":"upstream unavailable"}` JSON → 앱이 "알라딘 서버 오류 (504)" 안내.
 - 검증: 알라딘 URL 을 일부러 깨뜨린 상태에서 "서성이다" → isbn13 `9791167903792`·장강명·현대문학이 카카오 경유로 나와야 한다. 정상 시엔 응답이 기존과 동일(`source` 외).
-- ✅ 완료(2026-09-11, v11 배포): 상류 8초 제한 + 카카오 페일오버. `ALADIN_FORCE_FAIL=1` 시크릿으로 상류를 건너뛴 상태에서 curl·Book·Pick·리딩타임(`rtapp --verify-search 서성이다`) 모두 카카오 경유로 "서성이다"(장강명·현대문학·9791167903792)를 냈고, 해제 후 알라딘 응답으로 복귀. 카카오 앱 ID 1573685(카카오디벨로퍼스 "앱 > 플랫폼 키" 페이지), 키는 Supabase secret `KAKAO_REST_API_KEY`(repo 기록 금지). 단위 테스트 `deno test --allow-env pick/supabase/functions/aladin/index_test.ts`(저장소 루트에서).
+- ✅ 완료(2026-09-11, v11 배포): 상류 8초 제한 + 카카오 페일오버. `ALADIN_FORCE_FAIL=1` 시크릿으로 상류를 건너뛴 상태에서 curl·Book·Pick·리딩타임(`rtapp --verify-search 서성이다`) 모두 카카오 경유로 "서성이다"(장강명·현대문학·9791167903792)를 냈고, 해제 후 알라딘 응답으로 복귀. 카카오 앱 ID 1573685(카카오디벨로퍼스 "앱 > 플랫폼 키" 페이지), 키는 Supabase secret `KAKAO_REST_API_KEY`(repo 기록 금지). 단위 테스트 `deno test --allow-env readingtime/supabase/functions/aladin/index_test.ts`(저장소 루트에서).
 - ⚠️ 2026-10-30 알라딘 OpenAPI 전면 종료(기존 TTB 키도 불가, 200 + errorCode "…OpenAPI 서비스는 종료되었습니다."). 프록시가 그 200 을 정상으로 넘겨 책 추가 검색이 막힘(2026-11-02 실기기). → 프록시를 **카카오 키가 있으면 알라딘 미호출·카카오 직행**으로 변경. 경로(`functions/v1/aladin/*`)·응답 모양은 그대로라 앱 재빌드 불필요, 함수 재배포만 필요.
-  - ✅ 배포(2026-11-07, v15): CI 배포(`deploy-aladin-proxy.yml`)는 repo secret `SUPABASE_ACCESS_TOKEN` 미설정으로 11-02 두 번 다 실패해 v14(09-11 00:27 KST 배포본)가 그대로였고, data-sentinel 의 `aladin-proxy` 잡은 10-31 부터 매일 FAIL 이었다. Mac 의 로그인된 CLI 로 `cd pick && supabase functions deploy aladin --project-ref tcbooffrdacfatywdzcm --use-api`. 실서버 "예술원에 드리는 보고"·"서성이다" → `source:"kakao"` 결과, `BookSearch.swift` 원본을 묶어 컴파일한 클라이언트로도 검색·ISBN 조회 정상, data-sentinel 수동 실행 통과.
+  - ✅ 배포(2026-11-07, v15): CI 배포(`deploy-aladin-proxy.yml`)는 repo secret `SUPABASE_ACCESS_TOKEN` 미설정으로 11-02 두 번 다 실패해 v14(09-11 00:27 KST 배포본)가 그대로였고, data-sentinel 의 `aladin-proxy` 잡은 10-31 부터 매일 FAIL 이었다. Mac 의 로그인된 CLI 로 `cd readingtime && supabase functions deploy aladin --project-ref tcbooffrdacfatywdzcm --use-api`. 실서버 "예술원에 드리는 보고"·"서성이다" → `source:"kakao"` 결과, `BookSearch.swift` 원본을 묶어 컴파일한 클라이언트로도 검색·ISBN 조회 정상, data-sentinel 수동 실행 통과.
 - 키 없이 되는 Google Books 는 공용 발신 IP 에서 429 가 나와(실측) 채택하지 않는다.
 
 ② **앱 직접 입력** — 검색이 완전히 죽어도 타이머는 돌아야 한다 (리딩타임)

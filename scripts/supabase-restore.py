@@ -19,15 +19,15 @@ def load_env(p):
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
-load_env("~/.config/study/.env")
+load_env("~/.config/geo-apps/.env")
 URL = os.environ["SUPABASE_URL"].rstrip("/")
 KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 
 # 실제 DB 기본키 (information_schema.table_constraints 조회, 2026-07-14).
 # 추측 금지 — onConflict 이 실제 PK 와 다르면 복원이 데이터를 오염시킨다.
 PK = {
-    "book_comments": "id", "book_current_reading": "owner_id", "book_profiles": "user_id",
-    "book_quote_highlights": "quote_id,owner_id", "book_quotes": "id",
+    "book_comments": "id", "book_current_reading": "owner_id", "book_millie_books": "owner_id,book_id",
+    "book_profiles": "user_id", "book_quote_highlights": "quote_id,owner_id", "book_quotes": "id",
     "book_reading_books": "owner_id,day,title", "book_reading_seconds": "owner_id,day",
     "gym_custom_exercises": "id", "gym_prs": "id", "gym_sessions": "id",
     "gym_user_settings": "user_id", "gym_weights": "user_id,date",
@@ -91,14 +91,49 @@ def main():
     if apply and not only and not yes:
         print("전 테이블 실제 복원은 --yes 필요(위험). 보통은 --table 로 1개씩."); sys.exit(1)
 
-    files = sorted(d.glob("*.json"))
-    files = [f for f in files if f.name != "_manifest.json"]
+    files = sorted(f for f in d.glob("*.json") if f.name != "_manifest.json")
+    by_table = {f.stem: f for f in files}
     print(f"{'DRY-RUN 검증' if not apply else '실제 복원'} — {d}\n")
     ok = bad = 0
-    for f in files:
+    if only:
+        if only not in by_table:
+            print(f"  {only:32s} ❌ 백업에 테이블 파일 없음")
+            print(f"\n{'검증' if not apply else '복원'}: 0 OK · 1 실패")
+            sys.exit(1)
+        targets = [by_table[only]]
+    else:
+        mf = d / "_manifest.json"
+        if mf.is_file():
+            manifest_tables = json.loads(mf.read_text()).get("tables", {})
+            targets = []
+            for t, v in sorted(manifest_tables.items()):
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                    print(f"  {t:32s} ❌ 매니페스트 백업 오류 기록({v})")
+                    bad += 1
+                    continue
+                if t not in by_table:
+                    print(f"  {t:32s} ❌ 매니페스트에 기록된 백업 파일 누락")
+                    bad += 1
+                    continue
+                targets.append(by_table[t])
+            extra = sorted(set(by_table) - set(manifest_tables))
+            if extra:
+                print(f"  (매니페스트 외 잔존 파일 {len(extra)}개 제외: {', '.join(extra[:5])})")
+        else:
+            if apply:
+                print(f"❌ _manifest.json 없음 — 무결성 확인 불가로 전체 실제 복원을 중단합니다: {d}")
+                sys.exit(1)
+            print("  (주의: _manifest.json 없음 — 폴더 내 전체 JSON으로 dry-run 진행)")
+            targets = files
+        if not targets and bad == 0:
+            print(f"❌ 백업 폴더에 복원할 테이블 JSON 없음: {d}")
+            sys.exit(1)
+        if apply and bad > 0:
+            print(f"\n❌ 매니페스트 검증 실패({bad}건) — 쓰기 전에 실제 복원을 중단합니다.")
+            sys.exit(1)
+
+    for f in targets:
         table = f.stem
-        if only and table != only:
-            continue
         rows = json.loads(f.read_text())
         pk = pk_for(table, rows)
         try:

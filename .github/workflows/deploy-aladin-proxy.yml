@@ -1,4 +1,4 @@
-# 알라딘(→카카오) 도서검색 프록시 배포 — pick/supabase/functions/aladin 을 Supabase(tcbooffrdacfatywdzcm)에 올리고 실응답을 검증.
+# 알라딘(→카카오) 도서검색 프록시 배포 — readingtime/supabase/functions/aladin 을 Supabase(tcbooffrdacfatywdzcm)에 올리고 실응답을 검증.
 # 배경(2026-11-02): 알라딘 OpenAPI 종료(10-30) 대응 코드를 고쳤는데 배포가 사용자 Mac CLI 에서만 가능해 반영이 막혔다.
 #   클라우드 Claude 세션은 Supabase 접근이 막혀 있다 → 배포를 CI 로 옮긴다. 필요 secret: SUPABASE_ACCESS_TOKEN (계정 토큰).
 # 트리거: main 에 함수 소스·이 워크플로 변경 push / 수동 실행(Actions 탭 Run workflow).
@@ -9,8 +9,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'pick/supabase/functions/aladin/**'
-      - 'pick/supabase/config.toml'
+      - 'readingtime/supabase/functions/aladin/**'
+      - 'readingtime/supabase/config.toml'
       - '.github/workflows/deploy-aladin-proxy.yml'
   workflow_dispatch:
 
@@ -41,14 +41,14 @@ jobs:
           deno-version: v2.x
 
       - name: Unit tests
-        run: deno test --allow-env pick/supabase/functions/aladin/index_test.ts
+        run: deno test --allow-env readingtime/supabase/functions/aladin/index_test.ts
 
       - uses: supabase/setup-cli@v1
         with:
           version: latest
 
       - name: Deploy aladin
-        working-directory: pick
+        working-directory: readingtime
         run: supabase functions deploy aladin --project-ref "$PROJECT_REF" --use-api
 
       - name: Verify live proxy (카카오 경유 결과)

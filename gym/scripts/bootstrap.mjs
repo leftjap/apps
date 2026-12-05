@@ -32,7 +32,7 @@ if (!existsSync(ENV)) {
   console.log('');
   console.log('▶ 해결: pnpm env:init');
   console.log('   → .env.local placeholder 생성 후 Supabase Dashboard 값 붙여넣기');
-  console.log('   (Study 셋업이 끝났다면 ~/apps/study/.env.local 의 두 값 그대로 복사)');
+  console.log('   (Today 셋업이 끝났다면 ~/apps/today/.env.local 의 두 값 그대로 복사)');
   process.exit(1);
 }
 
