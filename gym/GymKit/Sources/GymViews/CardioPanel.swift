@@ -3,10 +3,8 @@ import GymCore
 
 // 유산소 카드 — 확정 시안 7a / 작업지시서 2026-08-18 (`specs/2026-08-18-cardio-input-design.md`).
 //
-// **거리 하나만 입력하고 좌 스와이프로 저장한다** (사용자 2026-09-26). 시간·칼로리 입력과 지표
-// 로테이션은 없앴다. 좌 스와이프 = 저장, 우 스와이프 = 되돌리기 — 근력 히어로와 같은 판정
-// (GymSwipeMath, ±60pt). 입력 없이 밀면 직전 기록 거리가 저장된다(근력이 미리 채운 값을 확정하는
-// 것과 같은 규칙). 밀지 않고 종료해도 입력한 거리는 cardioEntered 술어 + 종료/마감이 보존한다.
+// 운동 시간(분)만 입력한다. 왼쪽 스와이프는 저장, 오른쪽은 되돌리기다.
+// 입력 없이 밀면 직전 기록에 시간이 있을 때만 그 시간을 저장한다.
 //
 // 집계는 **이 종목만** (트레드밀 카드는 트레드밀 기록만). 홈 유산소 행(전 종목 합산)과 수치가
 // 달라지는 것은 의도된 것이다 (§5).
@@ -20,7 +18,7 @@ struct CardioPanel: View {
     var onCommit: (() -> Bool)? = nil     // 좌 스와이프 저장 — false 면 저장할 값이 없다
     var onRevert: (() -> Void)? = nil     // 우 스와이프 되돌리기
 
-    private let metric = GymCardioMetric.distance
+    private let metric = GymCardioMetric.duration
     @State private var dragX: CGFloat = 0
     @State private var dragging = false
     @GestureState private var gestureActive = false
@@ -57,7 +55,7 @@ struct CardioPanel: View {
         }
     }
 
-    // MARK: - 제스처 영역 — 좌우 여백 탭 = ±0.1km, 숫자 탭 = 키패드, 수평 드래그 = 저장/되돌리기
+    // MARK: - 제스처 영역 — 좌우 여백 탭 = ±1분, 숫자 탭 = 키패드, 수평 드래그 = 저장/되돌리기
 
     private func gestureArea(_ L: GymCardioLayout) -> some View {
         let revealP = GymSwipeMath.revealProgress(Double(dragX))
@@ -125,7 +123,7 @@ struct CardioPanel: View {
             .accessibilityIdentifier(dir > 0 ? "cardio-inc" : "cardio-dec")
     }
 
-    // 증감 — 현재값(없으면 직전 러닝) ± 0.1, 하한 0. 쓰기는 호출부가 applyCardio 로 넘긴다 (§5-1).
+    // 증감 — 현재값(없으면 직전 러닝) ± 1분, 하한 0. 쓰기는 호출부가 applyCardio 로 넘긴다 (§5-1).
     private func step(_ dir: Int) {
         guard !locked else { return }
         let base = currentValue ?? refValue ?? 0
@@ -195,10 +193,10 @@ struct CardioPanel: View {
     // MARK: - 표시값
 
     private var currentValue: Double? { self.set.flatMap { metric.value(in: $0) } }
-    /// 직전 러닝 거리. 0 은 "안 적은 것" 으로 보고 고스트를 내밀지 않는다.
+    /// 시간 없는 과거 거리 기록은 0분 프리필로 쓰지 않는다.
     private var refValue: Double? {
-        guard let v = prevRun?.distanceKm, v > 0 else { return nil }
-        return v
+        guard let seconds = prevRun?.durationSec, seconds > 0 else { return nil }
+        return seconds / 60
     }
     /// 히어로 숫자의 출처 — 라벨이 이걸 밝혀 고스트를 이번 기록으로 오인하는 것을 막는다.
     enum HeroSource { case saved, entered, ghost, empty }
@@ -212,12 +210,12 @@ struct CardioPanel: View {
         return (metric.format(0), GY.ink4, .empty)
     }
 
-    /// 저장한 거리 − 직전 러닝 거리 (2026-09-28 §6-3). 늘었으면 "+0.2km 갱신", 같으면 "직전과 동률",
+    /// 저장 시간 − 직전 기록 시간. 늘었으면 "+2분 갱신", 같으면 "직전과 동률",
     /// 줄었으면 칩 없음. 저장 전이거나 직전 기록이 없으면 칩 없음.
     private var renewChip: (value: String?, label: String)? {
         guard display.source == .saved, let saved = currentValue, let ref = refValue else { return nil }
-        let delta = ((saved - ref) * 10).rounded() / 10
-        if delta > 0 { return ("+\(String(format: "%.1f", delta))km", "갱신") }
+        let delta = saved.rounded() - ref.rounded()
+        if delta > 0 { return ("+\(metric.format(delta))\(metric.unit)", "갱신") }
         if delta == 0 { return (nil, "직전과 동률") }
         return nil
     }

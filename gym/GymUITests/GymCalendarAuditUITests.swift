@@ -194,7 +194,7 @@ final class GymCalendarAuditUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["lift-card-title"].waitForExistence(timeout: 5),
                       "트레드밀 화면에 2주 카드가 없다")
 
-        // 히어로(거리) 탭 → 키패드 5 → 확인
+        // 히어로(시간) 탭 → 키패드 5 → 확인
         var hero = (label: "(none)", frame: CGRect.zero)
         for e in app.staticTexts.allElementsBoundByIndex where e.identifier == "cardio-card" {
             if e.frame.height > hero.frame.height { hero = (e.label, e.frame) }
@@ -218,7 +218,7 @@ final class GymCalendarAuditUITests: XCTestCase {
         waitForExpectations(timeout: 8)
         XCTAssertEqual(app.descendants(matching: .any)["lift-card-title"].label,
                        "최근 2주, 지난주 0일, 이번 주 1일")
-        XCTAssertEqual(app.descendants(matching: .any)["cardio-week-title"].label, "이번 주 5.0km, 1일")
+        XCTAssertEqual(app.descendants(matching: .any)["cardio-week-title"].label, "이번 주 5분, 1일")
 
         // 같은 날 근력 종목을 추가하면 그 카드는 비어 있어야 한다 — 유산소가 새면 안 된다.
         app.buttons["rail-add"].tap()

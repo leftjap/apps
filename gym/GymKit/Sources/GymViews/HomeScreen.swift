@@ -128,7 +128,7 @@ public struct HomeScreenView: View {
         let last = model.lastCompletedSession()
         let sessions = model.allWorkedSessions()
         let bal = GymHomeLogic.weeklyBalance(sessions: sessions, custom: model.custom, now: ref)
-        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref)
+        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref, metric: .duration)
 
         return VStack(spacing: 0) {
             header
@@ -163,7 +163,7 @@ public struct HomeScreenView: View {
         let ref = model.referenceToday
         let sessions = model.allWorkedSessions()
         let bal = GymHomeLogic.weeklyBalance(sessions: sessions, custom: model.custom, now: ref)
-        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref)
+        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref, metric: .duration)
         return VStack(spacing: 0) {
             header
             if GymSyncHealth.isAtRisk(model.syncState, now: ref) { syncBanner }
@@ -441,26 +441,23 @@ public struct HomeScreenView: View {
             .accessibilityIdentifier("home-balance-delta")
     }
 
-    /// km 표기 — 세션 유산소 카드(`GymCardioMetric.format`)와 같은 소수 1자리로 맞춘다.
-    /// 두 화면이 같은 값을 다르게 쓰면 어느 쪽이 맞는지 알 수 없다.
-    static func km(_ v: Double) -> String { String(format: "%.1f", v) }
-
     // MARK: - §8 유산소 카드 (이번 변경의 핵심)
 
     // 채움 = 이번 주, 테두리 + 회색 숫자 = 지난주 같은 요일. 별도 설명 텍스트 없음 (§8·§13).
     // 원 크기는 30 고정 — 시간에 비례해 바꾸지 않는다. 아이콘도 넣지 않는다 (§13).
     func cardioCard(_ cw: GymHomeLogic.CardioWeek) -> some View {
         let labels = ["월", "화", "수", "목", "금", "토", "일"]
-        let chip = GymHomeLogic.cardioRenewChip(thisTotal: cw.thisTotalKm, prevTotal: cw.prevTotalKm)
+        let metric = GymCardioMetric.duration
+        let chip = GymHomeLogic.cardioRenewChip(thisTotal: cw.thisTotal, prevTotal: cw.prevTotal, metric: metric)
         return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text("유산소").font(.sans(13.5, 600)).foregroundStyle(GY.ink1)
                 Text("이번 주").font(.sans(11.5, 500)).foregroundStyle(GY.ink4).padding(.leading, 7)
                 Spacer(minLength: 7)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(Self.km(cw.thisTotalKm)).font(.mono(26, 700)).tracking(-0.78)
+                    Text(metric.format(cw.thisTotal)).font(.mono(26, 700)).tracking(-0.78)
                         .foregroundStyle(GY.ink1)
-                    Text("km").font(.sans(12, 500)).foregroundStyle(GY.ink4)
+                    Text(metric.unit).font(.sans(12, 500)).foregroundStyle(GY.ink4)
                     Rectangle().fill(GY.line).frame(width: 1, height: 12).padding(.horizontal, 7)
                     Text("\(cw.thisDays)").font(.mono(16, 700)).foregroundStyle(GY.ink2)
                     Text("일").font(.sans(12, 500)).foregroundStyle(GY.ink4)
@@ -470,13 +467,13 @@ public struct HomeScreenView: View {
             HStack(spacing: 0) {
                 ForEach(0..<7, id: \.self) { i in
                     if i > 0 { Spacer(minLength: 0) }
-                    CardioDayCircle(label: labels[i], text: GymHomeLogic.cardioCellText(cw.cellKm[i]),
-                                    ran: cw.cellKm[i] != nil && !cw.cellIsRef[i], isToday: i == cw.todayIndex)
+                    CardioDayCircle(label: labels[i], text: GymHomeLogic.cardioCellText(cw.cellValues[i], metric: metric),
+                                    ran: cw.cellValues[i] != nil && !cw.cellIsRef[i], isToday: i == cw.todayIndex)
                 }
             }
             .padding(.top, 9)
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("지난주 \(Self.km(cw.prevTotalKm))km · \(cw.prevDays)일")
+                Text("지난주 \(metric.format(cw.prevTotal))\(metric.unit) · \(cw.prevDays)일")
                     .font(.sans(11.5, 500)).foregroundStyle(GY.ink3)
                 Spacer(minLength: 8)
                 if let chip {

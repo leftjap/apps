@@ -15,7 +15,7 @@ struct KeypadContext: Equatable {
 
     var weightLabel: String = "무게"
 
-    // 모드 세그 페어 — weight↔reps. 유산소 필드는 세그 없음: 트레드밀은 거리만 받는다 (사용자 2026-09-26).
+    // 모드 세그 페어 — weight↔reps. 유산소 필드는 세그 없이 시간만 받는다.
     var pair: [(GymAppModel.KeypadField, String)] {
         switch field {
         case .weight, .reps: return [(.weight, weightLabel), (.reps, "횟수")]

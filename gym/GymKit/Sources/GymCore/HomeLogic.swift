@@ -87,9 +87,7 @@ public enum GymHomeLogic {
     /// 값이 없어도(거리·시간 미입력) done 세트면 날짜 키가 남고 값 0 — 크기는 술어 하나로 통일한다
     /// (사용자 확정 2026-08-17 "0 그대로 표시").
     ///
-    /// 카드가 보여주는 값은 km 다 (사용자 2026-09-17 — 주 지표를 시간에서 거리로). 분도 함께
-    /// 돌려주는 이유는 요약·상세·칼로리 추정이 계속 시간을 쓰기 때문이고, 무엇보다 날짜 집합이
-    /// 두 곳에서 따로 계산되면 §14 가 깨지기 때문이다.
+    /// 거리와 시간을 모두 유지한다. 옛 거리 기록과 새 시간 기록이 같은 날짜 집합을 사용한다.
     public static func cardioDays(sessions: [GymSession],
                                   custom: [GymCustomExercise]) -> [String: (km: Double, min: Int)] {
         var acc: [String: (km: Double, sec: Double)] = [:]
@@ -124,19 +122,19 @@ public enum GymHomeLogic {
     }
 
     /// 월~일 7칸 × (이번 주 / 지난주). nil = 그날 유산소 없음(빈 원).
-    /// 값은 km — 0 은 "뛰었지만 거리를 안 적은 날"이고 nil 과 구별된다 (§14).
+    /// 0은 운동했지만 선택 지표가 없는 날이며 nil(운동 없음)과 구별된다.
     public struct CardioWeek: Equatable, Sendable {
-        public let thisKm: [Double?]    // 7칸, 월→일 — 이번 주 실기록 (합계·일수의 출처)
-        public let prevKm: [Double?]    // 지난주 같은 요일
+        public let thisValues: [Double?]    // 7칸, 월→일 — 이번 주 실기록 (합계·일수의 출처)
+        public let prevValues: [Double?]    // 지난주 같은 요일
         /// 화면에 실제로 그릴 값과, 그것이 참조인지 여부. 세션 트레드밀 카드(§5 시안 7a)와
         /// 같은 규칙이다 — 과거는 이번 주 기록만, 오늘은 없으면 직전 기록, 미래는 지난주 같은 요일.
         /// 홈이 과거 요일에도 지난주 값을 얹던 탓에 "이번 주 1일" 인데 원 네 개에 숫자가 뜨고,
         /// 오늘 칸 참조도 두 화면이 서로 달랐다 (실기기 화면 대조 2026-09-17).
-        public let cellKm: [Double?]
+        public let cellValues: [Double?]
         public let cellIsRef: [Bool]
-        public let thisTotalKm: Double
+        public let thisTotal: Double
         public let thisDays: Int
-        public let prevTotalKm: Double
+        public let prevTotal: Double
         public let prevDays: Int
         public let todayIndex: Int      // 0=월 … 6=일
     }
@@ -145,9 +143,9 @@ public enum GymHomeLogic {
     /// "—" 로 쓴다 — 세션 트레드밀 카드가 같은 상황에 쓰는 표기와 맞춘다 (§5).
     /// 날짜 자체는 여전히 '뛴 날' 이라 일수·링에는 그대로 들어간다 (§14).
     /// nil = 그날 유산소 없음(빈 원).
-    public static func cardioCellText(_ km: Double?) -> String? {
-        guard let km else { return nil }
-        return km > 0 ? String(format: "%.1f", km) : "—"
+    public static func cardioCellText(_ value: Double?, metric: GymCardioMetric = .distance) -> String? {
+        guard let value else { return nil }
+        return value > 0 ? metric.format(value) : "—"
     }
 
     /// 주 시작 = 월요일 고정 (§11). GymWeightLogic.kst 는 firstWeekday 미설정(일요일 시작)이라
@@ -155,36 +153,38 @@ public enum GymHomeLogic {
     static func mondayIndex(_ weekday: Int) -> Int { (weekday + 5) % 7 }
 
     public static func cardioWeek(sessions: [GymSession], custom: [GymCustomExercise],
-                                  now: Date) -> CardioWeek {
+                                  now: Date, metric: GymCardioMetric = .distance) -> CardioWeek {
         let cal = GymWeightLogic.kst
         let fmt = GymWeightLogic.isoFmt
-        let byDay = cardioDays(sessions: sessions, custom: custom)
+        let byDay = cardioDays(sessions: sessions, custom: custom).mapValues {
+            metric == .duration ? Double($0.min) : $0.km
+        }
         let todayIdx = mondayIndex(cal.component(.weekday, from: now))
         let monday = cal.date(byAdding: .day, value: -todayIdx, to: now) ?? now
         func slot(_ offset: Int) -> Double? {
             cal.date(byAdding: .day, value: offset, to: monday)
-                .flatMap { byDay[fmt.string(from: $0)]?.km }
+                .flatMap { byDay[fmt.string(from: $0)] }
         }
         let this = (0..<7).map { slot($0) }
         let prev = (0..<7).map { slot($0 - 7) }
         func sum(_ xs: [Double?]) -> Double {
             (xs.compactMap { $0 }.reduce(0, +) * 10).rounded() / 10   // 부동소수 누적 오차 제거
         }
-        // 오늘 칸 참조값 — 가장 최근에 유산소를 한 날의 km (오늘 이전). 세션 카드의 직전 기록과 같다.
+        // 오늘 칸 참조값 — 가장 최근에 유산소를 한 날의 값 (오늘 이전). 세션 카드의 직전 기록과 같다.
         let todayISO = fmt.string(from: cal.date(byAdding: .day, value: todayIdx, to: monday) ?? now)
-        let prevRunKm = byDay.filter { $0.key < todayISO }.max { $0.key < $1.key }?.value.km
+        let prevRunValue = byDay.filter { $0.key < todayISO }.max { $0.key < $1.key }?.value
         var cells: [Double?] = [], isRef: [Bool] = []
         for i in 0..<7 {
             if i < todayIdx { cells.append(this[i]); isRef.append(false) }          // 과거 — 이번 주만
             else if i == todayIdx {
                 if let v = this[i] { cells.append(v); isRef.append(false) }         // 오늘 기록 있음
-                else { cells.append(prevRunKm); isRef.append(prevRunKm != nil) }    // 없으면 직전 기록
+                else { cells.append(prevRunValue); isRef.append(prevRunValue != nil) }    // 없으면 직전 기록
             } else { cells.append(prev[i]); isRef.append(prev[i] != nil) }          // 미래 — 지난주 같은 요일
         }
-        return CardioWeek(thisKm: this, prevKm: prev, cellKm: cells, cellIsRef: isRef,
-                          thisTotalKm: sum(this),
+        return CardioWeek(thisValues: this, prevValues: prev, cellValues: cells, cellIsRef: isRef,
+                          thisTotal: sum(this),
                           thisDays: this.compactMap { $0 }.count,
-                          prevTotalKm: sum(prev),
+                          prevTotal: sum(prev),
                           prevDays: prev.compactMap { $0 }.count,
                           todayIndex: todayIdx)
     }
@@ -197,13 +197,14 @@ public enum GymHomeLogic {
         public let isWarn: Bool
     }
     /// 거리는 소수라 비교도 소수 1자리로 맞춰서 한다 — 5.70000001 같은 잔차가 "동률"을 깨뜨리지 않게.
-    public static func cardioRenewChip(thisTotal: Double, prevTotal: Double) -> CardioRenewChip? {
+    public static func cardioRenewChip(thisTotal: Double, prevTotal: Double,
+                                       metric: GymCardioMetric = .distance) -> CardioRenewChip? {
         guard thisTotal > 0 || prevTotal > 0 else { return nil }
         let short = ((prevTotal - thisTotal) * 10).rounded() / 10
-        func km(_ v: Double) -> String { String(format: "%.1fkm", v) }
-        if short > 0 { return CardioRenewChip(value: km(short), label: "더 하면 갱신", isWarn: true) }
+        func display(_ v: Double) -> String { metric.format(v) + metric.unit }
+        if short > 0 { return CardioRenewChip(value: display(short), label: "더 하면 갱신", isWarn: true) }
         if short == 0 { return CardioRenewChip(value: nil, label: "지난주와 동률", isWarn: false) }
-        return CardioRenewChip(value: "+" + km(-short), label: "갱신", isWarn: false)
+        return CardioRenewChip(value: "+" + display(-short), label: "갱신", isWarn: false)
     }
 
     // MARK: - HomeC "다음" 미리보기 (home.js summarizeNextBlocks + formatBlockPreview 정합)

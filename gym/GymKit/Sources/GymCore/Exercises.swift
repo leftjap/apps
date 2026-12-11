@@ -122,7 +122,7 @@ public enum GymExercises {
         // 리컴번트 바이크: 등받이에 기대어 타는 좌식 자전거. 기존 cycle 기록과 별도 ID.
         .init(id: "recumbent_bike", name: "좌식 자전거", part: "cardio", equipment: "cardio", defaultSets: 1, defaultReps: 0, defaultWeight: 0, met: 6.5),
         .init(id: "elliptical", name: "엘립티컬", part: "cardio", equipment: "cardio", defaultSets: 1, defaultReps: 0, defaultWeight: 0, met: 5.0),
-        // 거리 전용 입력은 트레드밀과 동일. MET: 2024 Compendium, activity 02065.
+        // 시간 입력은 트레드밀과 동일. MET: 2024 Compendium, activity 02065.
         .init(id: "stair_climber", name: "천국의계단", part: "cardio", equipment: "cardio", defaultSets: 1, defaultReps: 0, defaultWeight: 0, met: 9.3),
         // core (2)
         .init(id: "hanging_leg_raise", name: "행잉 레그 레이즈", part: "core", equipment: "bodyweight", defaultSets: 3, defaultReps: 12, defaultWeight: 0, met: 4.0),

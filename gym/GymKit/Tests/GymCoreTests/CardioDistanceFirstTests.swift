@@ -72,7 +72,7 @@ import Testing
         let w = GymHomeLogic.cardioWeek(
             sessions: [run("2026-05-04", min: 14, km: nil), run("2026-05-05", min: 15, km: 1.5)],
             custom: [], now: now)
-        #expect(w.thisKm[0] == 0 && w.thisDays == 2 && w.thisTotalKm == 1.5)
+        #expect(w.thisValues[0] == 0 && w.thisDays == 2 && w.thisTotal == 1.5)
     }
 
     // MARK: - 직전 기록 고스트 (거리 우선으로 바꾸며 드러난 기존 결함)
@@ -114,16 +114,16 @@ import Testing
                        run("2026-09-11", min: 14, km: nil)],
             custom: [], now: now)
         // 월 = 이번 주 기록 / 화 = 지난주에 뛰었어도 **이번 주엔 안 뛴 과거 요일이라 빈 칸**
-        #expect(w.cellKm[0] == 1.6)
-        #expect(w.cellKm[1] == nil, "과거 요일에 지난주 값을 얹지 않는다")
-        #expect(w.cellKm[2] == nil)
+        #expect(w.cellValues[0] == 1.6)
+        #expect(w.cellValues[1] == nil, "과거 요일에 지난주 값을 얹지 않는다")
+        #expect(w.cellValues[2] == nil)
         // 목(오늘) = 기록 없음 → 직전 기록(월 1.6) 참조
-        #expect(w.cellKm[3] == 1.6 && w.cellIsRef[3], "오늘은 직전 기록을 참조로")
+        #expect(w.cellValues[3] == 1.6 && w.cellIsRef[3], "오늘은 직전 기록을 참조로")
         // 금(미래) = 지난주 금 참조. 거리 미기록이라 0
-        #expect(w.cellKm[4] == 0 && w.cellIsRef[4])
-        #expect(w.cellKm[5] == nil && w.cellKm[6] == nil)
+        #expect(w.cellValues[4] == 0 && w.cellIsRef[4])
+        #expect(w.cellValues[5] == nil && w.cellValues[6] == nil)
         // 합계·일수는 이번 주 실기록만 — 참조는 세지 않는다
-        #expect(w.thisTotalKm == 1.6 && w.thisDays == 1)
+        #expect(w.thisTotal == 1.6 && w.thisDays == 1)
     }
 
     // 오늘 기록이 있으면 참조가 아니라 실값이다.
@@ -132,7 +132,7 @@ import Testing
         let w = GymHomeLogic.cardioWeek(
             sessions: [run("2026-09-17", min: 12, km: 1.2), run("2026-09-14", min: 15, km: 1.6)],
             custom: [], now: now)
-        #expect(w.cellKm[3] == 1.2 && !w.cellIsRef[3])
-        #expect(w.thisDays == 2 && w.thisTotalKm == 2.8)
+        #expect(w.cellValues[3] == 1.2 && !w.cellIsRef[3])
+        #expect(w.thisDays == 2 && w.thisTotal == 2.8)
     }
 }

@@ -417,10 +417,10 @@ public struct SessionScreenView: View {
             // 유산소 이번 주 값 — 2주 카드와 아래 이번 주 원 모듈이 이 값 하나를 같이 쓴다.
             // 저장(done) 세트만 넘긴다: 입력만으로는 바뀌지 않고 좌 스와이프 저장 때 함께 바뀐다 —
             // 근력 카드가 첫 세트 커밋에 채워지는 것과 같은 시점이다 (작업지시서 2026-09-28 §5).
-            // 유산소 원의 채움은 지표와 무관하게 '그날 뛰었나' 이므로 지표는 실앱 기본값(.distance)으로 고정해 읽는다.
+            // 유산소 원의 채움은 지표와 무관하게 '그날 뛰었나' 이므로 지표는 실앱 기본값(.duration)으로 고정해 읽는다.
             let cardioWeek: GymSessionLogic.CardioMetricWeek? = kind == .cardio
                 ? GymSessionLogic.cardioMetricWeek(history: model.metricHistory, todaySets: sets.filter(\.done),
-                                                   exerciseId: exId, metric: .distance, now: model.sessionDay)
+                                                   exerciseId: exId, metric: .duration, now: model.sessionDay)
                 : nil
             // 이 종목 히스토리 카드 (작업지시서 2026-09-17). 카드가 자기 표면을 가지므로
             // 세트바와 사이에 구분선을 두지 않는다. 수평 24 는 홈 카드·세트바와 같은 인셋.
@@ -468,12 +468,12 @@ public struct SessionScreenView: View {
                     .modifier(ExSwitchDip(trigger: exSwapMoment))
             }
             if kind == .cardio {
-                // 유산소 — 거리 하나만, 좌 스와이프 저장·우 스와이프 되돌리기 (사용자 2026-09-26).
+                // 유산소 — 시간만 입력, 좌 스와이프 저장·우 스와이프 되돌리기.
                 // 이번 주 원 모듈 아래 남은 높이를 카드가 전부 쓴다.
                 CardioPanel(history: model.metricHistory, set: dispSet,
                             exerciseId: exId, locked: locked,
-                            onKeypad: { openKeypad(.distance) },
-                            onSetValue: { v in model.applyKeypad(.distance, value: v) },
+                            onKeypad: { openKeypad(.duration) },
+                            onSetValue: { v in model.applyKeypad(.duration, value: v) },
                             onCommit: { model.commitCardio() },
                             onRevert: { model.revertToPreviousSet() })
                     .modifier(ExSwitchDip(trigger: exSwapMoment))
@@ -702,7 +702,7 @@ public struct SessionScreenView: View {
         case .weight:   return set?.weight
         case .reps:     return set?.reps.map(Double.init)
         case .duration: return set?.duration.map { ($0 / 60).rounded() }
-                            ?? prevRun.map { ($0.durationSec / 60).rounded() }
+                            ?? prevRun.flatMap { $0.durationSec > 0 ? ($0.durationSec / 60).rounded() : nil }
         case .distance: return set?.distance ?? prevRun?.distanceKm
         case .speed:    return set?.speed ?? prevRun?.speed
         case .incline:  return set?.incline ?? prevRun?.incline
@@ -762,7 +762,7 @@ public struct SessionScreenView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { keypadDone() }   // 배경 탭 = 적용 (PWA backdrop apply)
                     .transition(.opacity)
-                // 유산소 필드 — 세그 대신 타이틀 (bare, 체중 키패드 패턴). 트레드밀은 거리만 받는다 (2026-09-26)
+                // 유산소 필드 — 세그 대신 타이틀 (bare, 체중 키패드 패턴).
                 let bareTitle: String? = switch keypad!.field {
                 case .distance: "거리"; case .duration: "시간"
                 case .speed: "평균 속도"; case .incline: "평균 경사"; case .calories: "칼로리"

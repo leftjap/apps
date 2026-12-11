@@ -27,7 +27,7 @@ struct SessionCardioWeek: View {
 
     private var header: some View {
         // 지난주 = 이 종목의 지난주 합계. 홈은 유산소 전 종목 합산이라 숫자가 다를 수 있다 (의도된 것).
-        let chip = GymHomeLogic.cardioRenewChip(thisTotal: week.totalValue, prevTotal: week.prevTotalValue)
+        let chip = GymHomeLogic.cardioRenewChip(thisTotal: week.totalValue, prevTotal: week.prevTotalValue, metric: .duration)
         let numAnim: Animation? = reduceMotion ? nil : .linear(duration: 0.2)
         return HStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {

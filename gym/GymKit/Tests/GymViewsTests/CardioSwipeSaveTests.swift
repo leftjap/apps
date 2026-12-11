@@ -3,7 +3,7 @@ import Testing
 import GymCore
 @testable import GymViews
 
-// 트레드밀·좌식 자전거·천국의계단 — 동일한 거리 전용 모델 배선.
+// 트레드밀·좌식 자전거·천국의계단 — 동일한 시간 전용 모델 배선.
 @MainActor @Suite struct CardioSwipeSaveTests {
 
     func model(exerciseId: String, history: [GymSession], set: GymSet = GymSet(preset: true)) -> GymAppModel {
@@ -13,32 +13,32 @@ import GymCore
         m.history = history
         return m
     }
-    func previous(_ exerciseId: String, distance: Double = 2.1) -> GymSession {
+    func previous(_ exerciseId: String, minutes: Double? = 18) -> GymSession {
         GymSession(id: "p-\(exerciseId)", date: "2026-09-25", startTime: 0,
                           blocks: [GymBlock(exerciseId: exerciseId,
-                                            sets: [GymSet(done: true, duration: 1080, distance: distance)])],
+                                            sets: [GymSet(done: true, duration: minutes.map { $0 * 60 }, distance: 2.1)])],
                           status: .completed)
     }
 
     @Test(arguments: ["treadmill", "recumbent_bike", "stair_climber"])
-    func swipeWithoutInputSavesPreviousDistanceAndSurvivesEnd(exerciseId: String) {
+    func swipeWithoutInputSavesPreviousDurationAndSurvivesEnd(exerciseId: String) {
         let m = model(exerciseId: exerciseId, history: [previous(exerciseId)])
         #expect(m.commitCardio())
-        #expect(m.session.blocks[0].sets[0].distance == 2.1)
+        #expect(m.session.blocks[0].sets[0].duration == 1080)
         #expect(m.session.blocks[0].sets[0].done)
-        #expect(m.session.blocks[0].sets[0].duration == nil)
+        #expect(m.session.blocks[0].sets[0].distance == nil)
         m.endSession()
-        #expect(m.history.first { $0.id == "live" }?.blocks[0].sets[0].distance == 2.1)
+        #expect(m.history.first { $0.id == "live" }?.blocks[0].sets[0].duration == 1080)
     }
 
     @Test(arguments: ["treadmill", "recumbent_bike", "stair_climber"])
-    func swipeSavesEnteredDistance(exerciseId: String) {
-        var typed = GymSet(preset: false); typed.distance = 2.2
+    func swipeSavesEnteredDuration(exerciseId: String) {
+        var typed = GymSet(preset: false); typed.duration = 1800
         let m = model(exerciseId: exerciseId, history: [previous(exerciseId)], set: typed)
         #expect(m.commitCardio())
-        #expect(m.session.blocks[0].sets[0].distance == 2.2)
+        #expect(m.session.blocks[0].sets[0].duration == 1800)
         m.endSession()
-        #expect(m.history.first { $0.id == "live" }?.blocks[0].sets[0].distance == 2.2)
+        #expect(m.history.first { $0.id == "live" }?.blocks[0].sets[0].duration == 1800)
     }
 
     @Test(arguments: ["treadmill", "recumbent_bike", "stair_climber"])
@@ -46,6 +46,15 @@ import GymCore
         let m = model(exerciseId: exerciseId, history: [])
         #expect(m.commitCardio() == false)
         #expect(m.session.blocks[0].sets[0].done == false)
+    }
+
+    @Test func latestDistanceOnlyRecordIsNotCopiedIntoNewTimeRecord() {
+        let m = model(exerciseId: "treadmill", history: [previous("treadmill", minutes: nil)])
+        #expect(!m.commitCardio())
+        m.applyKeypad(.duration, value: 30)
+        m.endSession()
+        let saved = m.history.first { $0.id == "live" }?.blocks[0].sets[0]
+        #expect(saved?.duration == 1800 && saved?.distance == nil)
     }
 
     // 우 스와이프 = 되돌리기 (근력과 같은 revertToPreviousSet).
@@ -58,7 +67,7 @@ import GymCore
     }
 
     @Test(arguments: ["recumbent_bike", "stair_climber"])
-    func newCardioDoesNotReuseOtherCardioDistances(exerciseId: String) {
+    func newCardioDoesNotReuseOtherCardioDurations(exerciseId: String) {
         let otherId = exerciseId == "recumbent_bike" ? "stair_climber" : "recumbent_bike"
         let m = model(exerciseId: exerciseId, history: [previous("cycle"), previous("treadmill"), previous(otherId)])
         #expect(m.commitCardio() == false)
@@ -67,14 +76,14 @@ import GymCore
     }
 
     @Test(arguments: ["recumbent_bike", "stair_climber"])
-    func newCardioUsesOnlyItsOwnPreviousDistance(exerciseId: String) {
+    func newCardioUsesOnlyItsOwnPreviousDuration(exerciseId: String) {
         let m = model(exerciseId: exerciseId, history: [
-            previous("cycle", distance: 8), previous("treadmill", distance: 2.2),
-            previous(exerciseId, distance: 4.5),
+            previous("cycle", minutes: 40), previous("treadmill", minutes: 22),
+            previous(exerciseId, minutes: 45),
         ])
         #expect(m.commitCardio())
-        #expect(m.session.blocks[0].sets[0].distance == 4.5)
-        #expect(m.session.blocks[0].sets[0].duration == nil)
+        #expect(m.session.blocks[0].sets[0].duration == 2700)
+        #expect(m.session.blocks[0].sets[0].distance == nil)
     }
 
     @Test(arguments: ["recumbent_bike", "stair_climber"])
@@ -84,15 +93,15 @@ import GymCore
         m.custom = []
         m.settings = GymUserSettings(hiddenExercises: ["cycle"])
         let def = try #require(m.selectableExercises(part: "cardio").first { $0.id == exerciseId })
-        #expect(AddExerciseSheet.meta(def) == "거리 (km)")
+        #expect(AddExerciseSheet.meta(def) == "시간 (분)")
         m.addExercise(def.id)
         #expect(m.currentExerciseId == def.id)
         #expect(m.currentCardKind == .cardio)
         #expect(m.session.blocks.count == 1)
         #expect(m.session.blocks[0].sets.count == 1)
-        m.applyKeypad(.distance, value: 3.2)
+        m.applyKeypad(.duration, value: 30)
         #expect(m.commitCardio())
-        #expect(m.session.blocks[0].sets[0].distance == 3.2)
-        #expect(m.session.blocks[0].sets[0].duration == nil)
+        #expect(m.session.blocks[0].sets[0].duration == 1800)
+        #expect(m.session.blocks[0].sets[0].distance == nil)
     }
 }

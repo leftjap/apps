@@ -917,16 +917,15 @@ public final class GymAppModel: ObservableObject {
         }
         impact(.heavy)
     }
-    // 유산소 저장 (좌 스와이프, 사용자 2026-09-26) — 트레드밀은 거리만 받는다. 입력이 없으면 직전
-    // 기록 거리를 확정한다 (GymSessionLogic.commitCardio). 저장할 값이 없으면 false — 호출부가 되돌린다.
+    // 유산소 저장 (좌 스와이프) — 입력한 시간 또는 직전 기록의 시간을 확정한다.
     @discardableResult
     public func commitCardio() -> Bool {
         let bi = currentBlockIdx, si = currentSetIdx
         guard session.blocks.indices.contains(bi), session.blocks[bi].sets.indices.contains(si),
               !GymSessionLogic.isBlockLocked(session.blocks[bi]) else { return false }
         let ref = GymSessionLogic.recentCardioRuns(history: history, exerciseId: session.blocks[bi].exerciseId,
-                                                   limit: 1).last?.distanceKm
-        guard let saved = GymSessionLogic.commitCardio(session.blocks[bi].sets[si], refDistance: ref) else {
+                                                   limit: 1).last?.durationSec
+        guard let saved = GymSessionLogic.commitCardio(session.blocks[bi].sets[si], refDurationSec: ref) else {
             impact(.light)
             return false
         }
@@ -976,7 +975,7 @@ public final class GymAppModel: ObservableObject {
     }
 
     // 키패드 값 적용 (§6-3-2) — duration 은 분 입력 → 초 저장 (§6-4).
-    // 유산소 5필드는 applyCardio 경유 — 입력 즉시 확정(done), 설계 2026-08-10 §1.
+    // 유산소 입력은 applyCardio를 경유한다. 저장 스와이프나 세션 종료에서 done이 확정된다.
     public enum KeypadField: String { case weight, reps, duration, distance, speed, incline, calories }
     public func applyKeypad(_ field: KeypadField, value: Double, setIdx: Int? = nil) {
         let bi = currentBlockIdx

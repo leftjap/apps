@@ -304,12 +304,7 @@ public enum GymScreens {
         healthySync(m); return m
     }
 
-    // 트레드밀 이번 주 원 모듈 (작업지시서 2026-09-28 §9) — 픽셀 오라클과 같은 데이터, 세 상태.
-    // 오늘 = 2026-09-26(토). 이번 주 월 2.0 · 목 거리 없음 · 금 2.1 = 4.1km 3일,
-    // 지난주 월 1.8 · 금 2.0 · 토 1.8 · 일 1.9 = 7.5km 4일.
-    //   ghost   — 들어온 직후 (입력 없음, 히어로 = 직전 기록 2.1 고스트)
-    //   entered — 2.3 입력, 저장 전 (카드·모듈 변화 없음)
-    //   saved   — 좌 스와이프 저장 (카드·모듈 오늘 칸 채움, 히어로 pine ✓ + "+0.2km 갱신")
+    // 트레드밀 이번 주 시간 모듈. 직전 기록 15분, 오늘 18분 입력·저장 세 상태.
     enum CardioWeekDemoState { case ghost, entered, saved }
     @MainActor static func demoCardioWeekModel(_ state: CardioWeekDemoState) -> GymAppModel {
         func run(_ d: String, _ km: Double?) -> GymSession {
@@ -319,8 +314,8 @@ public enum GymScreens {
         }
         let today: GymSet = switch state {
         case .ghost:   GymSet(preset: true)
-        case .entered: GymSet(preset: false, distance: 2.3)
-        case .saved:   GymSet(done: true, preset: false, distance: 2.3)
+        case .entered: GymSet(preset: false, duration: 1080)
+        case .saved:   GymSet(done: true, preset: false, duration: 1080)
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let s = GymSession(id: "cardio-week", date: "2026-09-26", startTime: now - 18 * 60 * 1000,

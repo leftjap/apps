@@ -164,13 +164,12 @@ public enum GymSessionLogic {
         return s
     }
 
-    /// 유산소 저장 (좌 스와이프, 사용자 2026-09-26) — 트레드밀은 거리 하나만 받는다.
-    /// 입력한 거리가 없으면 직전 기록 거리를 확정한다: 근력 스와이프가 미리 채운 무게·횟수를
-    /// 그대로 확정하는 것과 같은 규칙이다. 둘 다 없으면 저장할 값이 없으므로 nil.
-    public static func commitCardio(_ set: GymSet, refDistance: Double?) -> GymSet? {
-        guard let km = (set.distance ?? 0) > 0 ? set.distance : refDistance, km > 0 else { return nil }
+    /// 유산소 저장: 입력한 시간 또는 화면에 보이는 직전 기록의 시간을 확정한다.
+    /// 시간은 초 단위로 저장한다. 기존 기록의 거리 등 다른 필드는 건드리지 않는다.
+    public static func commitCardio(_ set: GymSet, refDurationSec: Double?) -> GymSet? {
+        guard let seconds = set.duration ?? refDurationSec, seconds > 0 else { return nil }
         var s = set
-        s.distance = km
+        s.duration = seconds
         s.done = true
         s.preset = false
         return s

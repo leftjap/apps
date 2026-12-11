@@ -2,9 +2,7 @@ import Testing
 import Foundation
 @testable import GymCore
 
-// 트레드밀은 거리 하나만 입력하고 왼쪽 스와이프로 저장한다 (사용자 2026-09-26).
-// 시간이 없는 기록이 생기므로, 시간이 있다고 가정하던 표기(요약 "0kg"·날짜 상세 "—"·
-// 미리보기 "2.2km · 0분")가 거리만으로 성립해야 한다.
+// 기존 거리 전용 기록은 신규 시간 입력 전환 후에도 그대로 표시된다.
 @Suite struct CardioDistanceOnlyTests {
 
     @Test func summaryTextUsesWhateverIsRecorded() {
@@ -43,17 +41,36 @@ import Foundation
         #expect(GymHomeLogic.blockPreview(empty, custom: []).summary == "—")
     }
 
-    // 저장 = 화면에 보이는 거리를 확정. 입력이 없으면 직전 기록 거리(근력 스와이프가 미리 채운
-    // 무게·횟수를 그대로 확정하는 것과 같은 규칙). 둘 다 없으면 저장하지 않는다.
-    @Test func commitSavesEnteredOrPreviousDistance() {
-        var typed = GymSet(preset: false); typed.distance = 2.2
-        let a = GymSessionLogic.commitCardio(typed, refDistance: 2.1)
-        #expect(a?.distance == 2.2 && a?.done == true && a?.preset == false)
+    @Test func durationSavePreservesDistanceAndRejectsMissingTime() {
+        let legacy = GymSet(preset: false, distance: 2.2)
+        #expect(GymSessionLogic.commitCardio(legacy, refDurationSec: nil) == nil)
 
-        let b = GymSessionLogic.commitCardio(GymSet(preset: true), refDistance: 2.1)
-        #expect(b?.distance == 2.1 && b?.done == true && b?.preset == false)
+        let typed = GymSessionLogic.applyCardio(legacy, field: .duration, value: 30)
+        let saved = GymSessionLogic.commitCardio(typed, refDurationSec: 1080)
+        #expect(saved?.duration == 1800 && saved?.distance == 2.2)
+        #expect(saved?.done == true && saved?.preset == false)
 
-        #expect(GymSessionLogic.commitCardio(GymSet(preset: true), refDistance: nil) == nil)
+        let ghost = GymSessionLogic.commitCardio(GymSet(preset: true), refDurationSec: 1080)
+        #expect(ghost?.duration == 1080 && ghost?.distance == nil && ghost?.done == true)
+        #expect(GymSessionLogic.commitCardio(GymSet(preset: true), refDurationSec: 0) == nil)
+        #expect(GymSessionLogic.commitCardio(GymSet(duration: 0), refDurationSec: 1080) == nil)
+    }
+
+    @Test func durationAndLegacyDistanceSurviveRoundTripAndHomeAggregation() throws {
+        let day = "2026-12-07"
+        let session = GymSession(id: "mixed", date: day, blocks: [
+            GymBlock(exerciseId: "treadmill", sets: [GymSet(done: true, distance: 2.2)]),
+            GymBlock(exerciseId: "recumbent_bike", sets: [GymSet(done: true, duration: 1800)])
+        ], status: .completed)
+        let decoded = try JSONDecoder().decode(GymSession.self, from: JSONEncoder().encode(session))
+        #expect(decoded.blocks[0].sets[0].distance == 2.2 && decoded.blocks[0].sets[0].duration == nil)
+        #expect(decoded.blocks[1].sets[0].duration == 1800 && decoded.blocks[1].sets[0].distance == nil)
+        #expect(GymDayDetailLogic.entry(for: decoded, custom: []).ex.map(\.s) == ["2.2km", "30분"])
+        let now = try #require(GymWeightLogic.isoFmt.date(from: day))
+        let week = GymHomeLogic.cardioWeek(sessions: [decoded], custom: [], now: now, metric: .duration)
+        #expect(week.thisTotal == 30 && week.thisDays == 1)
+        #expect(GymHomeLogic.cardioDays(sessions: [decoded], custom: [])[day]?.km == 2.2)
+        #expect(GymHomeLogic.cardioRenewChip(thisTotal: 30, prevTotal: 25, metric: .duration)?.value == "+5분")
     }
 
     @Test(arguments: ["recumbent_bike", "stair_climber"])
