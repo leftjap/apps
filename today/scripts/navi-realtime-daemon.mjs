@@ -7,6 +7,7 @@
  *
  * env: today/.env.local 의 SUPABASE_URL(또는 VITE_), SUPABASE_SERVICE_ROLE_KEY.
  *      Codex CLI는 ChatGPT 로그인 사용.
+ *      소연 글 메일: ~/.config/navi-daemon/gmail.json (soyoun-mail.mjs 참고). 없으면 메일만 생략.
  */
 import { createClient } from '@supabase/supabase-js';
 import { execFile } from 'node:child_process';
@@ -18,6 +19,7 @@ import path from 'node:path';
 import { selectPendingInitial, selectPendingReplies } from './navi-pending.mjs';
 import { parseVerdict, gateDecision, buildFixText } from './navi-verify.mjs';
 import { nameFor, htmlToText } from '../supabase/functions/ai-comment/logic.js';
+import { createSoyounMailer } from './soyoun-mail.mjs';
 
 const execFileP = promisify(execFile);
 const HOME = os.homedir();
@@ -56,6 +58,19 @@ const SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY;
 if (!SUPABASE_URL || !SERVICE_KEY) { log('FATAL: SUPABASE_URL / SERVICE_ROLE_KEY 누락'); process.exit(1); }
 
 fs.mkdirSync(STATE_DIR, { recursive: true });
+
+const mailer = createSoyounMailer({
+  configFile: process.env.NAVI_GMAIL_CONFIG || path.join(HOME, '.config/navi-daemon/gmail.json'),
+  stateFile: process.env.NAVI_SOYOUN_MAIL_STATE || path.join(STATE_DIR, 'soyoun-mailed.json'),
+  log,
+});
+// 소연 공유 글은 정착 대기 없이 처음 저장된 내용으로 한 번만 메일에 넣는다.
+async function mailSoyoun(rows) {
+  for (const r of rows) {
+    if (r?.kind !== 'soyoun_navi') continue;
+    try { await mailer.mail(r); } catch (e) { log(`soyoun-mail err ${r.id}: ${e.message}`); }
+  }
+}
 
 const sb = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
 const seen = new Set();       // 초기 댓글 in-flight (entry id)
@@ -271,10 +286,11 @@ async function catchUp() {
   // (구버전은 created_at > last_seen 라, 첫 시도 실패로 last_seen 이 그 글 시각까지 전진하면 영구 누락)
   const since = new Date(Date.now() - CATCHUP_WINDOW_MS).toISOString();
   const { data: entries, error } = await sb.from('today_entries')
-    .select('id,kind,created_at,is_shared,content,deleted_at')
+    .select('id,kind,title,created_at,is_shared,content,deleted_at')
     .in('kind', NAVI_KINDS).is('deleted_at', null).eq('is_shared', true)
     .gte('created_at', since).order('created_at', { ascending: true });
   if (error) { log('catchup err', error.message); return; }
+  await mailSoyoun(entries);
   const ids = entries.map((e) => e.id);
   const commented = new Set();           // 초기용: 삭제 이력 포함 클로드 댓글 있는 entry(부활 금지)
   const commentsByEntry = new Map();     // 대댓글용: 비삭제 댓글(마지막-저자 판정)
@@ -301,7 +317,17 @@ async function catchUp() {
 // CLI 단발 실행 (테스트·수동 트리거):
 //   초기 댓글: node navi-realtime-daemon.mjs --once  <entry_id> [--dry-run]
 //   대댓글:    node navi-realtime-daemon.mjs --reply <entry_id> [--dry-run]
+//   소연 메일: node navi-realtime-daemon.mjs --mail-soyoun <entry_id> [--dry-run]
 const _argv = process.argv.slice(2);
+if (_argv.includes('--mail-soyoun')) {
+  const id = _argv[_argv.indexOf('--mail-soyoun') + 1];
+  const { data: row, error } = await sb.from('today_entries')
+    .select('id,kind,title,content,is_shared,deleted_at,created_at').eq('id', id).single();
+  if (error || !row) { log(`entry ${id} 없음`); process.exit(1); }
+  const result = await mailer.mail(row, { dryRun: _argv.includes('--dry-run'), ignoreSince: true });
+  log(`--mail-soyoun ${id}: ${result}`);
+  process.exit(['sent', 'already', 'dry-run'].includes(result) ? 0 : 1);
+}
 const _onceMode = _argv.includes('--reply') ? 'reply' : (_argv.includes('--once') ? 'initial' : null);
 if (_onceMode) {
   DRY_RUN = _argv.includes('--dry-run');
@@ -319,6 +345,7 @@ sb.channel('navi-daemon')
   .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'today_entries' }, (p) => {
     log('INSERT', p.new?.id, p.new?.kind);
     schedule(p.new);
+    mailSoyoun([p.new]).catch((e) => log(`soyoun-mail err: ${e.message}`));
   })
   // 사람 댓글 INSERT 즉시 반응(대댓글). 클로드 자신의 insert 는 checkReplyForEntry 가 걸러 무한루프 방지.
   .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'today_comments' }, (p) => {

@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // Only the two external boundaries are replaced: Supabase and paid model processes.
@@ -66,6 +67,9 @@ vi.mock('node:child_process', () => {
   return { execFile: run };
 });
 
+const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'navi-mail-test-'));
+process.env.NAVI_GMAIL_CONFIG = path.join(mailDir, 'gmail.json');
+process.env.NAVI_SOYOUN_MAIL_STATE = path.join(mailDir, 'state.json');
 const BOT = 'f74a3d8a-f449-4c25-82d1-509dc70a9988';
 const originalArgv = process.argv;
 let exitSpy;
@@ -260,5 +264,53 @@ describe('daemon scheduling', () => {
     expect(state.comments).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
     expect(state.comments).toHaveLength(1);
+  });
+});
+
+describe('soyoun mail', () => {
+  let inserts;
+  beforeEach(() => {
+    fs.rmSync(process.env.NAVI_SOYOUN_MAIL_STATE, { force: true });
+    fs.writeFileSync(process.env.NAVI_GMAIL_CONFIG, JSON.stringify({ client_id: 'c', client_secret: 's', refresh_token: 'r', label_id: 'Label_1', address: 'me@example.com' }));
+    inserts = [];
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (String(url).startsWith('https://oauth2')) return { ok: true, json: async () => ({ access_token: 'a', expires_in: 3600 }) };
+      inserts.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ id: 'm' }) };
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  async function start() {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:30:00Z'));
+    fs.writeFileSync(process.env.NAVI_SOYOUN_MAIL_STATE, JSON.stringify({ since: '2026-01-01T00:00:00Z', sent: [] }));
+    onSpy = vi.spyOn(process, 'on').mockReturnValue(process);
+    process.argv = ['node', '/Users/gio_c/apps/today/scripts/navi-realtime-daemon.mjs'];
+    await import('./navi-realtime-daemon.mjs');
+    state.subscribed('SUBSCRIBED');
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  it('mails a new shared soyoun entry once on scan, without touching comments yet', async () => {
+    state.entries[0].kind = 'soyoun_navi';
+    await start();
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0].labelIds).toEqual(['Label_1']);
+    expect(state.calls).toHaveLength(0); // 자동 댓글은 여전히 1시간 정착 대기
+    state.entries[0].content = '<p>고쳐 쓴 글</p>';
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    expect(inserts).toHaveLength(1);
+  });
+  it('does not mail Gio navi entries', async () => {
+    await start();
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    expect(inserts).toHaveLength(0);
+  });
+  it('--mail-soyoun --dry-run builds the mail without sending', async () => {
+    state.entries[0].kind = 'soyoun_navi';
+    process.argv = ['node', '/Users/gio_c/apps/today/scripts/navi-realtime-daemon.mjs', '--mail-soyoun', 'entry-1', '--dry-run'];
+    await import('./navi-realtime-daemon.mjs').catch(e => { if (!/^test exit \d+$/.test(e.message)) throw e; });
+    expect(inserts).toHaveLength(0);
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(logSpy.mock.calls.map(c => c.join(' ')).join('\n')).toContain('[dry-run] soyoun-mail entry-1: [투데이 소연 새 글] 2026-01-01 일기');
   });
 });
