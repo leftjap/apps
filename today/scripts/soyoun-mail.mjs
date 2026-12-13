@@ -31,7 +31,8 @@ const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 
 export function toRawMime({ address, entryId, subject, body, date = new Date() }) {
   const mime = [
-    `From: ${address}`, `To: ${address}`,
+    // From 이 계정 본인 주소면 Gmail 이 SENT·INBOX 를 덧붙인다.
+    'From: today-soyoun@today.invalid', `To: ${address}`,
     `Subject: =?UTF-8?B?${b64(subject)}?=`,
     `Date: ${date.toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: <today-soyoun-${entryId}@today.local>`,

@@ -38,7 +38,7 @@ describe('isMailable', () => {
 describe('toRawMime', () => {
   it('encodes UTF-8 subject and body', () => {
     const mime = decodeRaw(toRawMime({ address: 'me@example.com', entryId: 'e-1', ...buildSoyounMail(entry), date: new Date('2026-12-13T00:00:00Z') }));
-    expect(mime).toMatch(/^From: me@example\.com\r\nTo: me@example\.com\r\n/);
+    expect(mime).toMatch(/^From: today-soyoun@today\.invalid\r\nTo: me@example\.com\r\n/); // 본인 주소를 From 에 두면 Gmail 이 SENT·INBOX 를 붙인다
     const subj = mime.match(/Subject: =\?UTF-8\?B\?([^?]+)\?=/)[1];
     expect(Buffer.from(subj, 'base64').toString('utf8')).toBe('[투데이 소연 새 글] 2026-12-13 오늘 산책');
     const body = mime.split('\r\n\r\n')[1];
