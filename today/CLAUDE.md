@@ -31,7 +31,7 @@
 - 운영 Supabase의 Claude 클라우드 루틴 호출 예약(`ai-navi-comment-debounce`)은 비활성화했다.
 - 검증: `pnpm test scripts/navi-realtime-daemon.test.js scripts/navi-pending.test.js scripts/navi-verify.test.js`. 게시 없는 실제 시험: `node scripts/navi-realtime-daemon.mjs --once <entry_id> --dry-run` (수동 단발만 1시간 대기 생략).
 - 자격증명은 기존 `today/.env.local`과 Codex 로그인 사용. Sol 프로세스에 DB 키를 전달하지 않음.
-- 소연 공유 글 메일(`scripts/soyoun-mail.mjs`): INSERT 와 5분 재검색에서 내용이 있는 `soyoun_navi` 공유 글을 정착 대기 없이 지오 Gmail 에 `messages.insert` 로 넣는다(라벨 `투데이-소연`만, INBOX·UNREAD 없음 → 받은편지함·알림 없음). 제목 `[투데이 소연 새 글] YYYY-MM-DD 제목`, 본문 끝 줄 `entry_id: …`. 글마다 한 번(`~/.local/state/navi-daemon/soyoun-mailed.json`, 처음 실행 시각 이전 글은 제외). 설정은 `~/.config/navi-daemon/gmail.json`(600, `scripts/soyoun-mail-auth.mjs` 로 한 번 생성, 권한 gmail.insert 하나). 없으면 메일만 생략. 시험: `node scripts/navi-realtime-daemon.mjs --mail-soyoun <entry_id> [--dry-run]`.
+- 소연 공유 글 메일(`scripts/soyoun-mail.mjs`): 5분 재검색에서 내용이 있는 `soyoun_navi` 공유 글을 자동 댓글과 같은 정착(마지막 수정 후 1시간) 뒤에 지오 Gmail 에 `messages.insert` 로 넣는다(라벨 `투데이-소연`만, INBOX·UNREAD 없음 → 받은편지함·알림 없음). 제목 `[투데이 소연 새 글] YYYY-MM-DD 제목`, 본문 끝 줄 `entry_id: …`. 글마다 한 번(`~/.local/state/navi-daemon/soyoun-mailed.json`, 처음 실행 시각 이전 글은 제외). 설정은 `~/.config/navi-daemon/gmail.json`(600, `scripts/soyoun-mail-auth.mjs` 로 한 번 생성, 권한 gmail.insert 하나). 없으면 메일만 생략. 시험: `node scripts/navi-realtime-daemon.mjs --mail-soyoun <entry_id> [--dry-run]`.
 
 ## AI 편집 데몬
 

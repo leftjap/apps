@@ -290,14 +290,18 @@ describe('soyoun mail', () => {
     state.subscribed('SUBSCRIBED');
     await vi.advanceTimersByTimeAsync(1);
   }
-  it('mails a new shared soyoun entry once on scan, without touching comments yet', async () => {
+  it('mails a shared soyoun entry once, only after one hour without edits', async () => {
     state.entries[0].kind = 'soyoun_navi';
-    await start();
+    await start(); // 마지막 수정 30분 후
+    expect(inserts).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(25 * 60 * 1000);
+    expect(inserts).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000); // 정착 1시간이 지난 다음 재검색
     expect(inserts).toHaveLength(1);
     expect(inserts[0].labelIds).toEqual(['Label_1']);
-    expect(state.calls).toHaveLength(0); // 자동 댓글은 여전히 1시간 정착 대기
     state.entries[0].content = '<p>고쳐 쓴 글</p>';
-    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    state.entries[0].updated_at = '2026-01-01T01:00:00Z';
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
     expect(inserts).toHaveLength(1);
   });
   it('does not mail Gio navi entries', async () => {

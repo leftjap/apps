@@ -64,10 +64,10 @@ const mailer = createSoyounMailer({
   stateFile: process.env.NAVI_SOYOUN_MAIL_STATE || path.join(STATE_DIR, 'soyoun-mailed.json'),
   log,
 });
-// 소연 공유 글은 정착 대기 없이 처음 저장된 내용으로 한 번만 메일에 넣는다.
+// 소연 공유 글은 자동 댓글과 같은 정착(마지막 수정 후 SETTLE_MS) 뒤에 한 번만 메일에 넣는다.
 async function mailSoyoun(rows) {
   for (const r of rows) {
-    if (r?.kind !== 'soyoun_navi') continue;
+    if (r?.kind !== 'soyoun_navi' || Date.now() - new Date(r.updated_at).getTime() < SETTLE_MS) continue;
     try { await mailer.mail(r); } catch (e) { log(`soyoun-mail err ${r.id}: ${e.message}`); }
   }
 }
@@ -286,7 +286,7 @@ async function catchUp() {
   // (구버전은 created_at > last_seen 라, 첫 시도 실패로 last_seen 이 그 글 시각까지 전진하면 영구 누락)
   const since = new Date(Date.now() - CATCHUP_WINDOW_MS).toISOString();
   const { data: entries, error } = await sb.from('today_entries')
-    .select('id,kind,title,created_at,is_shared,content,deleted_at')
+    .select('id,kind,title,created_at,updated_at,is_shared,content,deleted_at')
     .in('kind', NAVI_KINDS).is('deleted_at', null).eq('is_shared', true)
     .gte('created_at', since).order('created_at', { ascending: true });
   if (error) { log('catchup err', error.message); return; }
@@ -345,7 +345,6 @@ sb.channel('navi-daemon')
   .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'today_entries' }, (p) => {
     log('INSERT', p.new?.id, p.new?.kind);
     schedule(p.new);
-    mailSoyoun([p.new]).catch((e) => log(`soyoun-mail err: ${e.message}`));
   })
   // 사람 댓글 INSERT 즉시 반응(대댓글). 클로드 자신의 insert 는 checkReplyForEntry 가 걸러 무한루프 방지.
   .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'today_comments' }, (p) => {
