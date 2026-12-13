@@ -8,6 +8,7 @@ const entry = {
   id: 'e-1', kind: 'soyoun_navi', is_shared: true, deleted_at: null,
   title: '오늘 산책', content: '<p>공원에 갔다.</p><p>A &amp; B&nbsp;좋음</p>',
   created_at: '2026-12-12T16:30:00Z', // 서울 기준 2026-12-13
+  kind_number: 12,
 };
 
 function decodeRaw(raw) {
@@ -18,7 +19,10 @@ describe('buildSoyounMail', () => {
   it('uses the exact subject prefix, Seoul date and title; body is plain text ending with entry_id', () => {
     const m = buildSoyounMail(entry);
     expect(m.subject).toBe('[투데이 소연 새 글] 2026-12-13 오늘 산책');
-    expect(m.body).toBe('공원에 갔다.\nA & B 좋음\n\nentry_id: e-1');
+    expect(m.body).toBe('공원에 갔다.\nA & B 좋음\n\nentry_id: e-1\nlink: https://leftjap.github.io/apps/today/#/navi/soyoun/12');
+  });
+  it('omits the link line when the entry has no number yet', () => {
+    expect(buildSoyounMail({ ...entry, kind_number: null }).body).toMatch(/entry_id: e-1$/);
   });
   it('omits the title when it is empty', () => {
     expect(buildSoyounMail({ ...entry, title: '' }).subject).toBe('[투데이 소연 새 글] 2026-12-13');

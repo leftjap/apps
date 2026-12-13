@@ -11,6 +11,8 @@ import { htmlToText } from '../supabase/functions/ai-comment/logic.js';
 
 export const SUBJECT_PREFIX = '[투데이 소연 새 글] ';
 const INSERT_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages?internalDateSource=dateHeader';
+// 앱의 공유 링크와 같은 형식 (src/features/entries.js buildEntryShareUrl).
+const APP_URL = 'https://leftjap.github.io/apps/today/';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
 const plain = (html) => htmlToText(html).replace(/&nbsp;/g, ' ');
@@ -23,7 +25,8 @@ export function isMailable(e) {
 export function buildSoyounMail(e) {
   return {
     subject: `${SUBJECT_PREFIX}${seoulDate(e.created_at)} ${e.title || ''}`.trim(),
-    body: `${plain(e.content)}\n\nentry_id: ${e.id}`,
+    body: `${plain(e.content)}\n\nentry_id: ${e.id}`
+      + (e.kind_number != null ? `\nlink: ${APP_URL}#/navi/soyoun/${e.kind_number}` : ''),
   };
 }
 

@@ -286,7 +286,7 @@ async function catchUp() {
   // (구버전은 created_at > last_seen 라, 첫 시도 실패로 last_seen 이 그 글 시각까지 전진하면 영구 누락)
   const since = new Date(Date.now() - CATCHUP_WINDOW_MS).toISOString();
   const { data: entries, error } = await sb.from('today_entries')
-    .select('id,kind,title,created_at,updated_at,is_shared,content,deleted_at')
+    .select('id,kind,kind_number,title,created_at,updated_at,is_shared,content,deleted_at')
     .in('kind', NAVI_KINDS).is('deleted_at', null).eq('is_shared', true)
     .gte('created_at', since).order('created_at', { ascending: true });
   if (error) { log('catchup err', error.message); return; }
@@ -322,7 +322,7 @@ const _argv = process.argv.slice(2);
 if (_argv.includes('--mail-soyoun')) {
   const id = _argv[_argv.indexOf('--mail-soyoun') + 1];
   const { data: row, error } = await sb.from('today_entries')
-    .select('id,kind,title,content,is_shared,deleted_at,created_at').eq('id', id).single();
+    .select('id,kind,kind_number,title,content,is_shared,deleted_at,created_at').eq('id', id).single();
   if (error || !row) { log(`entry ${id} 없음`); process.exit(1); }
   const result = await mailer.mail(row, { dryRun: _argv.includes('--dry-run'), ignoreSince: true });
   log(`--mail-soyoun ${id}: ${result}`);
