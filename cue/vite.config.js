@@ -11,6 +11,8 @@ export default defineConfig({
   publicDir: 'public',
   base: BASE,
   test: {
+    // bare `vitest` 가 watch 모드로 멈추지 않게 한다. watch 는 `pnpm test:watch`.
+    watch: false,
     environment: 'node',
     exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**'],
   },

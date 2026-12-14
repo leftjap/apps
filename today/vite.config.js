@@ -20,6 +20,8 @@ export default defineConfig({
     __BUILD_ID__: JSON.stringify(BUILD_ID),
   },
   test: {
+    // bare `vitest` 가 watch 모드로 멈추지 않게 한다. watch 는 `pnpm test:watch`.
+    watch: false,
     exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**'],
   },
   build: {

@@ -11,6 +11,8 @@ export default defineConfig({
   base: BASE,
   // vitest 가 e2e/*.spec.js (playwright) 까지 로드 시 충돌 → 명시 exclude (Wave 11.7).
   test: {
+    // bare `vitest` 가 watch 모드로 멈추지 않게 한다. watch 는 `pnpm test:watch`.
+    watch: false,
     exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**'],
   },
   build: {
