@@ -47,3 +47,5 @@
 디버그 Chrome 이 **상주하는 동안 실 Chrome 의 site 틱은 폐기(결측)** 된다 — 조작은 막지만 기록은 빈다.
 현재 방어는 "사용 후 사람이 종료"에 의존하므로, 세션이 또 안 끄면 **결측은 재발**한다(오염은 재발 안 함).
 데몬은 Chrome 이 전면인 틱에만 CDP 스캔을 하므로 "유휴 디버그 Chrome 자동 종료"는 별도 구현이 필요.
+
+**2026-12-14 자동 종료 추가**: `~/.claude/hooks/ensure-debug-chrome.sh` 가 chrome-devtools 도구 호출마다 `~/.local/state/debug-chrome/last-used` 를 갱신하고, launchd `com.gio.debug-chrome-idle`(5분 간격, `~/.claude/scripts/debug-chrome-idle.sh`)이 20분 넘게 쓰지 않은 **헤드리스** 디버그 Chrome 을 끈다. 창 있는 방식(`--headed`)은 끄지 않는다. 다음 도구 호출 때 훅이 다시 띄운다.
