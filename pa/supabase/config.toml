@@ -1,0 +1,2 @@
+[functions.pa-coach]
+verify_jwt = false

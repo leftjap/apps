@@ -1,0 +1,18 @@
+import { createHandler, createSupabaseStore } from './handler.ts';
+
+const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const store = createSupabaseStore(supabaseUrl, serviceKey);
+
+const handler = createHandler({
+  store,
+  env: {
+    PA_ACCESS_PIN: Deno.env.get('PA_ACCESS_PIN'),
+    PA_TOKEN_SECRET: Deno.env.get('PA_TOKEN_SECRET'),
+    GEMINI_API_KEY: Deno.env.get('GEMINI_API_KEY'),
+    GEMINI_MODEL_PRO: Deno.env.get('GEMINI_MODEL_PRO'),
+    GEMINI_MODEL_FLASH: Deno.env.get('GEMINI_MODEL_FLASH'),
+  },
+});
+
+Deno.serve(handler);

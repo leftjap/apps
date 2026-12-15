@@ -1,0 +1,802 @@
+import { constantTimeEqual, signToken, verifyToken } from './auth.ts';
+import {
+  buildGeminiPayload,
+  callGeminiEvaluation,
+  isValidWavHeader,
+  MAX_SINGLE_AUDIO_BYTES,
+  type RubricSpec,
+  sanitizeSegments,
+  validateAudioSizes,
+} from './gemini.ts';
+
+export interface AuthAttemptResult {
+  allowed: boolean;
+  fail_count: number;
+  locked_until: string | null;
+}
+
+export interface ScriptAttemptStat {
+  script_id: string;
+  attempt_count: number;
+  latest_attempt_id: string;
+  latest_status: string;
+  latest_total_score: number | null;
+  latest_created_at: string;
+}
+
+export interface AttemptUpdateFilter {
+  status?: string;
+  notStatus?: string;
+  updatedBefore?: string;
+}
+
+export interface PaStore {
+  beginAuthAttempt(key: string, maxFails: number, lockMinutes: number): Promise<AuthAttemptResult>;
+  resetAuthGuard(key: string): Promise<void>;
+  listRubrics(): Promise<RubricSpec[]>;
+  getRubric(lang: string): Promise<RubricSpec | null>;
+  updateRubricTarget(lang: string, targetScore: number): Promise<RubricSpec | null>;
+  listScripts(): Promise<any[]>;
+  getScriptAttemptStats(): Promise<ScriptAttemptStat[]>;
+  getScript(id: string): Promise<any | null>;
+  insertScript(row: any): Promise<any>;
+  updateScript(id: string, patch: any): Promise<any | null>;
+  deleteScript(id: string): Promise<boolean>;
+  listAttempts(scriptId?: string): Promise<any[]>;
+  listAllAttemptPathsForScript(scriptId: string): Promise<string[]>;
+  getAttempt(id: string): Promise<any | null>;
+  insertAttempt(row: any): Promise<any>;
+  updateAttempt(id: string, patch: any): Promise<any | null>;
+  updateAttemptIf(id: string, filter: AttemptUpdateFilter, patch: any): Promise<any | null>;
+  deleteAttempt(id: string): Promise<boolean>;
+  uploadObject(path: string, bytes: Uint8Array, contentType: string): Promise<void>;
+  downloadObject(path: string): Promise<Uint8Array | null>;
+  removeObjects(paths: string[]): Promise<void>;
+  signObjectUrl(path: string, expiresInSec?: number): Promise<string>;
+}
+
+const ALLOWED_ORIGIN_RE = /^(https:\/\/leftjap\.github\.io|http:\/\/localhost:\d+|http:\/\/127\.0\.0\.1:\d+)$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ALLOWED_PLAY_MIMES: Record<string, string> = {
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/mp4': 'm4a',
+  'audio/m4a': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/mpeg': 'mp3',
+};
+const AUTH_KEY = 'global';
+const MAX_FAILS = 5;
+const LOCK_MINUTES = 10;
+const STALE_PENDING_MS = 180_000; // 3 minutes
+
+function corsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('origin') ?? '';
+  const allow = ALLOWED_ORIGIN_RE.test(origin) ? origin : 'https://leftjap.github.io';
+  return {
+    'Access-Control-Allow-Origin': allow,
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'authorization, content-type',
+    'Vary': 'Origin',
+  };
+}
+
+function jsonRes(req: Request, status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders(req), 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function getSubPath(url: URL): string {
+  const m = url.pathname.match(/\/pa-coach(\/.*)?$/);
+  const p = m ? (m[1] || '/') : url.pathname;
+  return p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p;
+}
+
+function safeJsonParse(raw: FormDataEntryValue | null, fallback: any = {}) {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function sanitizeMetrics(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object') return {};
+  const r = raw as Record<string, unknown>;
+  const numKeys = [
+    'durationSec',
+    'trimmedDurationSec',
+    'trimStartSec',
+    'trimEndSec',
+    'speechRatio',
+    'pauseCount',
+    'avgPauseSec',
+    'maxPauseSec',
+    'endingDropDb',
+  ];
+  const out: Record<string, unknown> = {};
+  for (const k of numKeys) {
+    const v = Number(r[k]);
+    if (Number.isFinite(v)) out[k] = Number(v.toFixed(2));
+  }
+  if (Array.isArray(r.pauses)) {
+    out.pauses = r.pauses
+      .slice(0, 120)
+      .filter((p: any) => p && Number.isFinite(Number(p.startSec)) && Number.isFinite(Number(p.endSec)))
+      .map((p: any) => ({
+        startSec: Number(Number(p.startSec).toFixed(2)),
+        endSec: Number(Number(p.endSec).toFixed(2)),
+        durationSec: Number(Math.max(0, Number(p.durationSec ?? (Number(p.endSec) - Number(p.startSec)))).toFixed(2)),
+      }));
+  }
+  if (Array.isArray(r.rmsTimeline)) {
+    out.rmsTimeline = r.rmsTimeline
+      .slice(0, 120)
+      .map((v: unknown) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Number(Math.max(0, Math.min(1, n)).toFixed(3)) : 0;
+      });
+  }
+  return out;
+}
+
+function firstRow<T>(data: unknown): T | null {
+  if (Array.isArray(data)) return (data[0] as T) ?? null;
+  if (data && typeof data === 'object') return data as T;
+  return null;
+}
+
+function isStalePending(attempt: any, nowMs = Date.now()): boolean {
+  if (attempt?.status !== 'pending') return false;
+  const ts = new Date(attempt.updated_at ?? attempt.created_at ?? 0).getTime();
+  return Number.isFinite(ts) && nowMs - ts > STALE_PENDING_MS;
+}
+
+export function createSupabaseStore(supabaseUrl: string, serviceKey: string): PaStore {
+  const baseHeaders = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+  };
+
+  async function rest(path: string, init: RequestInit = {}) {
+    const res = await fetch(`${supabaseUrl}${path}`, {
+      ...init,
+      headers: { ...baseHeaders, ...(init.headers || {}) },
+    });
+    if (!res.ok) {
+      const t = await res.text();
+      throw new Error(`Supabase ${init.method ?? 'GET'} ${path} -> ${res.status}: ${t.slice(0, 300)}`);
+    }
+    return res;
+  }
+
+  return {
+    async beginAuthAttempt(key, maxFails, lockMinutes) {
+      const res = await rest('/rest/v1/rpc/pa_begin_auth_attempt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_key: key, p_max_fails: maxFails, p_lock_minutes: lockMinutes }),
+      });
+      const row = firstRow<AuthAttemptResult>(await res.json());
+      return row ?? { allowed: false, fail_count: maxFails, locked_until: new Date(Date.now() + lockMinutes * 60_000).toISOString() };
+    },
+    async resetAuthGuard(key) {
+      await rest('/rest/v1/rpc/pa_reset_auth_guard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_key: key }),
+      });
+    },
+    async listRubrics() {
+      const res = await rest('/rest/v1/pa_rubrics?select=*&order=lang.asc');
+      return await res.json();
+    },
+    async getRubric(lang) {
+      const res = await rest(`/rest/v1/pa_rubrics?lang=eq.${encodeURIComponent(lang)}&select=*`);
+      return firstRow<RubricSpec>(await res.json());
+    },
+    async updateRubricTarget(lang, targetScore) {
+      const res = await rest(`/rest/v1/pa_rubrics?lang=eq.${encodeURIComponent(lang)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: JSON.stringify({ target_score: targetScore }),
+      });
+      return firstRow<RubricSpec>(await res.json());
+    },
+    async listScripts() {
+      const res = await rest('/rest/v1/pa_scripts?select=*&order=lang.asc,created_at.asc');
+      return await res.json();
+    },
+    async getScriptAttemptStats() {
+      const res = await rest('/rest/v1/rpc/pa_script_attempt_stats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    },
+    async getScript(id) {
+      const res = await rest(`/rest/v1/pa_scripts?id=eq.${encodeURIComponent(id)}&select=*`);
+      return firstRow<any>(await res.json());
+    },
+    async insertScript(row) {
+      const res = await rest('/rest/v1/pa_scripts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: JSON.stringify([row]),
+      });
+      return firstRow<any>(await res.json());
+    },
+    async updateScript(id, patch) {
+      const res = await rest(`/rest/v1/pa_scripts?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: JSON.stringify(patch),
+      });
+      return firstRow<any>(await res.json());
+    },
+    async deleteScript(id) {
+      await rest(`/rest/v1/pa_scripts?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+      return true;
+    },
+    async listAttempts(scriptId) {
+      const filter = scriptId ? `script_id=eq.${encodeURIComponent(scriptId)}&` : '';
+      const res = await rest(`/rest/v1/pa_attempts?${filter}select=*&order=created_at.desc&limit=50`);
+      return await res.json();
+    },
+    async listAllAttemptPathsForScript(scriptId) {
+      const res = await rest(`/rest/v1/pa_attempts?script_id=eq.${encodeURIComponent(scriptId)}&select=user_wav_path`);
+      const rows = await res.json();
+      return Array.isArray(rows) ? rows.map((r: any) => r.user_wav_path).filter(Boolean) : [];
+    },
+    async getAttempt(id) {
+      const res = await rest(`/rest/v1/pa_attempts?id=eq.${encodeURIComponent(id)}&select=*`);
+      return firstRow<any>(await res.json());
+    },
+    async insertAttempt(row) {
+      const res = await rest('/rest/v1/pa_attempts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: JSON.stringify([row]),
+      });
+      return firstRow<any>(await res.json());
+    },
+    async updateAttempt(id, patch) {
+      const res = await rest(`/rest/v1/pa_attempts?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: JSON.stringify(patch),
+      });
+      return firstRow<any>(await res.json());
+    },
+    async updateAttemptIf(id, filter, patch) {
+      const params = [`id=eq.${encodeURIComponent(id)}`];
+      if (filter.status) params.push(`status=eq.${encodeURIComponent(filter.status)}`);
+      if (filter.notStatus) params.push(`status=neq.${encodeURIComponent(filter.notStatus)}`);
+      if (filter.updatedBefore) params.push(`updated_at=lt.${encodeURIComponent(filter.updatedBefore)}`);
+      const res = await rest(`/rest/v1/pa_attempts?${params.join('&')}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: JSON.stringify(patch),
+      });
+      return firstRow<any>(await res.json());
+    },
+    async deleteAttempt(id) {
+      await rest(`/rest/v1/pa_attempts?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+      return true;
+    },
+    async uploadObject(path, bytes, contentType) {
+      const bodyBytes = new Uint8Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+      await rest(`/storage/v1/object/pa-coach/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': contentType, 'x-upsert': 'true' },
+        body: bodyBytes,
+      });
+    },
+    async downloadObject(path) {
+      const res = await fetch(`${supabaseUrl}/storage/v1/object/pa-coach/${path}`, { headers: baseHeaders });
+      if (res.status === 404) return null;
+      if (res.status === 400) {
+        const text = await res.text().catch(() => '');
+        if (text.includes('404') || text.toLowerCase().includes('not found')) return null;
+        throw new Error(`Storage download ${path} -> 400: ${text.slice(0, 200)}`);
+      }
+      if (!res.ok) throw new Error(`Storage download ${path} -> ${res.status}`);
+      return new Uint8Array(await res.arrayBuffer());
+    },
+    async removeObjects(paths) {
+      if (!paths.length) return;
+      await rest('/storage/v1/object/pa-coach', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prefixes: paths }),
+      });
+    },
+    async signObjectUrl(path, expiresInSec = 3600) {
+      const res = await rest(`/storage/v1/object/sign/pa-coach/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expiresIn: expiresInSec }),
+      });
+      const data = await res.json();
+      const signedPath = String(data.signedURL ?? '');
+      if (!signedPath) return '';
+      return signedPath.startsWith('http') ? signedPath : `${supabaseUrl}/storage/v1${signedPath}`;
+    },
+  };
+}
+
+export function createHandler(deps: {
+  store: PaStore;
+  env: Record<string, string | undefined>;
+  fetchFn?: typeof fetch;
+  waitUntil?: (p: Promise<unknown>) => void;
+  retryDelayMs?: number;
+}) {
+  const { store, env } = deps;
+  const fetchFn = deps.fetchFn ?? fetch;
+  const waitUntil = deps.waitUntil ?? ((p: Promise<unknown>) => {
+    const rt = (globalThis as any).EdgeRuntime;
+    if (rt && typeof rt.waitUntil === 'function') rt.waitUntil(p);
+    else p.catch((e) => console.error('bg evaluation error:', e));
+  });
+
+  function resolveModelId(mode: string): string {
+    if (mode === 'flash') return env.GEMINI_MODEL_FLASH || 'gemini-2.5-flash';
+    return env.GEMINI_MODEL_PRO || 'gemini-2.5-pro';
+  }
+
+  async function normalizeStaleAttempt(attempt: any): Promise<any> {
+    if (!isStalePending(attempt)) return attempt;
+    const msg = '평가 시간이 초과되었습니다. 다시 시도해 주세요.';
+    const cutoffIso = new Date(Date.now() - STALE_PENDING_MS).toISOString();
+    try {
+      const updated = await store.updateAttemptIf(
+        attempt.id,
+        { status: 'pending', updatedBefore: cutoffIso },
+        { status: 'error', error_message: msg, updated_at: new Date().toISOString() },
+      );
+      if (updated) return updated;
+      // Row may have just transitioned to 'done' in background — return latest state instead of overwriting
+      return (await store.getAttempt(attempt.id)) ?? attempt;
+    } catch {
+      return attempt;
+    }
+  }
+
+  function scheduleAiEval(
+    attempt: any,
+    script: any,
+    mode: string,
+    preloaded?: { modelWav?: Uint8Array; userWav?: Uint8Array },
+  ) {
+    const apiKey = env.GEMINI_API_KEY;
+    if (!apiKey) return;
+    const modelId = resolveModelId(mode);
+    const job = (async () => {
+      try {
+        const [modelWav, userWav, rubricSpec] = await Promise.all([
+          preloaded?.modelWav ? Promise.resolve(preloaded.modelWav) : store.downloadObject(script.model_wav_path),
+          preloaded?.userWav ? Promise.resolve(preloaded.userWav) : store.downloadObject(attempt.user_wav_path),
+          store.getRubric(script.lang),
+        ]);
+        if (!modelWav || !userWav) throw new Error('모델 또는 녹음 WAV 파일을 불러올 수 없습니다.');
+        if (!rubricSpec) throw new Error(`채점표를 찾을 수 없습니다: ${script.lang}`);
+        const sizeCheck = validateAudioSizes(modelWav.byteLength, userWav.byteLength);
+        if (!sizeCheck.ok) throw new Error(sizeCheck.error);
+
+        const segments = sanitizeSegments(script.segments);
+        const payload = buildGeminiPayload({
+          modelWav,
+          userWav,
+          scriptText: script.script_text,
+          segments,
+          lang: script.lang,
+          rubricSpec,
+          modelMetrics: script.model_metrics ?? {},
+          clientMetrics: attempt.client_metrics ?? {},
+        });
+        const result = await callGeminiEvaluation(
+          {
+            apiKey,
+            modelId,
+            payload,
+            rubricSpec,
+            segmentCount: segments.length,
+            userDurationSec: Number(attempt.duration_sec ?? 0),
+            retryDelayMs: deps.retryDelayMs,
+          },
+          fetchFn,
+        );
+        await store.updateAttemptIf(
+          attempt.id,
+          { status: 'pending' },
+          {
+            status: 'done',
+            error_message: null,
+            total_score: result.totalScore,
+            rubric: result.rubric,
+            feedback: result.feedback,
+            ai_model: modelId,
+            updated_at: new Date().toISOString(),
+          },
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        try {
+          await store.updateAttemptIf(
+            attempt.id,
+            { status: 'pending' },
+            {
+              status: 'error',
+              error_message: msg.slice(0, 500),
+              ai_model: modelId,
+              updated_at: new Date().toISOString(),
+            },
+          );
+        } catch (updateErr) {
+          console.error('Failed to persist attempt error:', updateErr);
+        }
+      }
+    })();
+    waitUntil(job);
+  }
+
+  return async function handle(req: Request): Promise<Response> {
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(req) });
+    }
+
+    const pinSecret = env.PA_ACCESS_PIN ?? '';
+    const tokenSecret = env.PA_TOKEN_SECRET ?? '';
+    if (!pinSecret || !tokenSecret) {
+      return jsonRes(req, 500, { error: '서버 인증 설정이 완료되지 않았습니다.' });
+    }
+
+    const url = new URL(req.url);
+    const path = getSubPath(url);
+    const aiEnabled = Boolean(env.GEMINI_API_KEY);
+
+    try {
+      // 1. POST /verify (atomic pre-check -> constant-time PIN compare -> reset on success)
+      if (req.method === 'POST' && path === '/verify') {
+        const body = await req.json().catch(() => ({}));
+        const pin = typeof body?.pin === 'string' ? body.pin.trim() : '';
+
+        const guard = await store.beginAuthAttempt(AUTH_KEY, MAX_FAILS, LOCK_MINUTES);
+        if (!guard.allowed) {
+          const lockedMs = guard.locked_until ? new Date(guard.locked_until).getTime() : Date.now() + LOCK_MINUTES * 60_000;
+          const retryAfterSec = Math.max(1, Math.ceil((lockedMs - Date.now()) / 1000));
+          return jsonRes(req, 429, {
+            error: `접속 코드 입력 제한 초과. ${Math.ceil(retryAfterSec / 60)}분 후 다시 시도하세요.`,
+            retryAfterSec,
+          });
+        }
+
+        if (!pin || !(await constantTimeEqual(pin, pinSecret))) {
+          if (guard.locked_until && new Date(guard.locked_until).getTime() > Date.now()) {
+            const retryAfterSec = Math.max(1, Math.ceil((new Date(guard.locked_until).getTime() - Date.now()) / 1000));
+            return jsonRes(req, 429, {
+              error: `접속 코드를 ${MAX_FAILS}회 잘못 입력해 10분간 잠겼습니다.`,
+              retryAfterSec,
+            });
+          }
+          const remain = Math.max(0, MAX_FAILS - guard.fail_count);
+          return jsonRes(req, 401, { error: `접속 코드가 일치하지 않습니다. (남은 시도 ${remain}회)` });
+        }
+
+        await store.resetAuthGuard(AUTH_KEY);
+        const [{ token, expiresAt }, rubrics] = await Promise.all([
+          signToken(tokenSecret, 30),
+          store.listRubrics(),
+        ]);
+        return jsonRes(req, 200, { ok: true, token, expiresAt, rubrics, aiEnabled });
+      }
+
+      // 2. Bearer token authentication for all other endpoints
+      const auth = req.headers.get('authorization') ?? '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+      if (!(await verifyToken(token, tokenSecret))) {
+        return jsonRes(req, 401, { error: '인증이 만료되었거나 유효하지 않습니다. 다시 접속 코드를 입력해 주세요.' });
+      }
+
+      // 3. GET /scripts
+      if (req.method === 'GET' && path === '/scripts') {
+        const [scripts, rubrics, stats] = await Promise.all([
+          store.listScripts(),
+          store.listRubrics(),
+          store.getScriptAttemptStats(),
+        ]);
+        const statByScript = new Map<string, ScriptAttemptStat>();
+        for (const st of stats) statByScript.set(st.script_id, st);
+
+        const enriched = await Promise.all(
+          scripts.map(async (s) => {
+            const st = statByScript.get(s.id);
+            return {
+              ...s,
+              model_audio_url: await store.signObjectUrl(s.model_audio_path),
+              attempt_count: st ? Number(st.attempt_count) : 0,
+              latest_attempt: st
+                ? {
+                    id: st.latest_attempt_id,
+                    status: st.latest_status,
+                    total_score: st.latest_total_score,
+                    created_at: st.latest_created_at,
+                  }
+                : null,
+            };
+          }),
+        );
+        return jsonRes(req, 200, { scripts: enriched, rubrics, aiEnabled });
+      }
+
+      // 4. POST /scripts (add new Korean/English script + model audio)
+      if (req.method === 'POST' && path === '/scripts') {
+        const fd = await req.formData();
+        const title = String(fd.get('title') ?? '').trim().slice(0, 120);
+        const lang = String(fd.get('lang') ?? '').trim();
+        const category = String(fd.get('category') ?? '').trim().slice(0, 60);
+        const scriptText = String(fd.get('script_text') ?? '').trim().slice(0, 10_000);
+        const wavFile = fd.get('wav') ?? fd.get('audio');
+        const playbackFile = fd.get('audio') ?? wavFile;
+
+        if (!title || !scriptText || (lang !== 'en' && lang !== 'ko')) {
+          return jsonRes(req, 400, { error: '제목, 언어(en/ko), 대본 텍스트를 모두 입력해 주세요.' });
+        }
+        if (!(wavFile instanceof File) || !(playbackFile instanceof File)) {
+          return jsonRes(req, 400, { error: '모델 음원 파일이 필요합니다.' });
+        }
+        const wavBytes = new Uint8Array(await wavFile.arrayBuffer());
+        const playBytes = playbackFile === wavFile ? wavBytes : new Uint8Array(await playbackFile.arrayBuffer());
+        if (wavBytes.byteLength > MAX_SINGLE_AUDIO_BYTES || playBytes.byteLength > MAX_SINGLE_AUDIO_BYTES) {
+          return jsonRes(req, 413, { error: '모델 음원은 6MB 이하만 업로드할 수 있습니다.' });
+        }
+        if (!isValidWavHeader(wavBytes)) {
+          return jsonRes(req, 400, { error: 'PCM WAV 변환 파일 형식이 올바르지 않습니다.' });
+        }
+
+        const rawMime = (playbackFile.type || 'audio/wav').toLowerCase().split(';')[0].trim();
+        const playMime = rawMime in ALLOWED_PLAY_MIMES ? rawMime : 'audio/wav';
+        const playExt = ALLOWED_PLAY_MIMES[playMime] ?? 'wav';
+
+        const id = crypto.randomUUID();
+        const modelAudioPath = `models/${id}.${playExt}`;
+        const modelWavPath = `models/${id}.wav`;
+
+        await store.uploadObject(modelWavPath, wavBytes, 'audio/wav');
+        if (modelAudioPath !== modelWavPath) {
+          await store.uploadObject(modelAudioPath, playBytes, playMime);
+        }
+
+        const modelMetrics = sanitizeMetrics(safeJsonParse(fd.get('model_metrics'), {}));
+        const segments = sanitizeSegments(safeJsonParse(fd.get('segments'), []));
+        const durationSec = Number(modelMetrics?.durationSec ?? 0);
+
+        const script = await store.insertScript({
+          id,
+          title,
+          lang,
+          category,
+          script_text: scriptText,
+          segments,
+          model_audio_path: modelAudioPath,
+          model_audio_mime: playMime,
+          model_wav_path: modelWavPath,
+          model_duration_sec: Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0,
+          model_metrics: modelMetrics,
+        });
+        return jsonRes(req, 201, {
+          script: { ...script, model_audio_url: await store.signObjectUrl(script.model_audio_path) },
+        });
+      }
+
+      // 5. PATCH /scripts/:id & DELETE /scripts/:id
+      const scriptMatch = path.match(/^\/scripts\/([^/]+)$/);
+      if (scriptMatch && UUID_RE.test(scriptMatch[1])) {
+        const scriptId = scriptMatch[1];
+        if (req.method === 'PATCH') {
+          const body = await req.json().catch(() => ({}));
+          const patch: Record<string, unknown> = {};
+          if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim().slice(0, 120);
+          if (typeof body.category === 'string') patch.category = body.category.trim().slice(0, 60);
+          if (typeof body.script_text === 'string' && body.script_text.trim()) {
+            patch.script_text = body.script_text.trim().slice(0, 10_000);
+          }
+          if (Array.isArray(body.segments)) patch.segments = sanitizeSegments(body.segments);
+          const updated = await store.updateScript(scriptId, patch);
+          if (!updated) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
+          return jsonRes(req, 200, { script: updated });
+        }
+        if (req.method === 'DELETE') {
+          const cur = await store.getScript(scriptId);
+          if (!cur) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
+          const attemptPaths = await store.listAllAttemptPathsForScript(scriptId);
+          const toDelete = Array.from(
+            new Set([cur.model_audio_path, cur.model_wav_path, ...attemptPaths].filter(Boolean)),
+          );
+          await store.deleteScript(scriptId);
+          await store.removeObjects(toDelete).catch(() => {});
+          return jsonRes(req, 200, { ok: true });
+        }
+      }
+
+      // 6. PATCH /rubrics/:lang (personal target score update)
+      const rubricMatch = path.match(/^\/rubrics\/(en|ko)$/);
+      if (req.method === 'PATCH' && rubricMatch) {
+        const body = await req.json().catch(() => ({}));
+        const target = Number(body?.target_score);
+        if (!Number.isFinite(target) || target < 50 || target > 100) {
+          return jsonRes(req, 400, { error: '목표 점수는 50~100 사이여야 합니다.' });
+        }
+        const rubric = await store.updateRubricTarget(rubricMatch[1], target);
+        if (!rubric) return jsonRes(req, 404, { error: '채점표를 찾을 수 없습니다.' });
+        return jsonRes(req, 200, { rubric });
+      }
+
+      // 7. POST /evaluate
+      if (req.method === 'POST' && path === '/evaluate') {
+        const fd = await req.formData();
+        const scriptId = String(fd.get('script_id') ?? '').trim();
+        const mode = String(fd.get('mode') ?? 'pro').trim() === 'flash' ? 'flash' : 'pro';
+        const audio = fd.get('audio');
+        if (!UUID_RE.test(scriptId)) return jsonRes(req, 400, { error: '유효한 script_id가 아닙니다.' });
+        if (!(audio instanceof File)) return jsonRes(req, 400, { error: '녹음 WAV 파일이 필요합니다.' });
+
+        const userWav = new Uint8Array(await audio.arrayBuffer());
+        if (userWav.byteLength > MAX_SINGLE_AUDIO_BYTES) {
+          return jsonRes(req, 413, { error: '녹음 파일이 6MB를 초과했습니다. 2분 30초 이내로 녹음해 주세요.' });
+        }
+        if (!isValidWavHeader(userWav)) {
+          return jsonRes(req, 400, { error: 'PCM WAV 파일만 평가할 수 있습니다.' });
+        }
+
+        const script = await store.getScript(scriptId);
+        if (!script) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
+
+        let preloadedModelWav: Uint8Array | undefined;
+        if (aiEnabled) {
+          const modelWav = await store.downloadObject(script.model_wav_path);
+          if (!modelWav) return jsonRes(req, 500, { error: '모델 WAV 파일을 찾을 수 없습니다.' });
+          const sizeCheck = validateAudioSizes(modelWav.byteLength, userWav.byteLength);
+          if (!sizeCheck.ok) return jsonRes(req, 413, { error: sizeCheck.error });
+          preloadedModelWav = modelWav;
+        }
+
+        const attemptId = crypto.randomUUID();
+        const userWavPath = `attempts/${scriptId}/${attemptId}.wav`;
+        await store.uploadObject(userWavPath, userWav, 'audio/wav');
+
+        const clientMetrics = sanitizeMetrics(safeJsonParse(fd.get('client_metrics'), {}));
+        const durationSec = Number(clientMetrics?.durationSec ?? 0);
+        const status = aiEnabled ? 'pending' : 'acoustic_only';
+
+        const attempt = await store.insertAttempt({
+          id: attemptId,
+          script_id: scriptId,
+          status,
+          error_message: null,
+          user_wav_path: userWavPath,
+          duration_sec: Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0,
+          client_metrics: clientMetrics,
+          total_score: null,
+          rubric: null,
+          feedback: null,
+          ai_model: aiEnabled ? resolveModelId(mode) : null,
+        });
+
+        if (aiEnabled) {
+          scheduleAiEval(attempt, script, mode, { modelWav: preloadedModelWav, userWav });
+        }
+
+        const userAudioUrl = await store.signObjectUrl(userWavPath);
+        return jsonRes(req, 200, {
+          attempt_id: attempt.id,
+          status,
+          aiEnabled,
+          attempt: { ...attempt, user_audio_url: userAudioUrl },
+        });
+      }
+
+      // 8. POST /attempts/:id/re-evaluate
+      const reEvalMatch = path.match(/^\/attempts\/([^/]+)\/re-evaluate$/);
+      if (req.method === 'POST' && reEvalMatch && UUID_RE.test(reEvalMatch[1])) {
+        const attemptId = reEvalMatch[1];
+        const rawAttempt = await store.getAttempt(attemptId);
+        if (!rawAttempt) return jsonRes(req, 404, { error: '연습 기록을 찾을 수 없습니다.' });
+        const attempt = await normalizeStaleAttempt(rawAttempt);
+
+        if (!aiEnabled) {
+          return jsonRes(req, 503, {
+            attempt_id: attempt.id,
+            status: attempt.status,
+            aiEnabled: false,
+            error: 'AI API 키가 아직 연결되지 않았습니다. API 키 설정 후 다시 실행해 주세요.',
+          });
+        }
+        if (attempt.status === 'pending') {
+          return jsonRes(req, 409, {
+            attempt_id: attempt.id,
+            status: 'pending',
+            error: '이미 AI 평가가 진행 중입니다. 잠시 후 결과를 확인해 주세요.',
+          });
+        }
+
+        const script = await store.getScript(attempt.script_id);
+        if (!script) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
+        const body = await req.json().catch(() => ({}));
+        const mode = body?.mode === 'flash' ? 'flash' : 'pro';
+
+        const updated = await store.updateAttemptIf(
+          attemptId,
+          { notStatus: 'pending' },
+          {
+            status: 'pending',
+            error_message: null,
+            total_score: null,
+            rubric: null,
+            feedback: null,
+            ai_model: resolveModelId(mode),
+            updated_at: new Date().toISOString(),
+          },
+        );
+        if (!updated) {
+          return jsonRes(req, 409, {
+            attempt_id: attemptId,
+            status: 'pending',
+            error: '이미 AI 평가가 진행 중입니다. 잠시 후 결과를 확인해 주세요.',
+          });
+        }
+        scheduleAiEval(updated, script, mode);
+        return jsonRes(req, 200, { attempt_id: attemptId, status: 'pending', aiEnabled: true });
+      }
+
+      // 9. GET /attempts & GET /attempts/:id & DELETE /attempts/:id
+      if (req.method === 'GET' && path === '/attempts') {
+        const scriptId = url.searchParams.get('script_id') ?? undefined;
+        if (scriptId && !UUID_RE.test(scriptId)) {
+          return jsonRes(req, 400, { error: '유효한 script_id가 아닙니다.' });
+        }
+        const rows = await store.listAttempts(scriptId);
+        const withUrls = await Promise.all(
+          rows.map(async (raw) => {
+            const a = await normalizeStaleAttempt(raw);
+            return { ...a, user_audio_url: await store.signObjectUrl(a.user_wav_path) };
+          }),
+        );
+        return jsonRes(req, 200, { attempts: withUrls, aiEnabled });
+      }
+
+      const attemptMatch = path.match(/^\/attempts\/([^/]+)$/);
+      if (attemptMatch && UUID_RE.test(attemptMatch[1])) {
+        const attemptId = attemptMatch[1];
+        if (req.method === 'GET') {
+          const raw = await store.getAttempt(attemptId);
+          if (!raw) return jsonRes(req, 404, { error: '연습 기록을 찾을 수 없습니다.' });
+          const row = await normalizeStaleAttempt(raw);
+          return jsonRes(req, 200, {
+            attempt: { ...row, user_audio_url: await store.signObjectUrl(row.user_wav_path) },
+            aiEnabled,
+          });
+        }
+        if (req.method === 'DELETE') {
+          const cur = await store.getAttempt(attemptId);
+          if (!cur) return jsonRes(req, 404, { error: '연습 기록을 찾을 수 없습니다.' });
+          await store.deleteAttempt(attemptId);
+          if (cur.user_wav_path) await store.removeObjects([cur.user_wav_path]).catch(() => {});
+          return jsonRes(req, 200, { ok: true });
+        }
+      }
+
+      return jsonRes(req, 404, { error: 'Not found' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('pa-coach error:', msg);
+      return jsonRes(req, 500, { error: '서버 처리 중 오류가 발생했습니다.' });
+    }
+  };
+}
