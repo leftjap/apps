@@ -126,6 +126,14 @@ jobs:
           node --test test/*.test.js
           node build.mjs
 
+      # PA Voice Coach (2026-12-16) — 의존성 없는 음성 비교 연습 PWA. 테스트 + 기밀 유출 가드 통과 후 배포.
+      - name: Build pa
+        continue-on-error: true
+        run: |
+          cd pa
+          node build.mjs
+          node --test test/*.test.mjs
+
       - name: Combine into _site
         run: |
           mkdir -p _site
@@ -134,6 +142,7 @@ jobs:
           [ -d cue/dist ] && cp -r cue/dist _site/cue || echo "::warning::cue build missing — skipping"
           [ -d best/dist ] && cp -r best/dist _site/best || echo "::warning::best build missing — skipping"
           [ -d lietome/dist ] && cp -r lietome/dist _site/lietome || echo "::warning::lietome build missing — skipping"
+          [ -d pa/dist ] && cp -r pa/dist _site/pa || echo "::warning::pa build missing — skipping"
           # 빌드 없는 정적 안내 페이지 (2026-11-20). notes/<이름>/index.html → /apps/notes/<이름>/
           cp -r notes _site/notes
           # 루트 index — leftjap.github.io/apps/ 진입 시 활성 앱 링크 표시

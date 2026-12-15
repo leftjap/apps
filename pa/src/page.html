@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b2545">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PA Coach">
+  <title>PA Voice Coach</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <style>/*STYLE*/</style>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 1. Lock Screen -->
+    <main id="view-lock" class="lock-screen" hidden>
+      <section class="lock-card">
+        <div class="brand-badge">PA</div>
+        <h1>PA Voice Coach</h1>
+        <p class="muted">기내방송 모델 보이스 비교 연습 도구</p>
+        <form id="lock-form" class="stack-md">
+          <label class="field">
+            <span>접속 코드</span>
+            <input id="pin-input" type="password" autocomplete="current-password" placeholder="접속 코드 입력" required>
+          </label>
+          <p id="lock-error" class="error-text" role="alert" aria-live="polite"></p>
+          <button id="pin-submit" type="submit" class="btn btn-primary btn-block">입장하기</button>
+        </form>
+        <p class="tiny-tip">
+          iPhone에서 홈 화면에 추가해 앱처럼 쓸 경우, Safari와 저장소가 분리되어 접속 코드와 마이크 권한을 한 번 더 확인합니다.
+        </p>
+      </section>
+    </main>
+
+    <!-- 2. Script List View -->
+    <div id="view-list" hidden>
+      <header class="top-bar">
+        <div class="top-bar-title">
+          <h1>PA Voice Coach</h1>
+          <span id="ai-status-pill" class="pill pill-muted">확인 중</span>
+        </div>
+        <div class="top-bar-actions">
+          <button id="btn-open-add" type="button" class="btn btn-primary btn-sm">+ 방송문 추가</button>
+          <button id="btn-logout" type="button" class="btn btn-ghost btn-sm" aria-label="잠금">잠금</button>
+        </div>
+      </header>
+
+      <main class="container">
+        <div class="seg-tabs" role="tablist" aria-label="방송 언어">
+          <button type="button" class="seg-tab active" data-lang="en" role="tab" aria-selected="true">영어 방송</button>
+          <button type="button" class="seg-tab" data-lang="ko" role="tab" aria-selected="false">한국어 방송</button>
+        </div>
+        <p id="list-banner" class="info-banner" hidden></p>
+        <div id="script-list" class="card-list"></div>
+      </main>
+    </div>
+
+    <!-- 3. Practice & Result View -->
+    <div id="view-practice" hidden>
+      <header class="top-bar">
+        <button id="btn-back" type="button" class="btn btn-ghost btn-sm">← 목록</button>
+        <div class="top-bar-center">
+          <h2 id="practice-title">방송문</h2>
+        </div>
+        <div class="top-bar-actions">
+          <button id="btn-edit-script" type="button" class="btn btn-ghost btn-sm">대본 수정</button>
+          <button id="btn-delete-script" type="button" class="btn btn-ghost btn-danger-text btn-sm">삭제</button>
+        </div>
+      </header>
+
+      <main class="container practice-body">
+        <!-- Model Player Card -->
+        <section class="card model-card">
+          <div class="card-head">
+            <div>
+              <span class="eyebrow">기준 모델 보이스 (S = 100점)</span>
+              <div id="model-meta" class="muted small"></div>
+            </div>
+            <button id="btn-model-speed" type="button" class="btn btn-soft btn-sm">1.0x</button>
+          </div>
+          <audio id="model-audio" controls preload="metadata" class="audio-native"></audio>
+          <div class="tiny-tip">아래 문장을 탭하면 모델 보이스의 해당 문장만 바로 재생됩니다.</div>
+        </section>
+
+        <!-- Script Segments Card -->
+        <section class="card script-card">
+          <div class="card-head">
+            <span class="eyebrow">방송문 대본</span>
+            <span class="legend"><code>/</code> 짧은 휴지 · <code>//</code> 긴 휴지 · <strong>굵게</strong> 강세</span>
+          </div>
+          <div id="script-segments" class="segments-list"></div>
+        </section>
+
+        <!-- Draft Recording / Upload Preview -->
+        <section id="draft-card" class="card draft-card" hidden>
+          <div class="card-head">
+            <span class="eyebrow">방금 녹음 / 업로드한 파일</span>
+            <button id="btn-download-wav" type="button" class="btn btn-soft btn-sm">WAV 저장</button>
+          </div>
+          <audio id="draft-audio" controls class="audio-native"></audio>
+          <div id="draft-acoustic" class="acoustic-box"></div>
+          <div class="eval-controls">
+            <div class="mode-toggle" role="group" aria-label="AI 평가 모드">
+              <button type="button" class="mode-btn active" data-mode="pro">정밀 (Pro)</button>
+              <button type="button" class="mode-btn" data-mode="flash">빠른 (Flash)</button>
+            </div>
+            <button id="btn-submit-eval" type="button" class="btn btn-primary btn-block">저장 및 평가 받기</button>
+          </div>
+          <p id="draft-error" class="error-text" role="alert"></p>
+        </section>
+
+        <!-- Evaluation Result Card -->
+        <section id="result-card" class="card result-card" hidden>
+          <div id="result-content"></div>
+        </section>
+
+        <!-- Attempt History -->
+        <section class="card history-card">
+          <div class="card-head">
+            <span class="eyebrow">연습 기록</span>
+            <span id="history-count" class="muted small"></span>
+          </div>
+          <div id="history-list" class="history-list"></div>
+        </section>
+      </main>
+
+      <!-- Sticky Bottom Recording Dock -->
+      <div class="bottom-dock">
+        <div class="dock-meter-row">
+          <div class="level-track" aria-hidden="true">
+            <div id="level-fill" class="level-fill"></div>
+          </div>
+          <span id="rec-timer" class="rec-timer">00:00</span>
+        </div>
+        <div class="dock-actions">
+          <button id="btn-record" type="button" class="btn btn-record">● 녹음 시작</button>
+          <label class="btn btn-soft file-btn">
+            파일 올리기
+            <input id="file-upload-input" type="file" accept="audio/*" hidden>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Script Modal -->
+  <dialog id="dialog-add" class="pa-dialog" closedby="any" aria-labelledby="dialog-add-title">
+    <h1 id="dialog-add-title">새 방송문 · 모델 보이스 추가</h1>
+    <form id="form-add-script" class="stack-md">
+      <label class="field">
+        <span>제목</span>
+        <input id="add-title" type="text" maxlength="120" placeholder="예: 한국어 착륙 안내" required autofocus>
+      </label>
+      <div class="grid-2">
+        <label class="field">
+          <span>언어</span>
+          <select id="add-lang">
+            <option value="ko">한국어 (ko)</option>
+            <option value="en">영어 (en)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>구분 (선택)</span>
+          <input id="add-category" type="text" maxlength="60" placeholder="예: 이륙 전 / 착륙">
+        </label>
+      </div>
+      <label class="field">
+        <span>모델 보이스 음원 (m4a / mp3 / wav, 6MB 이하)</span>
+        <input id="add-audio" type="file" accept="audio/*" required>
+      </label>
+      <label class="field">
+        <span>방송문 대본 (줄바꿈으로 문장 구분, <code>/</code> 휴지 표기 가능)</span>
+        <textarea id="add-script-text" rows="7" placeholder="한 줄에 한 문장씩 입력하면 문장 탭 재생이 자동으로 맞춰집니다." required></textarea>
+      </label>
+      <p id="add-error" class="error-text" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="btn-cancel-add" type="button" class="btn btn-ghost">취소</button>
+        <button id="btn-save-add" type="submit" class="btn btn-primary">업로드 및 저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit Script Modal -->
+  <dialog id="dialog-edit" class="pa-dialog" closedby="any" aria-labelledby="dialog-edit-title">
+    <h1 id="dialog-edit-title">방송문 대본 수정</h1>
+    <form id="form-edit-script" class="stack-md">
+      <label class="field">
+        <span>제목</span>
+        <input id="edit-title" type="text" maxlength="120" required autofocus>
+      </label>
+      <label class="field">
+        <span>구분</span>
+        <input id="edit-category" type="text" maxlength="60">
+      </label>
+      <label class="field">
+        <span>대본 (줄바꿈 = 문장 구분, <code>/</code> 휴지, <code>**단어**</code> 강조)</span>
+        <textarea id="edit-script-text" rows="10" required></textarea>
+      </label>
+      <p id="edit-error" class="error-text" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="btn-cancel-edit" type="button" class="btn btn-ghost">취소</button>
+        <button id="btn-save-edit" type="submit" class="btn btn-primary">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>/*SCRIPT*/</script>
+</body>
+</html>

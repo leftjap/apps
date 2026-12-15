@@ -1,0 +1,47 @@
+name: deploy-pa-coach
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pa/supabase/functions/pa-coach/**'
+      - 'pa/supabase/config.toml'
+      - '.github/workflows/deploy-pa-coach.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-pa-coach
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_REF: tcbooffrdacfatywdzcm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require SUPABASE_ACCESS_TOKEN
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::repo secret SUPABASE_ACCESS_TOKEN 미설정"; exit 1
+          fi
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Unit tests
+        run: deno test --allow-env pa/supabase/functions/pa-coach/index_test.ts
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Deploy pa-coach
+        working-directory: pa
+        run: supabase functions deploy pa-coach --project-ref "$PROJECT_REF" --no-verify-jwt --use-api
