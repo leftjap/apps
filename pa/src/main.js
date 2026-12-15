@@ -27,6 +27,7 @@ const state = {
   playbackRate: 1.0,
   returnToPracticeAfterUnlock: false,
   stoppingRecord: false,
+  recordDoneTimer: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -82,6 +83,7 @@ function stopPolling() {
 
 function pauseAllAudio(clearSrc = false) {
   state.segmentStopAt = null;
+  setModelPlaying(false);
   for (const el of document.querySelectorAll('audio')) {
     try {
       el.pause();
@@ -102,13 +104,40 @@ function revokeDraftUrl() {
   state.draft = null;
 }
 
+function setModelPlaying(isPlaying) {
+  const card = document.querySelector('.model-card');
+  if (card) card.dataset.playing = isPlaying ? 'true' : 'false';
+}
+
+function setRecordState(mode, label) {
+  const btn = $('btn-record');
+  if (!btn) return;
+  if (state.recordDoneTimer) {
+    clearTimeout(state.recordDoneTimer);
+    state.recordDoneTimer = 0;
+  }
+  btn.dataset.state = mode;
+  btn.classList.toggle('recording', mode === 'recording');
+  if (label !== undefined) btn.textContent = label;
+  if (mode !== 'recording') {
+    btn.style.setProperty('--rec-level', '0');
+    $('level-fill').style.inlineSize = '0%';
+  }
+  if (mode === 'done') {
+    state.recordDoneTimer = setTimeout(() => {
+      state.recordDoneTimer = 0;
+      if (!recorder.isRecording() && $('btn-record')?.dataset.state === 'done') {
+        setRecordState('idle', '녹음 시작');
+      }
+    }, 1800);
+  }
+}
+
 function resetRecordButtonUi() {
   const btn = $('btn-record');
   if (!btn) return;
-  btn.classList.remove('recording');
-  btn.textContent = '● 녹음 시작';
+  setRecordState('idle', '녹음 시작');
   btn.disabled = false;
-  $('level-fill').style.inlineSize = '0%';
 }
 
 function resetSession() {
@@ -744,15 +773,22 @@ async function finishRecording() {
   state.stoppingRecord = true;
   const btn = $('btn-record');
   btn.disabled = true;
-  btn.textContent = 'WAV 변환 중...';
+  setRecordState('converting', 'WAV 변환 중...');
+  let succeeded = false;
   try {
     const draft = await recorder.stop();
     showDraft(draft);
+    succeeded = true;
   } catch (err) {
     alert(err.message || '녹음 처리 중 오류가 발생했습니다.');
   } finally {
     state.stoppingRecord = false;
-    resetRecordButtonUi();
+    btn.disabled = false;
+    if (succeeded) {
+      setRecordState('done', '녹음 완료');
+    } else {
+      setRecordState('idle', '녹음 시작');
+    }
   }
 }
 
@@ -769,6 +805,13 @@ function wireEvents() {
     },
     true,
   );
+
+  // Model voice playback animation state
+  const modelAudioEl = $('model-audio');
+  modelAudioEl.addEventListener('play', () => setModelPlaying(true));
+  modelAudioEl.addEventListener('pause', () => setModelPlaying(false));
+  modelAudioEl.addEventListener('ended', () => setModelPlaying(false));
+  modelAudioEl.addEventListener('emptied', () => setModelPlaying(false));
 
   // Clear segment stop when user manually scrubs native audio controls
   document.addEventListener(
@@ -870,6 +913,7 @@ function wireEvents() {
         await recorder.start({
           onLevel(rms) {
             $('level-fill').style.inlineSize = `${Math.round(rms * 100)}%`;
+            btn.style.setProperty('--rec-level', rms.toFixed(3));
           },
           onTick(sec) {
             $('rec-timer').textContent = formatTime(sec);
@@ -879,20 +923,21 @@ function wireEvents() {
           },
           onInterrupting() {
             btn.disabled = true;
-            btn.textContent = '녹음 복구 중...';
+            setRecordState('converting', '녹음 복구 중...');
           },
           onInterrupted({ draft, error }) {
-            resetRecordButtonUi();
+            btn.disabled = false;
             if (draft) {
               showDraft(draft);
+              setRecordState('done', '녹음 복구됨');
               $('draft-error').textContent = '외부 요인으로 녹음이 중단되어 지금까지의 녹음을 복구했습니다.';
-            } else if (error) {
-              alert(error);
+            } else {
+              setRecordState('idle', '녹음 시작');
+              if (error) alert(error);
             }
           },
         });
-        btn.classList.add('recording');
-        btn.textContent = '■ 녹음 종료';
+        setRecordState('recording', '녹음 종료');
       } catch (err) {
         resetRecordButtonUi();
         alert(err.message || '마이크를 시작할 수 없습니다.');
@@ -911,13 +956,18 @@ function wireEvents() {
     if (!file) return;
     const btn = $('btn-record');
     btn.disabled = true;
+    setRecordState('converting', '파일 분석 중...');
+    let ok = false;
     try {
       const draft = await decodeBlobToWavAndMetrics(file);
       showDraft(draft);
+      ok = true;
     } catch (err) {
       alert(err.message || '음성 파일을 읽을 수 없습니다.');
     } finally {
       btn.disabled = false;
+      if (ok) setRecordState('done', '파일 준비 완료');
+      else setRecordState('idle', '녹음 시작');
     }
   });
 

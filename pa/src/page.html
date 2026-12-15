@@ -3,7 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b2545">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f2ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#070b12" media="(prefers-color-scheme: dark)">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="PA Coach">
@@ -15,17 +19,19 @@
   <div id="app" class="app-shell">
     <!-- 1. Lock Screen -->
     <main id="view-lock" class="lock-screen" hidden>
-      <section class="lock-card">
-        <div class="brand-badge">PA</div>
-        <h1>PA Voice Coach</h1>
-        <p class="muted">기내방송 모델 보이스 비교 연습 도구</p>
+      <section class="lock-card" aria-labelledby="lock-title">
+        <div class="brand-badge" aria-hidden="true">PA</div>
+        <div class="lock-heading">
+          <h1 id="lock-title">PA Voice Coach</h1>
+          <p class="muted">기내방송 모델 보이스 비교 연습 도구</p>
+        </div>
         <form id="lock-form" class="stack-md">
           <label class="field">
             <span>접속 코드</span>
-            <input id="pin-input" type="password" autocomplete="current-password" placeholder="접속 코드 입력" required>
+            <input id="pin-input" type="password" inputmode="text" autocomplete="current-password" placeholder="접속 코드 입력" required>
           </label>
           <p id="lock-error" class="error-text" role="alert" aria-live="polite"></p>
-          <button id="pin-submit" type="submit" class="btn btn-primary btn-block">입장하기</button>
+          <button id="pin-submit" type="submit" class="btn btn-primary btn-block btn-lg">입장하기</button>
         </form>
         <p class="tiny-tip">
           iPhone에서 홈 화면에 추가해 앱처럼 쓸 경우, Safari와 저장소가 분리되어 접속 코드와 마이크 권한을 한 번 더 확인합니다.
@@ -37,16 +43,33 @@
     <div id="view-list" hidden>
       <header class="top-bar">
         <div class="top-bar-title">
+          <span class="brand-mini" aria-hidden="true">PA</span>
           <h1>PA Voice Coach</h1>
           <span id="ai-status-pill" class="pill pill-muted">확인 중</span>
         </div>
         <div class="top-bar-actions">
-          <button id="btn-open-add" type="button" class="btn btn-primary btn-sm">+ 방송문 추가</button>
-          <button id="btn-logout" type="button" class="btn btn-ghost btn-sm" aria-label="잠금">잠금</button>
+          <button id="btn-open-add" type="button" class="btn btn-primary btn-sm">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg>
+            <span>방송문 추가</span>
+          </button>
+          <button id="btn-logout" type="button" class="btn btn-ghost btn-sm" aria-label="잠금">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>
+            <span class="btn-label">잠금</span>
+          </button>
         </div>
       </header>
 
       <main class="container">
+        <section class="list-hero" aria-labelledby="list-hero-title">
+          <p class="eyebrow">Announcement Studio</p>
+          <h2 id="list-hero-title" class="hero-title">오늘 연습할 방송문을 고르세요</h2>
+          <ol class="hero-flow" aria-label="연습 순서">
+            <li><span>1</span>모델 듣기</li>
+            <li><span>2</span>녹음</li>
+            <li><span>3</span>AI 평가·저장</li>
+          </ol>
+        </section>
+
         <div class="seg-tabs" role="tablist" aria-label="방송 언어">
           <button type="button" class="seg-tab active" data-lang="en" role="tab" aria-selected="true">영어 방송</button>
           <button type="button" class="seg-tab" data-lang="ko" role="tab" aria-selected="false">한국어 방송</button>
@@ -58,45 +81,67 @@
 
     <!-- 3. Practice & Result View -->
     <div id="view-practice" hidden>
-      <header class="top-bar">
-        <button id="btn-back" type="button" class="btn btn-ghost btn-sm">← 목록</button>
+      <header class="top-bar top-bar-practice">
+        <button id="btn-back" type="button" class="btn btn-ghost btn-sm btn-back">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 18l-6-6 6-6"/></svg>
+          <span>목록</span>
+        </button>
         <div class="top-bar-center">
           <h2 id="practice-title">방송문</h2>
         </div>
         <div class="top-bar-actions">
-          <button id="btn-edit-script" type="button" class="btn btn-ghost btn-sm">대본 수정</button>
-          <button id="btn-delete-script" type="button" class="btn btn-ghost btn-danger-text btn-sm">삭제</button>
+          <button id="btn-edit-script" type="button" class="btn btn-ghost btn-sm" aria-label="대본 수정">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
+            <span class="btn-label">대본 수정</span>
+          </button>
+          <button id="btn-delete-script" type="button" class="btn btn-ghost btn-danger-text btn-sm" aria-label="삭제">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+            <span class="btn-label">삭제</span>
+          </button>
         </div>
       </header>
 
       <main class="container practice-body">
+        <!-- Flow Progress -->
+        <ol class="flow-steps" aria-label="연습 순서">
+          <li class="flow-step" data-step="listen"><span class="flow-dot">1</span><span class="flow-label">모델 듣기</span></li>
+          <li class="flow-step" data-step="record"><span class="flow-dot">2</span><span class="flow-label">녹음</span></li>
+          <li class="flow-step" data-step="evaluate"><span class="flow-dot">3</span><span class="flow-label">평가·저장</span></li>
+        </ol>
+
         <!-- Model Player Card -->
-        <section class="card model-card">
+        <section class="card model-card" aria-labelledby="model-card-title">
           <div class="card-head">
-            <div>
-              <span class="eyebrow">기준 모델 보이스 (S = 100점)</span>
+            <div class="model-head-text">
+              <span id="model-card-title" class="eyebrow">기준 모델 보이스 · S = 100점</span>
               <div id="model-meta" class="muted small"></div>
             </div>
-            <button id="btn-model-speed" type="button" class="btn btn-soft btn-sm">1.0x</button>
+            <div class="model-head-tools">
+              <span class="model-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+              <button id="btn-model-speed" type="button" class="btn btn-soft btn-sm">1.0x</button>
+            </div>
           </div>
           <audio id="model-audio" controls preload="metadata" class="audio-native"></audio>
           <div class="tiny-tip">아래 문장을 탭하면 모델 보이스의 해당 문장만 바로 재생됩니다.</div>
         </section>
 
         <!-- Script Segments Card -->
-        <section class="card script-card">
+        <section class="card script-card" aria-labelledby="script-card-title">
           <div class="card-head">
-            <span class="eyebrow">방송문 대본</span>
+            <span id="script-card-title" class="eyebrow">방송문 대본</span>
             <span class="legend"><code>/</code> 짧은 휴지 · <code>//</code> 긴 휴지 · <strong>굵게</strong> 강세</span>
           </div>
           <div id="script-segments" class="segments-list"></div>
         </section>
 
         <!-- Draft Recording / Upload Preview -->
-        <section id="draft-card" class="card draft-card" hidden>
+        <section id="draft-card" class="card draft-card" hidden aria-labelledby="draft-card-title">
           <div class="card-head">
-            <span class="eyebrow">방금 녹음 / 업로드한 파일</span>
-            <button id="btn-download-wav" type="button" class="btn btn-soft btn-sm">WAV 저장</button>
+            <span id="draft-card-title" class="eyebrow">방금 녹음 / 업로드한 파일</span>
+            <button id="btn-download-wav" type="button" class="btn btn-soft btn-sm">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+              <span>WAV 저장</span>
+            </button>
           </div>
           <audio id="draft-audio" controls class="audio-native"></audio>
           <div id="draft-acoustic" class="acoustic-box"></div>
@@ -105,7 +150,7 @@
               <button type="button" class="mode-btn active" data-mode="pro">정밀 (Pro)</button>
               <button type="button" class="mode-btn" data-mode="flash">빠른 (Flash)</button>
             </div>
-            <button id="btn-submit-eval" type="button" class="btn btn-primary btn-block">저장 및 평가 받기</button>
+            <button id="btn-submit-eval" type="button" class="btn btn-primary btn-block btn-lg">저장 및 평가 받기</button>
           </div>
           <p id="draft-error" class="error-text" role="alert"></p>
         </section>
@@ -116,9 +161,9 @@
         </section>
 
         <!-- Attempt History -->
-        <section class="card history-card">
+        <section class="card history-card" aria-labelledby="history-card-title">
           <div class="card-head">
-            <span class="eyebrow">연습 기록</span>
+            <span id="history-card-title" class="eyebrow">연습 기록</span>
             <span id="history-count" class="muted small"></span>
           </div>
           <div id="history-list" class="history-list"></div>
@@ -126,19 +171,23 @@
       </main>
 
       <!-- Sticky Bottom Recording Dock -->
-      <div class="bottom-dock">
-        <div class="dock-meter-row">
-          <div class="level-track" aria-hidden="true">
-            <div id="level-fill" class="level-fill"></div>
+      <div class="bottom-dock" role="region" aria-label="녹음 컨트롤">
+        <div class="dock-inner">
+          <div class="dock-meter-row">
+            <span class="rec-indicator" aria-hidden="true"></span>
+            <div class="level-track" aria-hidden="true">
+              <div id="level-fill" class="level-fill"></div>
+            </div>
+            <span id="rec-timer" class="rec-timer" role="timer">00:00</span>
           </div>
-          <span id="rec-timer" class="rec-timer">00:00</span>
-        </div>
-        <div class="dock-actions">
-          <button id="btn-record" type="button" class="btn btn-record">● 녹음 시작</button>
-          <label class="btn btn-soft file-btn">
-            파일 올리기
-            <input id="file-upload-input" type="file" accept="audio/*" hidden>
-          </label>
+          <div class="dock-actions">
+            <button id="btn-record" type="button" class="btn btn-record" data-state="idle">녹음 시작</button>
+            <label class="btn btn-soft file-btn">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17.5v-6M9.5 14 12 11.5l2.5 2.5"/></svg>
+              <span>녹음파일 올리기</span>
+              <input id="file-upload-input" type="file" accept="audio/*">
+            </label>
+          </div>
         </div>
       </div>
     </div>
