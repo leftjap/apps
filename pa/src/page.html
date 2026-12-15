@@ -175,20 +175,20 @@
 
       <div class="result-body">
         <!-- Loading & Upload Error Stage -->
-        <div id="eval-loading-stage" class="eval-loading r-sec" aria-busy="true">
+        <div id="eval-loading-stage" class="v3-card eval-loading" aria-busy="true">
           <div class="scan-stage" aria-hidden="true">
-            <div id="scan-track-model" class="scan-track is-model is-placeholder">
-              <span class="scan-label">기준 보이스</span>
-              <svg id="scan-wave-model" class="scan-wave" viewBox="0 0 240 48" preserveAspectRatio="none"></svg>
+            <div class="scan-lane">
+              <span class="wave-label">기준</span>
+              <span id="scan-wave-model" class="v3-wave is-full is-model"></span>
             </div>
-            <div id="scan-track-mine" class="scan-track is-mine is-placeholder">
-              <span class="scan-label">내 녹음</span>
-              <svg id="scan-wave-mine" class="scan-wave" viewBox="0 0 240 48" preserveAspectRatio="none"></svg>
+            <div class="scan-lane is-mine">
+              <span class="wave-label">내 녹음</span>
+              <span id="scan-wave-mine" class="v3-wave is-full is-mine"></span>
             </div>
-            <span class="scan-bar"></span>
+            <i class="scan-beam"></i>
           </div>
-          <p id="load-title" class="load-title" role="status">전체 방송문을 기준 보이스와 비교하고 있어요</p>
-          <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 30~90초</p>
+          <p id="load-title" class="load-title" role="status">녹음한 구간을 기준 보이스와 비교하고 있어요</p>
+          <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 10~25초</p>
           <ol id="load-steps" class="load-steps">
             <li data-step="upload" class="is-active" aria-current="step">녹음 파일 정리 및 업로드</li>
             <li data-step="acoustic" class="is-pending">속도·끊어읽기·성량 파형 비교</li>
@@ -210,8 +210,8 @@
           </section>
         </div>
 
-        <!-- Completed Analysis Sections (rendered dynamically) -->
-        <div id="result-done-root" class="result-done-stack"></div>
+        <!-- Completed Analysis Sections (V3 4-card stack) -->
+        <div id="result-done-root" class="result-stack"></div>
       </div>
 
       <footer class="result-actions">

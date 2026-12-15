@@ -1,14 +1,12 @@
-import { buildSegmentsFromPauses, compareMetrics, sliceWaveBars } from './audio.js';
+import {
+  buildSegmentsFromPauses,
+  compareMetrics,
+  computeSegmentVolumeSimilarity,
+  sliceWaveBarsFromMetrics,
+} from './audio.js';
 import { escapeHtml, renderScriptHtml } from './markup.js';
-import { createApiClient, getSavedToken, PA_STORAGE_KEYS, saveToken } from './api.js';
+import { createApiClient, getSavedToken, saveToken } from './api.js';
 import { createVoiceRecorder, decodeBlobToWavAndMetrics, MAX_RECORD_SEC } from './recorder.js';
-
-function safeGet(key, fallback) {
-  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
-}
-function safeSet(key, val) {
-  try { localStorage.setItem(key, val); } catch { /* ignore */ }
-}
 
 const CATEGORY_META = {
   pronunciation: { name: '발음', sub: '자음·모음 또렷함' },
@@ -17,7 +15,7 @@ const CATEGORY_META = {
   pause: { name: '끊어읽기', sub: '쉬는 위치와 길이' },
   tone: { name: '톤', sub: '목소리 음색·안정감' },
   speed: { name: '속도', sub: '말하는 빠르기' },
-  volume: { name: '성량', sub: '목소리 크기·강약' },
+  volume: { name: '성량', sub: '강약 흐름·끝까지 유지' },
 };
 
 const state = {
@@ -41,7 +39,6 @@ const state = {
   segmentStopAt: null,
   programmaticSeek: false,
   playbackRate: 1.0,
-  compareMode: safeGet('pa:compareMode', 'sequential') === 'dual' ? 'dual' : 'sequential',
   returnToResultAfterUnlock: false,
   stoppingRecord: false,
   recordDoneTimer: 0,
@@ -50,12 +47,11 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const recorder = createVoiceRecorder();
 
-// Compare playback controller (sequential HTMLAudio or dual-channel Web Audio stereo panner)
-const compareCtrl = {
+// Dual-channel (Web Audio L/R stereo panner) + solo track playback controller
+const playCtrl = {
   gen: 0,
-  activeKey: null, // 'full' or 'seg-N'
+  activeKey: null, // 'full-dual' | 'full-model' | 'full-mine' | 'seg-N-dual' | 'seg-N-model' | 'seg-N-mine'
   rafId: 0,
-  gapTimer: 0,
   audioCtx: null,
   sources: [],
   bufferCache: new Map(), // cacheKey -> Promise<AudioBuffer> (LRU max 2)
@@ -67,7 +63,7 @@ const api = createApiClient({
   onUnauthorized(msg) {
     stopPolling();
     stopLoadTimer();
-    stopComparePlayback();
+    disposeCompareAudio();
     const keepPending = Boolean(state.activeScript && state.pendingDraft);
     if (keepPending) {
       state.returnToResultAfterUnlock = true;
@@ -96,6 +92,11 @@ function formatShortTime(sec) {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
+function formatSecLabel(sec) {
+  const n = Math.max(0, Number(sec) || 0);
+  return `${n.toFixed(1)}초`;
+}
+
 function formatDate(iso) {
   if (!iso) return '';
   try {
@@ -114,6 +115,23 @@ function isSameLocalDay(isoA, isoB) {
   } catch {
     return false;
   }
+}
+
+function scoreToGradeLabel(score) {
+  const n = Number(score) || 0;
+  if (n >= 95) return 'S';
+  if (n >= 88) return 'A+';
+  if (n >= 80) return 'A';
+  if (n >= 72) return 'B';
+  return 'C';
+}
+
+function simToLevel(sim) {
+  const n = Number(sim);
+  if (!Number.isFinite(n)) return 'fair';
+  if (n >= 85) return 'good';
+  if (n >= 70) return 'fair';
+  return 'low';
 }
 
 function showView(name) {
@@ -153,8 +171,18 @@ function startLoadTimer() {
   }, 500);
 }
 
+function setPlaybackAudioSession() {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.audioSession && 'type' in navigator.audioSession) {
+      navigator.audioSession.type = 'playback';
+    }
+  } catch {
+    // ignore unsupported browsers
+  }
+}
+
 function pauseAllAudio(clearSrc = false) {
-  stopComparePlayback();
+  stopPlayback();
   state.segmentStopAt = null;
   setModelPlaying(false);
   for (const el of document.querySelectorAll('audio')) {
@@ -183,30 +211,10 @@ function clearPendingDraft() {
 
 function clearLastUploadedDraft() {
   if (state.lastUploadedDraft?.attemptId) {
-    compareCtrl.bufferCache.delete(`user:${state.lastUploadedDraft.attemptId}`);
+    playCtrl.bufferCache.delete(`user:${state.lastUploadedDraft.attemptId}`);
   }
   revokeDraft(state.lastUploadedDraft);
   state.lastUploadedDraft = null;
-}
-
-function setPlaybackAudioSession() {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.audioSession && 'type' in navigator.audioSession) {
-      navigator.audioSession.type = 'playback';
-    }
-  } catch {
-    // ignore unsupported browsers
-  }
-}
-
-function disposeCompareAudio() {
-  stopComparePlayback();
-  compareCtrl.bufferCache.clear();
-  if (compareCtrl.audioCtx) {
-    const c = compareCtrl.audioCtx;
-    compareCtrl.audioCtx = null;
-    c.close().catch(() => {});
-  }
 }
 
 function setModelPlaying(isPlaying) {
@@ -289,89 +297,78 @@ function setupDialogLightDismiss() {
   }
 }
 
-// ---------- SVG Wave Renderer ----------
-function buildWaveSvgInner(values, width = 240, height = 48, barCount = 60) {
-  const src = Array.isArray(values) && values.length ? values : new Array(barCount).fill(0.08);
+// ---------- V3 Flex Span Wave Bars Renderer (Zero Overflow) ----------
+function buildV3WaveBarsHtml(values, barCount = 32, includePlayhead = true) {
+  const src = Array.isArray(values) && values.length ? values : new Array(barCount).fill(0.1);
   const n = Math.max(8, barCount);
-  const gap = 1.6;
-  const barW = Math.max(1.4, (width - gap * (n - 1)) / n);
-  const rects = [];
+  const parts = [];
   for (let i = 0; i < n; i++) {
     const idx = Math.min(src.length - 1, Math.floor((i * src.length) / n));
     const v = Math.max(0, Math.min(1, Number(src[idx]) || 0));
-    const h = Math.max(3, Math.round(v * (height - 4)));
-    const x = Number((i * (barW + gap)).toFixed(2));
-    const y = Number(((height - h) / 2).toFixed(2));
-    const opacity = v < 0.14 ? '0.28' : '1';
-    rects.push(`<rect x="${x}" y="${y}" width="${barW.toFixed(2)}" height="${h}" rx="1.2" opacity="${opacity}"/>`);
+    const pct = Math.max(10, Math.round(v * 100));
+    const silent = v < 0.14 ? ' is-silent' : '';
+    parts.push(`<span class="v3-bar${silent}" style="--h:${pct}%"></span>`);
   }
-  return rects.join('');
+  if (includePlayhead) {
+    parts.push('<i class="wave-playhead" style="--pos:0%"></i>');
+  }
+  return parts.join('');
 }
 
-function describeSpeedDelta(cmp) {
-  if (!cmp || !cmp.hasSpeech) return '음성 미감지';
-  if (cmp.isPartial) return '일부 구간 녹음';
-  if (cmp.durationRatioPct === null || cmp.durationRatioPct === undefined) return '비교 불가';
-  const diff = cmp.durationRatioPct - 100;
-  if (Math.abs(diff) <= 4) return '기준과 거의 동일';
-  return diff > 0 ? `기준보다 ${diff}% 느림` : `기준보다 ${Math.abs(diff)}% 빠름`;
-}
-
-function getLevelFromSim(sim) {
-  const n = Number(sim);
-  if (!Number.isFinite(n)) return 'mid';
-  if (n >= 85) return 'high';
-  if (n >= 70) return 'mid';
-  return 'low';
-}
-
-// ---------- Compare Playback Engine (Sequential + Dual-Channel Stereo) ----------
-function stopComparePlayback() {
-  compareCtrl.gen += 1;
-  compareCtrl.activeKey = null;
-  if (compareCtrl.rafId) {
-    cancelAnimationFrame(compareCtrl.rafId);
-    compareCtrl.rafId = 0;
+// ---------- Playback Engine (Solo Track HTMLAudio + Dual-Channel L/R Stereo Web Audio) ----------
+function stopPlayback({ keepAttemptAudio = false } = {}) {
+  playCtrl.gen += 1;
+  playCtrl.activeKey = null;
+  if (playCtrl.rafId) {
+    cancelAnimationFrame(playCtrl.rafId);
+    playCtrl.rafId = 0;
   }
-  if (compareCtrl.gapTimer) {
-    clearTimeout(compareCtrl.gapTimer);
-    compareCtrl.gapTimer = 0;
-  }
-  for (const src of compareCtrl.sources) {
-    try { src.stop(); } catch { /* ignore */ }
+  for (const src of playCtrl.sources) {
+    try { src.onended = null; src.stop(); } catch { /* ignore */ }
     try { src.disconnect(); } catch { /* ignore */ }
   }
-  compareCtrl.sources = [];
-  for (const fn of compareCtrl.cleanups) {
+  playCtrl.sources = [];
+  for (const fn of playCtrl.cleanups) {
     try { fn(); } catch { /* ignore */ }
   }
-  compareCtrl.cleanups = [];
+  playCtrl.cleanups = [];
   state.segmentStopAt = null;
-  const modelEl = $('model-audio');
-  const userEl = $('user-audio-engine');
-  try { modelEl?.pause(); } catch { /* ignore */ }
-  try { userEl?.pause(); } catch { /* ignore */ }
-  if (typeof compareCtrl.onStopUi === 'function') {
-    const fn = compareCtrl.onStopUi;
-    compareCtrl.onStopUi = null;
+  try { $('model-audio')?.pause(); } catch { /* ignore */ }
+  try { $('user-audio-engine')?.pause(); } catch { /* ignore */ }
+  if (!keepAttemptAudio) {
+    try { $('attempt-audio')?.pause(); } catch { /* ignore */ }
+  }
+  if (typeof playCtrl.onStopUi === 'function') {
+    const fn = playCtrl.onStopUi;
+    playCtrl.onStopUi = null;
     try { fn(); } catch { /* ignore */ }
   }
 }
 
-async function getDecodedAudioBuffer(cacheKey, url, fallbackBlob = null) {
-  if (!url && !fallbackBlob) throw new Error('재생할 음원이 없습니다.');
-  if (compareCtrl.bufferCache.has(cacheKey)) {
-    const hit = compareCtrl.bufferCache.get(cacheKey);
-    compareCtrl.bufferCache.delete(cacheKey);
-    compareCtrl.bufferCache.set(cacheKey, hit);
-    return await hit;
+function disposeCompareAudio() {
+  stopPlayback();
+  playCtrl.bufferCache.clear();
+  if (playCtrl.audioCtx) {
+    const c = playCtrl.audioCtx;
+    playCtrl.audioCtx = null;
+    c.close().catch(() => {});
   }
-  if (!compareCtrl.audioCtx) {
+}
+
+function getDecodedAudioBuffer(cacheKey, url, fallbackBlob = null) {
+  if (!url && !fallbackBlob) return Promise.reject(new Error('재생할 음원이 없습니다.'));
+  if (playCtrl.bufferCache.has(cacheKey)) {
+    const hit = playCtrl.bufferCache.get(cacheKey);
+    playCtrl.bufferCache.delete(cacheKey);
+    playCtrl.bufferCache.set(cacheKey, hit);
+    return hit;
+  }
+  if (!playCtrl.audioCtx) {
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) throw new Error('이 브라우저는 동시 재생을 지원하지 않습니다.');
-    compareCtrl.audioCtx = new Ctx();
+    if (!Ctx) return Promise.reject(new Error('이 브라우저는 동시 재생을 지원하지 않습니다.'));
+    playCtrl.audioCtx = new Ctx();
   }
-  const ctx = compareCtrl.audioCtx;
+  const ctx = playCtrl.audioCtx;
   const promise = (async () => {
     let arrBuf;
     if (fallbackBlob) {
@@ -384,43 +381,48 @@ async function getDecodedAudioBuffer(cacheKey, url, fallbackBlob = null) {
     return await ctx.decodeAudioData(arrBuf);
   })();
 
-  if (compareCtrl.bufferCache.size >= 2) {
-    const oldest = compareCtrl.bufferCache.keys().next().value;
-    if (oldest !== undefined) compareCtrl.bufferCache.delete(oldest);
+  if (playCtrl.bufferCache.size >= 2) {
+    const oldest = playCtrl.bufferCache.keys().next().value;
+    if (oldest !== undefined) playCtrl.bufferCache.delete(oldest);
   }
-  compareCtrl.bufferCache.set(cacheKey, promise);
-  try {
-    return await promise;
-  } catch (err) {
-    if (compareCtrl.bufferCache.get(cacheKey) === promise) {
-      compareCtrl.bufferCache.delete(cacheKey);
+  playCtrl.bufferCache.set(cacheKey, promise);
+  promise.catch(() => {
+    if (playCtrl.bufferCache.get(cacheKey) === promise) {
+      playCtrl.bufferCache.delete(cacheKey);
     }
-    throw err;
+  });
+  return promise;
+}
+
+function preDecodeResultAudio(script, attempt, userBlob) {
+  // Pre-decode silently on entering result view so first tap on Dual Play is instant
+  if (!script?.model_audio_url && !attempt?.user_audio_url && !userBlob) return;
+  if (script?.model_audio_url) {
+    getDecodedAudioBuffer(`model:${script.id}`, script.model_audio_url).catch(() => {});
+  }
+  if (attempt?.user_audio_url || userBlob) {
+    getDecodedAudioBuffer(`user:${attempt.id}`, attempt.user_audio_url, userBlob).catch(() => {});
   }
 }
 
-function seekAndPlayAudio(audioEl, startSec, onError) {
+function seekAndPlayElement(audioEl, startSec, onError) {
   const s = Math.max(0, Number(startSec) || 0);
   audioEl.defaultPlaybackRate = 1.0;
   audioEl.playbackRate = 1.0;
-  const handleErr = (e) => {
-    if (typeof onError === 'function') onError(e);
-  };
+  const handleErr = (e) => { if (typeof onError === 'function') onError(e); };
   audioEl.addEventListener('error', handleErr, { once: true });
-  compareCtrl.cleanups.push(() => audioEl.removeEventListener('error', handleErr));
+  playCtrl.cleanups.push(() => audioEl.removeEventListener('error', handleErr));
 
-  const startPlay = () => {
+  const doPlay = () => {
     const p = audioEl.play();
-    if (p && typeof p.then === 'function') {
-      p.catch((e) => handleErr(e));
-    }
+    if (p && typeof p.then === 'function') p.catch((e) => handleErr(e));
   };
 
   if (audioEl.readyState >= 1) {
     state.programmaticSeek = true;
     try { audioEl.currentTime = s; } catch { /* ignore */ }
     setTimeout(() => { state.programmaticSeek = false; }, 150);
-    startPlay();
+    doPlay();
   } else {
     const onMeta = () => {
       state.programmaticSeek = true;
@@ -429,265 +431,246 @@ function seekAndPlayAudio(audioEl, startSec, onError) {
       audioEl.playbackRate = 1.0;
     };
     audioEl.addEventListener('loadedmetadata', onMeta, { once: true });
-    compareCtrl.cleanups.push(() => audioEl.removeEventListener('loadedmetadata', onMeta));
-    startPlay();
+    playCtrl.cleanups.push(() => audioEl.removeEventListener('loadedmetadata', onMeta));
+    doPlay();
   }
 }
 
-async function startComparePlayback({
+function startSoloPlayback({
   key,
-  mode,
+  isModel,
+  url,
+  startSec,
+  endSec,
+  rowEl,
+  headEl,
+  btnEl,
+  idleBtnHtml,
+  statusEl,
+}) {
+  if (playCtrl.activeKey === key) {
+    stopPlayback();
+    return;
+  }
+  stopPlayback();
+  setPlaybackAudioSession();
+  const gen = ++playCtrl.gen;
+  playCtrl.activeKey = key;
+
+  const resetUi = (preserveStatus = false) => {
+    rowEl?.classList.remove('is-playing');
+    if (headEl) headEl.style.setProperty('--pos', '0%');
+    if (btnEl) {
+      btnEl.classList.remove('is-playing');
+      btnEl.setAttribute('aria-pressed', 'false');
+      if (idleBtnHtml) btnEl.innerHTML = idleBtnHtml;
+    }
+    if (!preserveStatus && statusEl) statusEl.textContent = '';
+  };
+  playCtrl.onStopUi = () => resetUi(false);
+
+  if (!url) {
+    playCtrl.onStopUi = () => resetUi(true);
+    stopPlayback();
+    if (statusEl) statusEl.textContent = isModel ? '기준 보이스 음원이 없습니다.' : '이 구간은 녹음되지 않았습니다.';
+    return;
+  }
+
+  rowEl?.classList.add('is-playing');
+  if (btnEl) {
+    btnEl.classList.add('is-playing');
+    btnEl.setAttribute('aria-pressed', 'true');
+    btnEl.innerHTML = '<span class="ico">■</span>멈춤';
+  }
+  if (statusEl) statusEl.textContent = isModel ? '기준 보이스 재생 중' : '내 녹음 재생 중';
+
+  const audioEl = isModel ? $('model-audio') : $('user-audio-engine');
+  if (audioEl.src !== url) audioEl.src = url;
+
+  const s = Math.max(0, Number(startSec) || 0);
+  const e = Math.max(s + 0.3, Number(endSec) || s + 2);
+  const span = Math.max(0.2, e - s);
+  const wallStart = performance.now();
+
+  seekAndPlayElement(audioEl, s, () => {
+    if (gen !== playCtrl.gen) return;
+    playCtrl.onStopUi = () => resetUi(true);
+    stopPlayback();
+    if (statusEl) statusEl.textContent = '재생을 시작하지 못했습니다. 다시 눌러 주세요.';
+  });
+
+  const tick = () => {
+    if (gen !== playCtrl.gen) return;
+    if ((performance.now() - wallStart) / 1000 > span + 8) {
+      stopPlayback();
+      return;
+    }
+    const cur = Number(audioEl.currentTime || 0);
+    const pct = Math.max(0, Math.min(100, ((cur - s) / span) * 100));
+    if (headEl) headEl.style.setProperty('--pos', `${pct.toFixed(1)}%`);
+    if (cur >= e - 0.04 || audioEl.ended) {
+      audioEl.pause();
+      stopPlayback();
+      return;
+    }
+    playCtrl.rafId = requestAnimationFrame(tick);
+  };
+  playCtrl.rafId = requestAnimationFrame(tick);
+}
+
+async function startDualComparePlayback({
+  key,
   modelCacheKey,
   userCacheKey,
   modelUrl,
   userUrl,
   userBlob,
-  modelStart,
-  modelEnd,
-  userStart,
-  userEnd,
-  containerEl,
-  modelTrackEl,
-  userTrackEl,
+  slices, // Array of { mStart, mEnd, uStart, uEnd }
+  modelRowEl,
+  userRowEl,
   modelHeadEl,
   userHeadEl,
-  playBtnEl,
-  playIdleHtml,
+  btnEl,
+  idleBtnHtml,
   statusEl,
-  timeEl,
 }) {
-  // Toggle off if already playing same key
-  if (compareCtrl.activeKey === key) {
-    stopComparePlayback();
+  if (playCtrl.activeKey === key) {
+    stopPlayback();
     return;
   }
-  stopComparePlayback();
+  stopPlayback();
   setPlaybackAudioSession();
-  const gen = ++compareCtrl.gen;
-  compareCtrl.activeKey = key;
+  const gen = ++playCtrl.gen;
+  playCtrl.activeKey = key;
 
   const resetUi = (preserveStatus = false) => {
-    containerEl?.classList.remove('is-playing', 'is-paused');
-    modelTrackEl?.classList.remove('is-active');
-    userTrackEl?.classList.remove('is-active');
+    modelRowEl?.classList.remove('is-playing');
+    userRowEl?.classList.remove('is-playing');
     if (modelHeadEl) modelHeadEl.style.setProperty('--pos', '0%');
     if (userHeadEl) userHeadEl.style.setProperty('--pos', '0%');
-    if (playBtnEl) {
-      playBtnEl.setAttribute('aria-pressed', 'false');
-      playBtnEl.innerHTML = playIdleHtml;
+    if (btnEl) {
+      btnEl.classList.remove('is-playing');
+      btnEl.setAttribute('aria-pressed', 'false');
+      if (idleBtnHtml) btnEl.innerHTML = idleBtnHtml;
     }
     if (!preserveStatus && statusEl) statusEl.textContent = '';
   };
-  compareCtrl.onStopUi = () => resetUi(false);
+  playCtrl.onStopUi = () => resetUi(false);
 
-  containerEl?.classList.add('is-playing');
-  if (playBtnEl) {
-    playBtnEl.setAttribute('aria-pressed', 'true');
-    playBtnEl.innerHTML = '<span aria-hidden="true">■</span> 멈춤';
+  if (!Array.isArray(slices) || !slices.length || (!userUrl && !userBlob)) {
+    playCtrl.onStopUi = () => resetUi(true);
+    stopPlayback();
+    if (statusEl) statusEl.textContent = '비교할 녹음 구간이 없습니다.';
+    return;
   }
 
-  const mStart = Math.max(0, Number(modelStart) || 0);
-  const mEnd = Math.max(mStart + 0.3, Number(modelEnd) || mStart + 2);
-  const uStart = Math.max(0, Number(userStart) || 0);
-  const uEnd = Math.max(uStart + 0.3, Number(userEnd) || uStart + 2);
-  const hasUser = Boolean((userUrl || userBlob) && uEnd > uStart + 0.08);
+  modelRowEl?.classList.add('is-playing');
+  userRowEl?.classList.add('is-playing');
+  if (btnEl) {
+    btnEl.classList.add('is-playing');
+    btnEl.setAttribute('aria-pressed', 'true');
+    btnEl.innerHTML = '<span>■ 동시 비교 멈춤</span>';
+  }
 
-  if (mode === 'dual' && hasUser) {
-    // Dual-channel simultaneous playback (Left = model, Right = user)
-    try {
-      if (!compareCtrl.audioCtx) {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) throw new Error('이 브라우저는 이어폰 동시 재생을 지원하지 않습니다.');
-        compareCtrl.audioCtx = new Ctx();
-      }
-      if (compareCtrl.audioCtx.state !== 'running') {
-        await compareCtrl.audioCtx.resume();
-      }
-      if (compareCtrl.audioCtx.state !== 'running') {
-        throw new Error('오디오 출력이 일시 중단된 상태입니다.');
-      }
-      if (statusEl) statusEl.textContent = '이어폰 동시 재생 준비 중... (왼쪽: 기준 보이스 · 오른쪽: 내 녹음)';
-      const [mBuf, uBuf] = await Promise.all([
-        getDecodedAudioBuffer(modelCacheKey || `model:${modelUrl}`, modelUrl),
-        getDecodedAudioBuffer(userCacheKey || `user:${userUrl}`, userUrl, userBlob),
-      ]);
-      if (gen !== compareCtrl.gen || !compareCtrl.audioCtx) return;
+  try {
+    if (!playCtrl.audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) throw new Error('이 브라우저는 동시 재생을 지원하지 않습니다.');
+      playCtrl.audioCtx = new Ctx();
+    }
+    if (playCtrl.audioCtx.state !== 'running') {
+      await playCtrl.audioCtx.resume();
+    }
+    if (playCtrl.audioCtx.state !== 'running') {
+      throw new Error('오디오 출력이 일시 중단 상태입니다. 다시 눌러 주세요.');
+    }
+    if (statusEl) statusEl.textContent = '동시 비교 준비 중... (이어폰 왼쪽: 기준 · 오른쪽: 나)';
 
-      const ctx = compareCtrl.audioCtx;
-      if (ctx.state !== 'running') {
-        await ctx.resume().catch(() => {});
-        if (ctx.state !== 'running') throw new Error('오디오 출력이 중단되었습니다.');
-      }
-      const mDur = Math.max(0.2, Math.min(mEnd, mBuf.duration) - mStart);
-      const uDur = Math.max(0.2, Math.min(uEnd, uBuf.duration) - uStart);
-      const maxDur = Math.max(mDur, uDur);
+    const [mBuf, uBuf] = await Promise.all([
+      getDecodedAudioBuffer(modelCacheKey, modelUrl),
+      getDecodedAudioBuffer(userCacheKey, userUrl, userBlob),
+    ]);
+    if (gen !== playCtrl.gen || !playCtrl.audioCtx) return;
+
+    const ctx = playCtrl.audioCtx;
+    if (ctx.state !== 'running') {
+      await ctx.resume().catch(() => {});
+      if (ctx.state !== 'running') throw new Error('오디오 출력이 중단되었습니다.');
+    }
+
+    const hasPanner = typeof ctx.createStereoPanner === 'function';
+    let mOut = ctx.destination;
+    let uOut = ctx.destination;
+    if (hasPanner) {
+      const mPan = ctx.createStereoPanner();
+      mPan.pan.value = -1.0; // Full Left = Model
+      mPan.connect(ctx.destination);
+      mOut = mPan;
+      const uPan = ctx.createStereoPanner();
+      uPan.pan.value = 1.0; // Full Right = User
+      uPan.connect(ctx.destination);
+      uOut = uPan;
+    }
+
+    // Schedule each matched slice sequentially so multi-sentence recordings stay re-aligned!
+    const baseTime = ctx.currentTime + 0.04;
+    let cursor = 0;
+    const timelineSlots = [];
+    const scheduledSources = [];
+
+    for (const sl of slices) {
+      const mS = Math.max(0, Math.min(mBuf.duration - 0.1, Number(sl.mStart) || 0));
+      const mE = Math.min(mBuf.duration, Math.max(mS + 0.2, Number(sl.mEnd) || mBuf.duration));
+      const uS = Math.max(0, Math.min(uBuf.duration - 0.1, Number(sl.uStart) || 0));
+      const uE = Math.min(uBuf.duration, Math.max(uS + 0.2, Number(sl.uEnd) || uBuf.duration));
+      const mDur = Math.max(0.15, mE - mS);
+      const uDur = Math.max(0.15, uE - uS);
+      const slotDur = Math.max(mDur, uDur);
 
       const mSrc = ctx.createBufferSource();
       mSrc.buffer = mBuf;
+      mSrc.connect(mOut);
+      mSrc.start(baseTime + cursor, mS, mDur);
+
       const uSrc = ctx.createBufferSource();
       uSrc.buffer = uBuf;
+      uSrc.connect(uOut);
+      uSrc.start(baseTime + cursor, uS, uDur);
 
-      if (typeof ctx.createStereoPanner === 'function') {
-        const mPan = ctx.createStereoPanner();
-        mPan.pan.value = -0.85;
-        const uPan = ctx.createStereoPanner();
-        uPan.pan.value = 0.85;
-        mSrc.connect(mPan).connect(ctx.destination);
-        uSrc.connect(uPan).connect(ctx.destination);
-      } else {
-        mSrc.connect(ctx.destination);
-        uSrc.connect(ctx.destination);
-      }
-
-      compareCtrl.sources = [mSrc, uSrc];
-      const startAt = ctx.currentTime + 0.04;
-      const wallStart = performance.now();
-      mSrc.start(startAt, Math.min(mStart, Math.max(0, mBuf.duration - 0.1)), mDur);
-      uSrc.start(startAt, Math.min(uStart, Math.max(0, uBuf.duration - 0.1)), uDur);
-
-      modelTrackEl?.classList.add('is-active');
-      userTrackEl?.classList.add('is-active');
-      if (statusEl) statusEl.textContent = '동시 재생 중 · 왼쪽: 기준 보이스 / 오른쪽: 내 녹음';
-
-      const tick = () => {
-        if (gen !== compareCtrl.gen) return;
-        const wallElapsed = (performance.now() - wallStart) / 1000;
-        if (ctx.state !== 'running' || wallElapsed > maxDur + 3) {
-          stopComparePlayback();
-          return;
-        }
-        const elapsed = Math.max(0, ctx.currentTime - startAt);
-        const mPct = Math.min(100, (elapsed / mDur) * 100);
-        const uPct = Math.min(100, (elapsed / uDur) * 100);
-        if (modelHeadEl) modelHeadEl.style.setProperty('--pos', `${mPct.toFixed(1)}%`);
-        if (userHeadEl) userHeadEl.style.setProperty('--pos', `${uPct.toFixed(1)}%`);
-        if (timeEl) timeEl.textContent = `${formatShortTime(elapsed)} / ${formatShortTime(maxDur)}`;
-        if (elapsed >= maxDur + 0.08) {
-          stopComparePlayback();
-          return;
-        }
-        compareCtrl.rafId = requestAnimationFrame(tick);
-      };
-      compareCtrl.rafId = requestAnimationFrame(tick);
-      return;
-    } catch (err) {
-      if (gen !== compareCtrl.gen) return;
-      const msg = `${err?.message || '동시 재생을 시작하지 못했습니다.'} '연속 비교'로 전환해 다시 눌러 주세요.`;
-      compareCtrl.onStopUi = () => resetUi(true);
-      stopComparePlayback();
-      if (statusEl) statusEl.textContent = msg;
-      return;
+      scheduledSources.push(mSrc, uSrc);
+      timelineSlots.push({ startOffset: cursor, mDur, uDur, slotDur });
+      cursor += slotDur + (slices.length > 1 ? 0.25 : 0);
     }
-  }
 
-  // Sequential comparison playback: Model -> 300ms gap -> User
-  const modelEl = $('model-audio');
-  const userEl = $('user-audio-engine');
-  if (modelUrl && modelEl.src !== modelUrl) modelEl.src = modelUrl;
-  const resolvedUserSrc = userUrl || '';
-  const canPlaySeqUser = Boolean(hasUser && resolvedUserSrc);
-  if (canPlaySeqUser && userEl.src !== resolvedUserSrc) userEl.src = resolvedUserSrc;
+    const totalDur = Math.max(0.2, cursor);
+    playCtrl.sources = scheduledSources;
+    if (statusEl) statusEl.textContent = '동시 재생 중 · 이어폰 왼쪽: 기준 보이스 / 오른쪽: 내 녹음';
 
-  const failSequential = (msg) => {
-    if (gen !== compareCtrl.gen) return;
-    compareCtrl.onStopUi = () => resetUi(true);
-    stopComparePlayback();
-    if (statusEl) statusEl.textContent = msg;
-  };
-
-  let userPhaseStarted = false;
-
-  // Prime userAudio inside the click gesture for iOS Safari autoplay continuity
-  if (canPlaySeqUser) {
-    try {
-      userEl.muted = true;
-      const p = userEl.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => {
-          if (gen === compareCtrl.gen && !userPhaseStarted) {
-            userEl.pause();
-            userEl.muted = false;
-          }
-        }).catch(() => { if (!userPhaseStarted) userEl.muted = false; });
-      } else if (!userPhaseStarted) {
-        userEl.pause();
-        userEl.muted = false;
-      }
-    } catch {
-      userEl.muted = false;
-    }
-  }
-
-  const mSpan = Math.max(0.2, mEnd - mStart);
-  const uSpan = Math.max(0.2, uEnd - uStart);
-
-  const playUserPhase = () => {
-    if (gen !== compareCtrl.gen) return;
-    userPhaseStarted = true;
-    if (!canPlaySeqUser) {
-      stopComparePlayback();
-      return;
-    }
-    modelTrackEl?.classList.remove('is-active');
-    userTrackEl?.classList.add('is-active');
-    if (modelHeadEl) modelHeadEl.style.setProperty('--pos', '100%');
-    if (statusEl) statusEl.textContent = '2/2 · 내 녹음 재생 중';
-    userEl.muted = false;
-    const phaseWallStart = performance.now();
-    seekAndPlayAudio(userEl, uStart, () => failSequential('내 녹음 재생을 시작하지 못했습니다. 다시 눌러 주세요.'));
-
-    const tickUser = () => {
-      if (gen !== compareCtrl.gen) return;
-      const wallElapsed = (performance.now() - phaseWallStart) / 1000;
-      if (wallElapsed > uSpan + 8) {
-        stopComparePlayback();
+    const wallStart = performance.now();
+    const tick = () => {
+      if (gen !== playCtrl.gen) return;
+      const wallElapsed = (performance.now() - wallStart) / 1000;
+      if (ctx.state !== 'running' || wallElapsed > totalDur + 3) {
+        stopPlayback();
         return;
       }
-      const cur = Number(userEl.currentTime || 0);
-      const pct = Math.max(0, Math.min(100, ((cur - uStart) / uSpan) * 100));
+      const elapsed = Math.max(0, ctx.currentTime - baseTime);
+      const pct = Math.min(100, (elapsed / totalDur) * 100);
+      if (modelHeadEl) modelHeadEl.style.setProperty('--pos', `${pct.toFixed(1)}%`);
       if (userHeadEl) userHeadEl.style.setProperty('--pos', `${pct.toFixed(1)}%`);
-      if (timeEl) timeEl.textContent = `내 녹음 ${formatShortTime(Math.max(0, cur - uStart))} / ${formatShortTime(uSpan)}`;
-      if (cur >= uEnd - 0.04 || userEl.ended) {
-        userEl.pause();
-        stopComparePlayback();
+      if (elapsed >= totalDur + 0.06) {
+        stopPlayback();
         return;
       }
-      compareCtrl.rafId = requestAnimationFrame(tickUser);
+      playCtrl.rafId = requestAnimationFrame(tick);
     };
-    compareCtrl.rafId = requestAnimationFrame(tickUser);
-  };
-
-  // Start model phase immediately inside click gesture
-  modelTrackEl?.classList.add('is-active');
-  userTrackEl?.classList.remove('is-active');
-  if (statusEl) statusEl.textContent = canPlaySeqUser ? '1/2 · 기준 보이스 재생 중' : '기준 보이스 재생 중 (이 문장은 미녹음)';
-  const modelWallStart = performance.now();
-  seekAndPlayAudio(modelEl, mStart, () => failSequential('기준 보이스 재생을 시작하지 못했습니다. 다시 눌러 주세요.'));
-
-  const tickModel = () => {
-    if (gen !== compareCtrl.gen) return;
-    const wallElapsed = (performance.now() - modelWallStart) / 1000;
-    if (wallElapsed > mSpan + 8) {
-      stopComparePlayback();
-      return;
-    }
-    const cur = Number(modelEl.currentTime || 0);
-    const pct = Math.max(0, Math.min(100, ((cur - mStart) / mSpan) * 100));
-    if (modelHeadEl) modelHeadEl.style.setProperty('--pos', `${pct.toFixed(1)}%`);
-    if (timeEl) timeEl.textContent = `기준 ${formatShortTime(Math.max(0, cur - mStart))} / ${formatShortTime(mSpan)}`;
-    if (cur >= mEnd - 0.04 || modelEl.ended) {
-      modelEl.pause();
-      if (canPlaySeqUser) {
-        if (statusEl) statusEl.textContent = '잠시 후 내 녹음이 이어집니다...';
-        compareCtrl.gapTimer = setTimeout(playUserPhase, 300);
-      } else {
-        stopComparePlayback();
-      }
-      return;
-    }
-    compareCtrl.rafId = requestAnimationFrame(tickModel);
-  };
-  compareCtrl.rafId = requestAnimationFrame(tickModel);
+    playCtrl.rafId = requestAnimationFrame(tick);
+  } catch (err) {
+    if (gen !== playCtrl.gen) return;
+    playCtrl.onStopUi = () => resetUi(true);
+    stopPlayback();
+    if (statusEl) statusEl.textContent = err?.message || '동시 재생을 시작하지 못했습니다. 파형을 탭해 단독으로 들어보세요.';
+  }
 }
 
 // ---------- Script List ----------
@@ -717,12 +700,11 @@ function renderScriptList() {
   const banner = $('list-banner');
   if (!state.aiEnabled) {
     banner.hidden = false;
-    banner.textContent = '현재 AI API 키 연결 전입니다. 기준 보이스 듣기·녹음·속도/끊어읽기/성량 파형 비교는 바로 사용할 수 있습니다.';
+    banner.textContent = '현재 AI API 키 연결 전입니다. 기준 보이스 듣기·녹음·파형 비교는 바로 사용할 수 있습니다.';
   } else {
     banner.hidden = true;
   }
 
-  // Show all registered scripts (language tabs are hidden for now)
   const list = state.scripts;
   const el = $('script-list');
   if (!list.length) {
@@ -764,7 +746,7 @@ function renderScriptList() {
   }
 }
 
-// ---------- Practice View (Script + Re-record Coaching Mode) ----------
+// ---------- Practice View ----------
 function getScriptSegments(script) {
   if (Array.isArray(script?.segments) && script.segments.length) return script.segments;
   return String(script?.script_text || '')
@@ -816,8 +798,8 @@ function renderSegments(script) {
   const el = $('script-segments');
   el.innerHTML = segs
     .map((s, i) => {
-      const startAttr = Number.isFinite(Number(s.start_sec)) ? String(Number(s.start_sec)) : '';
-      const endAttr = Number.isFinite(Number(s.end_sec)) ? String(Number(s.end_sec)) : '';
+      const startAttr = s.start_sec != null && Number.isFinite(Number(s.start_sec)) ? String(Number(s.start_sec)) : '';
+      const endAttr = s.end_sec != null && Number.isFinite(Number(s.end_sec)) ? String(Number(s.end_sec)) : '';
       const segIssues = issueMap.get(i) || [];
       const hasIssue = segIssues.length > 0;
       const firstIss = segIssues[0];
@@ -855,7 +837,6 @@ function renderSegments(script) {
   renderCoachRibbon();
 }
 
-// iOS Safari requires play() synchronously inside the user click gesture.
 function playAudioSlice(audioEl, startSec, endSec) {
   const start = Math.max(0, Number(startSec) || 0);
   const end = Math.max(start + 0.5, Number(endSec) || start + 2);
@@ -940,6 +921,14 @@ async function loadAttemptsForActiveScript() {
   renderHistory();
 }
 
+function getAttemptScopeTag(a) {
+  const fb = a?.feedback;
+  const sp = Number(fb?.spoken_count || 0);
+  const tot = Number(fb?.total_segments || 0);
+  if (sp > 0 && tot > 1 && sp < tot) return `${sp}/${tot}문장`;
+  return '';
+}
+
 function renderHistory() {
   const el = $('history-list');
   $('history-count').textContent = `${state.attempts.length}건`;
@@ -957,11 +946,13 @@ function renderHistory() {
       } else if (a.status === 'error') {
         badge = '<span class="pill pill-muted">오류</span>';
       }
+      const scopeTag = getAttemptScopeTag(a);
+      const scopeHtml = scopeTag ? `<span class="pill pill-muted">${escapeHtml(scopeTag)}</span>` : '';
       return `
         <div class="history-row">
           <button type="button" class="history-main" data-id="${escapeHtml(a.id)}">
             <div><strong>${formatDate(a.created_at)}</strong> · ${formatTime(a.duration_sec)}</div>
-            <div class="small muted">${badge}</div>
+            <div class="small muted">${badge} ${scopeHtml}</div>
           </button>
           <button type="button" class="btn btn-ghost btn-sm btn-danger-text" data-del="${escapeHtml(a.id)}">삭제</button>
         </div>
@@ -980,7 +971,7 @@ function renderHistory() {
       if (!confirm('이 연습 기록을 삭제할까요?')) return;
       try {
         await api.deleteAttempt(btn.dataset.del);
-        compareCtrl.bufferCache.delete(`user:${btn.dataset.del}`);
+        playCtrl.bufferCache.delete(`user:${btn.dataset.del}`);
         if (state.lastUploadedDraft?.attemptId === btn.dataset.del) {
           clearLastUploadedDraft();
         }
@@ -1000,7 +991,7 @@ function renderHistory() {
   }
 }
 
-// ---------- Dedicated Result / Loading View (V2) ----------
+// ---------- Loading Stage & Auto Evaluation (25s sync race + 1.2s fast poll) ----------
 function setLoadingSteps(step) {
   const map = {
     upload: { upload: 'is-active', acoustic: 'is-pending', ai: 'is-pending' },
@@ -1019,26 +1010,10 @@ function setLoadingSteps(step) {
 }
 
 function renderLoadingStageVisuals(script, userMetrics) {
-  const mTrack = $('scan-track-model');
-  const uTrack = $('scan-track-mine');
-  const mSvg = $('scan-wave-model');
-  const uSvg = $('scan-wave-mine');
-
-  if (Array.isArray(script?.model_metrics?.rmsTimeline) && script.model_metrics.rmsTimeline.length) {
-    mTrack.classList.remove('is-placeholder');
-    mSvg.innerHTML = buildWaveSvgInner(script.model_metrics.rmsTimeline, 240, 48, 60);
-  } else {
-    mTrack.classList.add('is-placeholder');
-    mSvg.innerHTML = '';
-  }
-
-  if (Array.isArray(userMetrics?.rmsTimeline) && userMetrics.rmsTimeline.length) {
-    uTrack.classList.remove('is-placeholder');
-    uSvg.innerHTML = buildWaveSvgInner(userMetrics.rmsTimeline, 240, 48, 60);
-  } else {
-    uTrack.classList.add('is-placeholder');
-    uSvg.innerHTML = '';
-  }
+  const mBars = sliceWaveBarsFromMetrics(script?.model_metrics, 0, Number(script?.model_duration_sec || 0), 44);
+  const uBars = sliceWaveBarsFromMetrics(userMetrics, 0, Number(userMetrics?.durationSec || 0), 44);
+  $('scan-wave-model').innerHTML = buildV3WaveBarsHtml(mBars, 44, false);
+  $('scan-wave-mine').innerHTML = buildV3WaveBarsHtml(uBars, 44, false);
 
   const preview = $('acoustic-preview');
   const grid = $('ap-grid');
@@ -1047,24 +1022,26 @@ function renderLoadingStageVisuals(script, userMetrics) {
     return;
   }
   const cmp = compareMetrics(script?.model_metrics, userMetrics);
+  const vol = computeSegmentVolumeSimilarity(script?.model_metrics, userMetrics, [], []);
   preview.hidden = false;
   if (!cmp.hasSpeech) {
     grid.innerHTML = `<div class="ap-item" style="--sim:0"><dt>음성 감지</dt><dd>소리가 거의 들리지 않습니다</dd></div>`;
     return;
   }
-  const volSim = cmp.isPartial ? null : cmp.volumeSimilarityPct;
-  const spdSim = cmp.isPartial ? null : cmp.speedSimilarityPct;
-  const pauseSim = cmp.isPartial ? null : cmp.pauseSimilarityPct;
-  const speedDesc = describeSpeedDelta(cmp);
-  const volText = volSim !== null ? `기준과 ${volSim}%` : cmp.volumeStabilityLabel;
-  const pauseText = pauseSim !== null
-    ? `기준과 ${pauseSim}% · ${Number(userMetrics.pauseCount || 0)}회`
-    : `${Number(userMetrics.pauseCount || 0)}회 끊어읽음`;
+  const spdLabel = cmp.isPartial
+    ? `부분 녹음 (${Number(userMetrics.trimmedDurationSec || 0).toFixed(1)}초)`
+    : cmp.durationRatioPct === null
+      ? '-'
+      : Math.abs(cmp.durationRatioPct - 100) <= 4
+        ? '기준과 거의 동일'
+        : cmp.durationRatioPct > 100
+          ? `기준보다 ${cmp.durationRatioPct - 100}% 느림`
+          : `기준보다 ${100 - cmp.durationRatioPct}% 빠름`;
 
   grid.innerHTML = `
-    <div class="ap-item" style="--sim:${spdSim ?? 0}"><dt>속도</dt><dd>${escapeHtml(speedDesc)}</dd></div>
-    <div class="ap-item" style="--sim:${pauseSim ?? 0}"><dt>끊어읽기</dt><dd>${escapeHtml(pauseText)}</dd></div>
-    <div class="ap-item" style="--sim:${volSim ?? 0}"><dt>성량</dt><dd>${escapeHtml(volText)}</dd></div>
+    <div class="ap-item" style="--sim:${cmp.isPartial ? 75 : (cmp.speedSimilarityPct ?? 0)}"><dt>속도</dt><dd>${escapeHtml(spdLabel)}</dd></div>
+    <div class="ap-item" style="--sim:${cmp.isPartial ? 75 : (cmp.pauseSimilarityPct ?? 0)}"><dt>끊어읽기</dt><dd>${Number(userMetrics.pauseCount || 0)}회 · 평균 ${Number(userMetrics.avgPauseSec || 0).toFixed(1)}초</dd></div>
+    <div class="ap-item" style="--sim:${vol.similarityPct}"><dt>성량 흐름</dt><dd>유사도 ${vol.similarityPct}%${vol.isEstimated ? ' (추정)' : ''}</dd></div>
   `;
 }
 
@@ -1093,6 +1070,7 @@ async function startAutoEvaluation(draft) {
   if (!state.activeScript || !draft) return;
   const gen = ++state.evalGen;
   const scriptId = state.activeScript.id;
+  const clientAttemptId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : '';
   stopPolling();
   disposeCompareAudio();
   clearPendingDraft();
@@ -1107,12 +1085,12 @@ async function startAutoEvaluation(draft) {
   $('load-error-box').hidden = true;
   $('load-title').textContent = draft.truncated
     ? `앞 ${MAX_RECORD_SEC / 60}분 구간을 기준 보이스와 비교하고 있어요`
-    : '전체 방송문을 기준 보이스와 비교하고 있어요';
+    : 'AI가 발음·억양·강세·톤을 빠르게 분석하고 있어요';
   $('btn-retry-coach').disabled = true;
-  $('btn-retry-coach').textContent = 'AI 분석이 끝나면 바로 다시 녹음할 수 있어요';
+  $('btn-retry-coach').textContent = '분석이 끝나면 바로 다시 녹음할 수 있어요';
 
   renderLoadingStageVisuals(state.activeScript, draft.metrics);
-  setLoadingSteps('upload');
+  setLoadingSteps('ai');
   startLoadTimer();
   showView('result');
 
@@ -1127,24 +1105,19 @@ async function startAutoEvaluation(draft) {
   try {
     const fd = new FormData();
     fd.set('script_id', scriptId);
+    if (clientAttemptId) fd.set('attempt_id', clientAttemptId);
     fd.set('mode', 'pro');
     fd.set('client_metrics', JSON.stringify(draft.metrics));
     fd.set('audio', new File([draft.wavBlob], 'recording.wav', { type: 'audio/wav' }));
 
     const res = await api.evaluateAudio(fd);
-    if (state.pendingDraft === draft) {
-      state.pendingDraft = null;
-    }
-    // User navigated away or started another recording while uploading
+    if (state.pendingDraft === draft) state.pendingDraft = null;
     if (gen !== state.evalGen || state.activeScript?.id !== scriptId) {
       revokeDraft(draft);
-      if (state.activeScript?.id === scriptId) {
-        await loadAttemptsForActiveScript().catch(() => {});
-      }
+      if (state.activeScript?.id === scriptId) await loadAttemptsForActiveScript().catch(() => {});
       return;
     }
 
-    // Move draft to lastUploadedDraft bound strictly to this attempt ID
     clearLastUploadedDraft();
     state.lastUploadedDraft = { ...draft, attemptId: res.attempt.id };
     state.errorSaveDraft = null;
@@ -1154,17 +1127,31 @@ async function startAutoEvaluation(draft) {
 
     if (res.attempt?.status === 'pending') {
       setLoadingSteps('ai');
-      $('load-title').textContent = 'AI가 발음·억양·강세·톤을 정밀하게 듣고 있어요';
       startPollingAttempt(res.attempt.id);
     } else {
       openResultViewForAttempt(res.attempt);
     }
   } catch (err) {
-    if (err?.status === 401) return; // handled by onUnauthorized preserving pendingDraft
+    if (err?.status === 401) return;
     if (gen !== state.evalGen || state.activeScript?.id !== scriptId) {
       if (state.pendingDraft === draft) clearPendingDraft();
       else revokeDraft(draft);
       return;
+    }
+    // If iOS backgrounded during 25s sync wait, recover via clientAttemptId!
+    if (clientAttemptId && err?.status === 0) {
+      try {
+        const probe = await api.getAttempt(clientAttemptId);
+        if (probe?.attempt && gen === state.evalGen && state.activeScript?.id === scriptId) {
+          if (state.pendingDraft === draft) state.pendingDraft = null;
+          clearLastUploadedDraft();
+          state.lastUploadedDraft = { ...draft, attemptId: probe.attempt.id };
+          openResultViewForAttempt(probe.attempt);
+          return;
+        }
+      } catch {
+        // fall through to retry error UI
+      }
     }
     showLoadingError(
       `${err?.message || '업로드 중 오류가 발생했습니다.'} 녹음은 안전하게 보관 중입니다.`,
@@ -1175,7 +1162,7 @@ async function startAutoEvaluation(draft) {
 
 function openResultViewForAttempt(attempt) {
   stopPolling();
-  stopComparePlayback();
+  stopPlayback();
   state.activeAttempt = attempt;
   const script = state.activeScript;
   if (!script || !attempt) return;
@@ -1188,9 +1175,9 @@ function openResultViewForAttempt(attempt) {
     $('eval-loading-stage').classList.remove('has-error');
     $('eval-loading-stage').setAttribute('aria-busy', 'true');
     $('load-error-box').hidden = true;
-    $('load-title').textContent = 'AI가 발음·억양·강세·톤을 정밀하게 듣고 있어요';
+    $('load-title').textContent = 'AI가 발음·억양·강세·톤을 정밀하게 분석하고 있어요';
     $('btn-retry-coach').disabled = true;
-    $('btn-retry-coach').textContent = 'AI 분석이 끝나면 바로 다시 녹음할 수 있어요';
+    $('btn-retry-coach').textContent = '분석이 끝나면 바로 다시 녹음할 수 있어요';
     renderLoadingStageVisuals(script, attempt.client_metrics);
     setLoadingSteps('ai');
     startLoadTimer();
@@ -1214,7 +1201,6 @@ function openResultViewForAttempt(attempt) {
     return;
   }
 
-  // status === 'done' or 'acoustic_only'
   stopLoadTimer();
   const view = $('view-result');
   view.dataset.state = 'done';
@@ -1226,7 +1212,7 @@ function startPollingAttempt(attemptId) {
   stopPolling();
   const gen = state.pollGen;
   let count = 0;
-  const maxPolls = 60; // ~3 minutes
+  const maxPolls = 110; // ~2.5 min at 1.2s interval
 
   const poll = async () => {
     if (gen !== state.pollGen) return;
@@ -1244,14 +1230,14 @@ function startPollingAttempt(attemptId) {
       if (count >= maxPolls) {
         stopPolling();
         const matchingDraft = state.lastUploadedDraft?.attemptId === attemptId ? state.lastUploadedDraft : null;
-        showLoadingError('AI 분석이 예상보다 오래 걸리고 있습니다. 잠시 후 기록에서 다시 확인하거나 재시도해 주세요.', {
+        showLoadingError('AI 분석이 예상보다 오래 걸리고 있습니다. 다시 시도하거나 잠시 후 기록에서 확인해 주세요.', {
           canRetryUpload: false,
           saveDraft: matchingDraft,
           reevalAttemptId: attemptId,
         });
         return;
       }
-      state.pollTimer = setTimeout(poll, 3000);
+      state.pollTimer = setTimeout(poll, 1200);
     } catch (err) {
       if (gen !== state.pollGen) return;
       if (err && err.status >= 400 && err.status < 500) {
@@ -1264,176 +1250,60 @@ function startPollingAttempt(attemptId) {
         showLoadingError('네트워크 연결이 불안정합니다. 잠시 후 기록에서 확인해 주세요.', { reevalAttemptId: attemptId });
         return;
       }
-      state.pollTimer = setTimeout(poll, 4500);
+      state.pollTimer = setTimeout(poll, 2500);
     }
   };
-  state.pollTimer = setTimeout(poll, 2500);
+  state.pollTimer = setTimeout(poll, 1200);
 }
 
-// ---------- Completed Analysis Renderer (V2 4-Section Layout) ----------
-function findRelatedSegmentIdx(priorityText, issues, segments) {
-  const lower = String(priorityText || '').toLowerCase();
+// ---------- V3 Completed Analysis Renderer ----------
+function normalizePriorityItem(p, issues, segments) {
   const validIdx = (raw) => {
     const idx = Number(raw);
     return Number.isInteger(idx) && idx >= 0 && idx < segments.length ? idx : null;
   };
+  if (p && typeof p === 'object') {
+    return { text: String(p.text || '').trim(), segmentIdx: validIdx(p.segment_index) };
+  }
+  const text = String(p || '').trim();
+  const lower = text.toLowerCase();
   for (const iss of issues) {
     const idx = validIdx(iss.segment_index);
     if (idx === null) continue;
-    const phrase = String(iss.phrase || '').toLowerCase();
-    if (phrase.length >= 4 && lower.includes(phrase.slice(0, Math.min(phrase.length, 14)))) {
-      return idx;
-    }
     const catName = CATEGORY_META[iss.category]?.name || '';
-    if (catName && lower.includes(catName)) {
-      return idx;
-    }
+    if (catName && lower.includes(catName)) return { text, segmentIdx: idx };
   }
-  const m = lower.match(/문장\s*(\d+)/);
-  if (m) {
-    return validIdx(Number(m[1]) - 1);
+  return { text, segmentIdx: null };
+}
+
+function formatRangeBadgeText(spokenIndices, totalCount, isPartial) {
+  if (!isPartial || !spokenIndices.length || spokenIndices.length >= totalCount) {
+    return `전체 ${totalCount}문장`;
   }
-  return null;
+  const first = spokenIndices[0] + 1;
+  const last = spokenIndices[spokenIndices.length - 1] + 1;
+  if (first === last) return `문장 ${first} · 부분 녹음`;
+  return `문장 ${first}–${last} (${spokenIndices.length}/${totalCount}) · 부분 녹음`;
 }
 
 function renderCompletedResult(attempt, script) {
-  stopComparePlayback();
+  stopPlayback();
   const root = $('result-done-root');
   const isAcousticOnly = attempt.status === 'acoustic_only';
   const rubricMeta = state.rubrics[script.lang] || { target_score: 90 };
   const targetScore = Number(rubricMeta.target_score || 90);
   const fb = attempt.feedback || {};
   const rubricItems = Array.isArray(attempt.rubric) ? attempt.rubric : [];
-  const priorities = Array.isArray(fb.top_priorities) ? fb.top_priorities.slice(0, 3) : [];
+  const rawPriorities = Array.isArray(fb.top_priorities) ? fb.top_priorities.slice(0, 3) : [];
   const issues = Array.isArray(fb.phrase_issues) ? fb.phrase_issues : [];
-  const omissions = Array.isArray(fb.script_omissions) ? fb.script_omissions : [];
+  const misreads = Array.isArray(fb.misreads)
+    ? fb.misreads
+    : Array.isArray(fb.script_omissions)
+      ? fb.script_omissions.filter((s) => !/^#\d+\s/.test(String(s)))
+      : [];
   const alignments = Array.isArray(fb.sentence_alignments) ? fb.sentence_alignments : [];
   const segments = getScriptSegments(script);
 
-  const cmp = compareMetrics(script.model_metrics, attempt.client_metrics);
-  const isPartial = Boolean(fb.is_partial_recording || cmp.isPartial);
-  const totalNum = isAcousticOnly ? null : Number(attempt.total_score || 0);
-  const acousticSimVal = isPartial || !cmp.hasSpeech ? null : (cmp.volumeSimilarityPct ?? cmp.speedSimilarityPct ?? null);
-  const scorePct = isAcousticOnly
-    ? Number(acousticSimVal ?? 0)
-    : Math.max(0, Math.min(100, totalNum));
-
-  // Growth chips
-  const doneAttempts = state.attempts.filter((a) => a.status === 'done' && a.total_score !== null);
-  const curIdx = doneAttempts.findIndex((a) => a.id === attempt.id);
-  const prev = curIdx >= 0 && doneAttempts[curIdx + 1] ? doneAttempts[curIdx + 1] : null;
-  let deltaChip = '<li class="g-chip">첫 AI 채점</li>';
-  if (isAcousticOnly) {
-    deltaChip = '<li class="g-chip">음향 기본 비교</li>';
-  } else if (prev) {
-    const d = totalNum - Number(prev.total_score);
-    if (d > 0) deltaChip = `<li class="g-chip is-up">직전 대비 +${d}점</li>`;
-    else if (d < 0) deltaChip = `<li class="g-chip is-down">직전 대비 ${d}점</li>`;
-    else deltaChip = '<li class="g-chip">직전과 동일</li>';
-  }
-
-  const todayCount = state.attempts.filter((a) => isSameLocalDay(a.created_at, attempt.created_at || new Date().toISOString())).length || 1;
-  let goalChip = '';
-  if (!isAcousticOnly) {
-    const gap = totalNum - targetScore;
-    const label = gap >= 0 ? `목표(${targetScore}점) 달성!` : `목표까지 ${Math.abs(gap)}점`;
-    goalChip = `<li><button id="btn-edit-target" type="button" class="g-chip g-chip-btn is-goal">${escapeHtml(label)}</button></li>`;
-  }
-
-  const mDur = Number(script.model_metrics?.trimmedDurationSec || script.model_duration_sec || 0);
-  const uDur = Number(attempt.client_metrics?.trimmedDurationSec || attempt.duration_sec || 0);
-  const partialHtml = isPartial
-    ? `<p class="partial-note">전체 중 일부 구간만 녹음되었습니다 (기준 ${mDur.toFixed(1)}초 중 ${uDur.toFixed(1)}초). 녹음된 문장 기준으로 분석했습니다.</p>`
-    : '';
-
-  const topFixesHtml = priorities.length
-    ? `
-      <h2 class="top-fixes-title">핵심 개선 TOP ${priorities.length}</h2>
-      <ol class="top-fixes">
-        ${priorities
-          .map((p) => {
-            const relIdx = findRelatedSegmentIdx(p, issues, segments);
-            const jumpBtn = relIdx !== null
-              ? `<button class="fix-go" type="button" data-jump-seg="${relIdx}">문장 ${relIdx + 1}</button>`
-              : '';
-            return `<li class="fix-card"><div><p>${escapeHtml(p)}</p></div>${jumpBtn}</li>`;
-          })
-          .join('')}
-      </ol>
-    `
-    : '';
-
-  // ② 7가지 모델 유사도 행 (공식 6항목 + 성량 음향 측정)
-  const rubricByKey = new Map(rubricItems.map((r) => [r.key, r]));
-  const sixKeys = ['pronunciation', 'intonation', 'stress', 'pause', 'tone', 'speed'];
-  const simRows = [];
-
-  for (const key of sixKeys) {
-    const meta = CATEGORY_META[key];
-    const item = rubricByKey.get(key);
-    if (item) {
-      const sim = Number.isFinite(Number(item.similarity_pct))
-        ? Math.max(0, Math.min(100, Math.round(Number(item.similarity_pct))))
-        : Math.round((Number(item.score) / Math.max(1, Number(item.max_score))) * 100);
-      const lvl = getLevelFromSim(sim);
-      let extraNote = item.summary || '';
-      if (key === 'speed' && !isPartial && cmp.hasSpeech) {
-        extraNote = `${describeSpeedDelta(cmp)} · ${extraNote}`;
-      } else if (key === 'pause' && !isPartial && cmp.hasSpeech) {
-        extraNote = `끊어읽기 ${Number(attempt.client_metrics?.pauseCount || 0)}회(기준 ${Number(script.model_metrics?.pauseCount || 0)}회) · ${extraNote}`;
-      }
-      simRows.push(`
-        <li class="sim-row" data-level="${lvl}" style="--sim:${sim}">
-          <span class="sim-name">${escapeHtml(meta.name)} <small>${escapeHtml(meta.sub)}</small></span>
-          <span class="sim-score"><b class="sim-grade">${escapeHtml(item.grade)}</b>${Number(item.score)}/${Number(item.max_score)}점</span>
-          <div class="sim-bar" role="meter" aria-label="${escapeHtml(meta.name)} 기준 보이스 유사도" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${sim}">
-            <span class="sim-track"><i></i></span><span class="sim-pct">${sim}%</span>
-          </div>
-          <p class="sim-note">${escapeHtml(extraNote)}</p>
-        </li>
-      `);
-    } else if (isAcousticOnly && (key === 'speed' || key === 'pause')) {
-      const simVal = isPartial ? null : (key === 'speed' ? cmp.speedSimilarityPct : cmp.pauseSimilarityPct);
-      const lvl = simVal !== null ? getLevelFromSim(simVal) : 'mid';
-      const note = key === 'speed'
-        ? `${describeSpeedDelta(cmp)} (기준 ${mDur.toFixed(1)}초 / 나 ${uDur.toFixed(1)}초)`
-        : `끊어읽기 ${Number(attempt.client_metrics?.pauseCount || 0)}회 · 평균 ${Number(attempt.client_metrics?.avgPauseSec || 0).toFixed(2)}초 (기준 ${Number(script.model_metrics?.pauseCount || 0)}회)`;
-      simRows.push(`
-        <li class="sim-row is-acoustic" data-level="${lvl}" style="--sim:${simVal ?? 0}">
-          <span class="sim-name">${escapeHtml(meta.name)} <small>${escapeHtml(meta.sub)}</small></span>
-          <span class="sim-score"><b class="sim-grade">음향 측정</b></span>
-          <div class="sim-bar" role="meter" aria-label="${escapeHtml(meta.name)} 유사도" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${simVal ?? 0}">
-            <span class="sim-track"><i></i></span><span class="sim-pct">${simVal !== null ? `${simVal}%` : '-'}</span>
-          </div>
-          <p class="sim-note">${escapeHtml(note)}</p>
-        </li>
-      `);
-    }
-  }
-
-  // 7번째 항목: 성량 (음향 파형 기반 — 부분 녹음일 때는 전체 비교 점수 대신 안정감만 표시)
-  const volSim = isPartial ? null : cmp.volumeSimilarityPct;
-  const volDisplayPct = volSim !== null ? volSim : 0;
-  const volLevel = volSim !== null ? getLevelFromSim(volSim) : 'mid';
-  const volNote = !cmp.hasSpeech
-    ? '음성이 거의 감지되지 않았습니다.'
-    : isPartial
-      ? `일부 구간 녹음 · ${cmp.volumeStabilityLabel}`
-      : `기준 보이스와 강약 흐름 ${volSim}% 유사 · ${cmp.volumeStabilityLabel}`;
-  simRows.push(`
-    <li class="sim-row is-acoustic" data-level="${volLevel}" style="--sim:${volDisplayPct}">
-      <span class="sim-name">${CATEGORY_META.volume.name} <small>${CATEGORY_META.volume.sub}</small></span>
-      <span class="sim-score"><b class="sim-grade">음향 측정</b></span>
-      <div class="sim-bar" role="meter" aria-label="성량 기준 보이스 유사도" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${volDisplayPct}">
-        <span class="sim-track"><i></i></span><span class="sim-pct">${volSim !== null ? `${volSim}%` : '-'}</span>
-      </div>
-      <p class="sim-note">${escapeHtml(volNote)}</p>
-    </li>
-  `);
-
-  // ③ 전체 파형 비교 재생 SVG
-  const modelTimeline = script.model_metrics?.rmsTimeline || [];
-  const userTimeline = attempt.client_metrics?.rmsTimeline || [];
   const fullModelDur = Number(script.model_metrics?.durationSec || script.model_duration_sec || 0);
   const fullUserDur = Number(attempt.client_metrics?.durationSec || attempt.duration_sec || 0);
   const mTrimStart = Number(script.model_metrics?.trimStartSec || 0);
@@ -1441,14 +1311,14 @@ function renderCompletedResult(attempt, script) {
   const uTrimStart = Number(attempt.client_metrics?.trimStartSec || 0);
   const uTrimDur = Number(attempt.client_metrics?.trimmedDurationSec || fullUserDur || 0);
 
-  // ④ 문장별 1:1 비교 카드 데이터 조합
+  const cmp = compareMetrics(script.model_metrics, attempt.client_metrics);
   const alignByIdx = new Map(alignments.map((a) => [Number(a.segment_index), a]));
   const issuesByIdx = getIssuesBySegment(attempt);
+
+  // Build 1:1 sentence data with 50ms high-res waveform bars
   const segCardsData = segments.map((seg, idx) => {
     const align = alignByIdx.get(idx);
     const segIssues = issuesByIdx.get(idx) || [];
-    const hasIssue = segIssues.length > 0 || align?.quality === 'improve';
-
     const hasModelTiming =
       seg.start_sec != null &&
       seg.end_sec != null &&
@@ -1459,11 +1329,13 @@ function renderCompletedResult(attempt, script) {
     const mEnd = hasModelTiming ? Number(seg.end_sec) : fullModelDur;
 
     let spoken = false;
+    let skipped = false;
     let uStart = null;
     let uEnd = null;
 
     if (align) {
       spoken = Boolean(align.spoken && Number(align.user_end_sec) > Number(align.user_start_sec) + 0.05);
+      skipped = Boolean(!spoken && align.skipped);
       if (spoken) {
         uStart = Number(align.user_start_sec);
         uEnd = Number(align.user_end_sec);
@@ -1476,10 +1348,7 @@ function renderCompletedResult(attempt, script) {
         uStart = s0;
         uEnd = e0;
       }
-    }
-
-    if (!align && !isPartial && uStart === null && hasModelTiming && mTrimDur > 0 && uTrimDur > 0) {
-      // Trimmed proportional fallback for older attempts without sentence_alignments
+    } else if (!cmp.isPartial && hasModelTiming && mTrimDur > 0 && uTrimDur > 0) {
       const ratio = uTrimDur / mTrimDur;
       const calcS = Math.max(0, uTrimStart + (mStart - mTrimStart) * ratio);
       const calcE = Math.min(fullUserDur || calcS + 1, uTrimStart + (mEnd - mTrimStart) * ratio);
@@ -1490,133 +1359,311 @@ function renderCompletedResult(attempt, script) {
       }
     }
 
-    const quality = !spoken ? 'missed' : hasIssue ? 'improve' : 'good';
+    const hasIssue = spoken && (segIssues.length > 0 || align?.quality === 'improve');
+    const quality = !spoken ? (skipped ? 'skipped' : 'missed') : hasIssue ? 'improve' : 'good';
     const mBars = hasModelTiming
-      ? sliceWaveBars(modelTimeline, fullModelDur, mStart, mEnd, 32)
+      ? sliceWaveBarsFromMetrics(script.model_metrics, mStart, mEnd, 32)
       : new Array(32).fill(0.08);
     const uBars = spoken && uStart !== null && uEnd !== null
-      ? sliceWaveBars(userTimeline, fullUserDur, uStart, uEnd, 32)
-      : new Array(32).fill(0.04);
+      ? sliceWaveBarsFromMetrics(attempt.client_metrics, uStart, uEnd, 32)
+      : new Array(32).fill(0.06);
 
     return {
       idx,
       seg,
       spoken,
+      skipped,
       quality,
       hasIssue,
       segIssues,
       mStart,
       mEnd,
+      mDur: Math.max(0, mEnd - mStart),
       uStart: uStart ?? 0,
       uEnd: uEnd ?? 0,
+      uDur: spoken && uStart !== null && uEnd !== null ? Math.max(0, uEnd - uStart) : 0,
       mBars,
       uBars,
     };
   });
 
-  const issueCardCount = segCardsData.filter((c) => c.hasIssue).length;
-  const defaultFilter = issueCardCount > 0 ? 'issue' : 'all';
+  const spokenCards = segCardsData.filter((c) => c.spoken);
+  const weakCards = spokenCards.filter((c) => c.hasIssue);
+  const unspokenCards = segCardsData.filter((c) => !c.spoken);
+  const spokenIndices = spokenCards.map((c) => c.idx);
+  const isPartial =
+    Boolean(fb.is_partial_recording) ||
+    (segments.length > 1 && spokenCards.length > 0 && spokenCards.length < segments.length) ||
+    (!spokenCards.length && cmp.isPartial);
 
-  const omissionsHtml = omissions.length
-    ? `<div class="partial-note"><strong>대본과 다르게 읽거나 빠진 부분:</strong> ${omissions.map(escapeHtml).join(', ')}</div>`
+  // Range-matched model vs user durations for accurate partial speed & overview wave
+  const rangeMStart = spokenCards.length ? spokenCards[0].mStart : 0;
+  const rangeMEnd = spokenCards.length ? spokenCards[spokenCards.length - 1].mEnd : fullModelDur;
+  const rangeUStart = spokenCards.length ? spokenCards[0].uStart : 0;
+  const rangeUEnd = spokenCards.length ? spokenCards[spokenCards.length - 1].uEnd : fullUserDur;
+  const rangeMDur = Math.max(0.2, rangeMEnd - rangeMStart);
+  const rangeUDur = Math.max(0.2, rangeUEnd - rangeUStart);
+  const rangeSpeedRatioPct = rangeMDur > 0 && rangeUDur > 0 ? Math.round((rangeUDur / rangeMDur) * 100) : null;
+  const rangeSpeedText = rangeSpeedRatioPct === null
+    ? '-'
+    : Math.abs(rangeSpeedRatioPct - 100) <= 5
+      ? '기준과 거의 동일'
+      : rangeSpeedRatioPct > 100
+        ? `기준보다 ${rangeSpeedRatioPct - 100}% 느림`
+        : `기준보다 ${100 - rangeSpeedRatioPct}% 빠름`;
+
+  // 7th factor: Volume dynamics similarity (ALWAYS computed via 50ms high-res Pearson!)
+  const volInfo = computeSegmentVolumeSimilarity(
+    script.model_metrics,
+    attempt.client_metrics,
+    segments,
+    alignments,
+  );
+
+  // Total score & same-scope previous comparison
+  const totalNum = isAcousticOnly ? null : Number(attempt.total_score || 0);
+  const displayScore = isAcousticOnly ? volInfo.similarityPct : Math.max(0, Math.min(100, totalNum));
+  const scopeText = formatRangeBadgeText(spokenIndices, segments.length, isPartial);
+  const myScopeKey = isPartial ? `partial:${spokenIndices.join(',')}` : 'full';
+  const sameScopeDone = state.attempts.filter((a) => {
+    if (a.status !== 'done' || a.total_score === null) return false;
+    const al = Array.isArray(a.feedback?.sentence_alignments) ? a.feedback.sentence_alignments.filter((x) => x.spoken) : [];
+    const k = a.feedback?.is_partial_recording && al.length ? `partial:${al.map((x) => x.segment_index).join(',')}` : 'full';
+    return k === myScopeKey;
+  });
+  const curIdx = sameScopeDone.findIndex((a) => a.id === attempt.id);
+  const prev = curIdx >= 0 && sameScopeDone[curIdx + 1] ? sameScopeDone[curIdx + 1] : null;
+  let deltaChipHtml = '<span class="growth-chip">첫 평가</span>';
+  if (isAcousticOnly) {
+    deltaChipHtml = '<span class="growth-chip">음향 비교</span>';
+  } else if (prev) {
+    const d = totalNum - Number(prev.total_score);
+    if (d > 0) deltaChipHtml = `<span class="growth-chip is-up">직전 대비 <b>▲ ${d}</b></span>`;
+    else if (d < 0) deltaChipHtml = `<span class="growth-chip is-down">직전 대비 <b>▼ ${Math.abs(d)}</b></span>`;
+    else deltaChipHtml = '<span class="growth-chip">직전과 <b>동일</b></span>';
+  }
+  const todayCount = state.attempts.filter((a) => isSameLocalDay(a.created_at, attempt.created_at || new Date().toISOString())).length || 1;
+  const goalChipHtml = !isAcousticOnly
+    ? `<button id="btn-edit-target" type="button" class="growth-chip growth-chip-btn">목표 <b>${targetScore}</b></button>`
     : '';
 
-  const acousticRetryBanner = isAcousticOnly
-    ? `<div style="padding:0 16px 16px"><button id="btn-reeval-inline" type="button" class="btn btn-primary btn-block">AI 정밀 채점 실행</button><p id="reeval-inline-msg" class="error-text"></p></div>`
+  // TOP 3 Priorities
+  const priorities = rawPriorities.map((p) => normalizePriorityItem(p, issues, segments)).filter((p) => p.text);
+  const top3Html = priorities.length
+    ? `
+      <div class="hero-top3">
+        <h3 class="v3-eyebrow">핵심 개선 TOP ${priorities.length}</h3>
+        <ol>
+          ${priorities
+            .map(
+              (p, i) => `
+            <li>
+              <button class="jump-btn" type="button" data-jump-seg="${p.segmentIdx !== null ? p.segmentIdx : ''}">
+                <span class="jump-rank">${i + 1}</span>
+                <span class="jump-text">${escapeHtml(p.text)}${p.segmentIdx !== null ? `<small>문장 ${p.segmentIdx + 1}</small>` : ''}</span>
+                ${p.segmentIdx !== null ? '<span class="jump-go">이동 →</span>' : ''}
+              </button>
+            </li>
+          `,
+            )
+            .join('')}
+        </ol>
+      </div>
+    `
+    : '';
+
+  const misreadHtml = misreads.length
+    ? `<div class="misread-box"><strong>읽은 구간 내 오독·누락:</strong> ${misreads.map(escapeHtml).join(', ')}</div>`
+    : '';
+
+  // ② 7요소 유사도 행 (6 공식 + 1 성량 음향 측정 — 빈칸 0%)
+  const rubricByKey = new Map(rubricItems.map((r) => [r.key, r]));
+  const sixKeys = ['pronunciation', 'intonation', 'stress', 'pause', 'tone', 'speed'];
+  const simRowsHtml = [];
+
+  for (const key of sixKeys) {
+    const meta = CATEGORY_META[key];
+    const item = rubricByKey.get(key);
+    if (item) {
+      const sim = Number.isFinite(Number(item.similarity_pct))
+        ? Math.max(0, Math.min(100, Math.round(Number(item.similarity_pct))))
+        : Math.round((Number(item.score) / Math.max(1, Number(item.max_score))) * 100);
+      const lvl = simToLevel(sim);
+      let why = item.summary || '';
+      if (key === 'speed' && rangeSpeedRatioPct !== null) {
+        why = `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)}) · ${why}`;
+      }
+      simRowsHtml.push(`
+        <li class="sim-row" data-level="${lvl}">
+          <span class="sim-name">${escapeHtml(meta.name)}<small>${escapeHtml(meta.sub)}</small></span>
+          <span class="sim-grade">${escapeHtml(item.grade)}</span>
+          <span class="sim-score">${Number(item.score)}<small>/${Number(item.max_score)}</small></span>
+          <span class="sim-bar"><i style="--sim:${sim}%"></i></span>
+          <span class="sim-pct">유사도 ${sim}%</span>
+          <p class="sim-why">${escapeHtml(why)}</p>
+        </li>
+      `);
+    } else if (isAcousticOnly && (key === 'speed' || key === 'pause')) {
+      const simVal = key === 'speed' ? (cmp.speedSimilarityPct ?? volInfo.similarityPct) : (cmp.pauseSimilarityPct ?? 70);
+      const why = key === 'speed'
+        ? `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)})`
+        : `끊어읽기 ${Number(attempt.client_metrics?.pauseCount || 0)}회 · 평균 ${Number(attempt.client_metrics?.avgPauseSec || 0).toFixed(2)}초`;
+      simRowsHtml.push(`
+        <li class="sim-row" data-level="${simToLevel(simVal)}">
+          <span class="sim-name">${escapeHtml(meta.name)}<small>${escapeHtml(meta.sub)}</small></span>
+          <span class="ref-badge">음향 측정</span>
+          <span class="sim-score">${simVal}<small>%</small></span>
+          <span class="sim-bar"><i style="--sim:${simVal}%"></i></span>
+          <span class="sim-pct">유사도 ${simVal}%</span>
+          <p class="sim-why">${escapeHtml(why)}</p>
+        </li>
+      `);
+    }
+  }
+
+  // 7th: 성량 (항상 숫자 표시!)
+  const volTag = volInfo.isShortRef ? '참고용 · 총점 미포함' : volInfo.isEstimated ? '추정 · 총점 미포함' : '참고 · 총점 미포함';
+  const volWhy = !cmp.hasSpeech
+    ? '음성이 거의 감지되지 않았습니다.'
+    : `기준 보이스의 ${isPartial ? '같은 문장 구간' : '전체'} 강약 흐름과 ${volInfo.similarityPct}% 유사 · ${volInfo.stabilityLabel}`;
+  simRowsHtml.push(`
+    <li class="sim-row is-reference">
+      <span class="sim-name">${CATEGORY_META.volume.name}<small>${CATEGORY_META.volume.sub}</small></span>
+      <span class="ref-badge">${volTag}</span>
+      <span class="sim-score">${volInfo.similarityPct}<small>%</small></span>
+      <span class="sim-bar"><i style="--sim:${volInfo.similarityPct}%"></i></span>
+      <span class="sim-pct">유사도 ${volInfo.similarityPct}%</span>
+      <p class="sim-why">${escapeHtml(volWhy)}</p>
+    </li>
+  `);
+
+  // ③ 전체(또는 읽은 범위) 파형 비교 데이터
+  const overviewModelBars = sliceWaveBarsFromMetrics(script.model_metrics, rangeMStart, rangeMEnd, 56);
+  const overviewUserBars = sliceWaveBarsFromMetrics(attempt.client_metrics, rangeUStart, rangeUEnd, 56);
+  const userAudioSrc =
+    attempt.user_audio_url ||
+    (state.lastUploadedDraft?.attemptId === attempt.id ? state.lastUploadedDraft.playbackUrl : '');
+
+  // ④ 문장별 필터 기본값: 부분 녹음이면 '읽은 문장', 전체 녹음이고 아쉬운 문장 있으면 '아쉬운 문장'
+  const defaultSegFilter = isPartial ? 'spoken' : weakCards.length > 0 ? 'weak' : 'spoken';
+
+  // Build unspoken compact summary (e.g., "문장 2–13 미녹음 · 12문장")
+  let unspokenSummaryHtml = '';
+  if (unspokenCards.length > 0) {
+    const firstU = unspokenCards[0].idx + 1;
+    const lastU = unspokenCards[unspokenCards.length - 1].idx + 1;
+    const rangeLbl = firstU === lastU ? `문장 ${firstU}` : `문장 ${firstU}–${lastU}`;
+    unspokenSummaryHtml = `
+      <details id="unspoken-summary" class="unspoken-summary">
+        <summary><b>${rangeLbl}</b> 미녹음 · ${unspokenCards.length}문장</summary>
+        <ol class="unspoken-list">
+          ${unspokenCards.map((c) => `<li><span>${c.idx + 1}</span><span>${escapeHtml(c.seg.text)}</span></li>`).join('')}
+        </ol>
+      </details>
+    `;
+  }
+
+  const acousticRetryHtml = isAcousticOnly
+    ? `<div style="margin-top:12px"><button id="btn-reeval-inline" type="button" class="btn btn-primary btn-block">AI 정밀 채점 실행</button><p id="reeval-inline-msg" class="error-text"></p></div>`
     : '';
 
   root.innerHTML = `
     <!-- ① 총점 히어로 -->
-    <section class="result-hero r-sec" style="--score-pct:${scorePct}" aria-label="총점">
-      <div class="hero-head">
-        <div class="score-gauge">
-          <svg viewBox="0 0 120 120" aria-hidden="true">
-            <circle class="gauge-track" cx="60" cy="60" r="52" pathLength="100"/>
-            <circle class="gauge-fill" cx="60" cy="60" r="52" pathLength="100"/>
+    <article class="v3-card result-hero">
+      <div class="hero-top">
+        <div class="hero-gauge" style="--score:${displayScore}" role="img" aria-label="총점 ${displayScore}점">
+          <svg viewBox="0 0 120 120" width="128" height="128" aria-hidden="true">
+            <path class="gauge-track" pathLength="100" d="M24.64 95.36A50 50 0 1 1 95.36 95.36"/>
+            <path class="gauge-value" pathLength="100" d="M24.64 95.36A50 50 0 1 1 95.36 95.36"/>
           </svg>
-          <p class="score-num">
-            <strong>${isAcousticOnly ? (acousticSimVal !== null ? `${acousticSimVal}%` : '-') : totalNum}</strong>
-            <span>${isAcousticOnly ? '음향 유사도' : '/ 100'}</span>
-          </p>
+          <div class="gauge-center">
+            <span class="gauge-score">${displayScore}</span>
+            <span class="gauge-max">${isAcousticOnly ? '% 성량' : '/ 100'}</span>
+          </div>
+          <span class="gauge-grade">${isAcousticOnly ? '음향' : scoreToGradeLabel(totalNum)}</span>
         </div>
         <div class="hero-meta">
-          <p class="hero-eyebrow">${isAcousticOnly ? '음향 비교 완료' : '공식 6항목 총점'}</p>
-          <ul class="growth-chips">
-            ${deltaChip}
-            ${goalChip}
-            <li class="g-chip">오늘 ${todayCount}회차</li>
-          </ul>
+          <span class="scope-badge${isPartial ? ' is-partial' : ''}">${escapeHtml(scopeText)}</span>
+          <div class="growth-chips">
+            ${deltaChipHtml}
+            ${goalChipHtml}
+            <span class="growth-chip">오늘 <b>${todayCount}회차</b></span>
+          </div>
         </div>
       </div>
-      ${partialHtml}
-      ${omissionsHtml}
-      <p class="hero-summary">${escapeHtml(fb.overall_comment || (isAcousticOnly ? '녹음과 파형 비교가 저장되었습니다.' : '분석이 완료되었습니다.'))}</p>
-      <p class="hero-disclaimer">AI 채점은 ±2점 오차가 있을 수 있으며 실제 시험의 공식 합불 판정을 대신하지 않습니다.</p>
-      ${topFixesHtml}
-      ${acousticRetryBanner}
-    </section>
+      ${misreadHtml}
+      <p class="hero-summary">${escapeHtml(fb.overall_comment || '녹음 분석이 완료되었습니다.')}</p>
+      <p class="hero-disclaimer">공식 6항목 합산 기준 · AI 채점은 ±2점 오차가 있을 수 있습니다.</p>
+      ${top3Html}
+      ${acousticRetryHtml}
+    </article>
 
-    <!-- ② 7가지 모델 유사도 & 세부 내역 -->
-    <section class="r-sec" aria-labelledby="sim-title">
-      <div class="r-sec-head">
-        <h2 id="sim-title" class="r-sec-title">기준 보이스 유사도 (7요소)</h2>
-        <span class="r-sec-note">공식 등급 · 음향 측정</span>
-      </div>
-      <ul class="sim-list">${simRows.join('')}</ul>
-    </section>
+    <!-- ② 세부 7요소 유사도 -->
+    <article class="v3-card sim-list">
+      <header class="v3-card-head">
+        <h3 class="v3-card-title">세부 7요소 평가</h3>
+        <span class="v3-card-sub">기준 보이스 대비</span>
+      </header>
+      <ul class="sim-rows">${simRowsHtml.join('')}</ul>
+    </article>
 
-    <!-- ③ 전체 목소리 파형 비교 & 비교 재생 -->
-    <section id="full-wave-player" class="wave-player r-sec" aria-labelledby="wp-title">
-      <div class="r-sec-head">
-        <h2 id="wp-title" class="r-sec-title">전체 목소리 파형 비교</h2>
-        <span id="wp-time" class="wp-time">${formatShortTime(fullUserDur)} / 기준 ${formatShortTime(fullModelDur)}</span>
+    <!-- ③ 내 녹음 듣기 + 동시 비교 재생 (단일 옵션) -->
+    <article class="v3-card listen-compare-card">
+      <header class="v3-card-head">
+        <h3 class="v3-card-title">듣고 비교하기</h3>
+        <span class="v3-card-sub">${isPartial ? '녹음한 문장 구간 기준' : '전체 방송문'}</span>
+      </header>
+      <div class="my-audio-box">
+        <span class="my-audio-label">내 녹음 듣기</span>
+        <span class="my-audio-dur">${formatShortTime(fullUserDur)}</span>
+        <audio id="attempt-audio" class="audio-native" controls preload="metadata" src="${escapeHtml(userAudioSrc)}"></audio>
       </div>
-      <div class="wp-controls">
-        <button id="btn-full-compare" class="wp-play" type="button" aria-pressed="false">
-          <span aria-hidden="true">▶</span> 비교 재생
+      <div class="wave-stack">
+        <button id="full-row-model" class="wave-row is-model" type="button" aria-label="기준 보이스만 재생">
+          <span class="wave-label">기준</span>
+          <span class="v3-wave is-full is-model">${buildV3WaveBarsHtml(overviewModelBars, 56, true)}</span>
+          <span class="wave-time">${formatSecLabel(rangeMDur)}</span>
         </button>
-        <div class="seg-toggle" role="radiogroup" aria-label="재생 방식">
-          <button type="button" role="radio" data-cmode="sequential" aria-checked="${state.compareMode === 'sequential'}">연속 비교</button>
-          <button type="button" role="radio" data-cmode="dual" aria-checked="${state.compareMode === 'dual'}">동시 재생(이어폰)</button>
-        </div>
+        <button id="full-row-mine" class="wave-row is-mine" type="button" aria-label="내 녹음만 재생">
+          <span class="wave-label">내 녹음</span>
+          <span class="v3-wave is-full is-mine">${buildV3WaveBarsHtml(overviewUserBars, 56, true)}</span>
+          <span class="wave-time">${formatSecLabel(rangeUDur)}</span>
+        </button>
+        <p class="wave-hint">각 파형 줄을 탭하면 해당 음원만 재생됩니다.</p>
       </div>
-      <p id="wp-status" class="wp-status-note">연속 비교는 기준 보이스 → 내 녹음 순서로, 동시 재생은 이어폰 좌/우로 들려줍니다.</p>
-      <div id="full-track-model" class="wave-track is-model">
-        <span class="wave-label">기준 보이스</span>
-        <div class="wave-body">
-          <svg viewBox="0 0 240 48" preserveAspectRatio="none">${buildWaveSvgInner(modelTimeline, 240, 48, 64)}</svg>
-          <span id="full-head-model" class="wave-playhead" style="--pos:0%"></span>
-        </div>
-      </div>
-      <div id="full-track-mine" class="wave-track is-mine">
-        <span class="wave-label">내 녹음</span>
-        <div class="wave-body">
-          <svg viewBox="0 0 240 48" preserveAspectRatio="none">${buildWaveSvgInner(userTimeline, 240, 48, 64)}</svg>
-          <span id="full-head-mine" class="wave-playhead" style="--pos:0%"></span>
-        </div>
-      </div>
-    </section>
+      <button id="btn-full-dual" class="btn-dual-play" type="button" aria-pressed="false" aria-label="동시 비교 재생, 이어폰 왼쪽 기준, 오른쪽 내 녹음">
+        <span>🎧 동시 비교 재생</span>
+        <span class="ear-hint">
+          <span class="ear-badge is-left"><b>L</b>기준</span>
+          <span class="ear-badge is-right"><b>R</b>나</span>
+        </span>
+      </button>
+      <p id="wp-status" class="wp-status-note"></p>
+    </article>
 
-    <!-- ④ 문장별 1:1 파형 & 교정 -->
-    <section class="seg-compare" aria-labelledby="sc-title">
-      <div class="r-sec-head">
-        <h2 id="sc-title" class="r-sec-title">문장별 1:1 비교</h2>
-        <span class="r-sec-note">총 ${segments.length}문장</span>
+    <!-- ④ 문장별 1:1 비교 -->
+    <article class="v3-card seg-compare">
+      <header class="v3-card-head">
+        <h3 class="v3-card-title">문장별 1:1 비교</h3>
+        <span class="v3-card-sub">총 ${segments.length}문장</span>
+      </header>
+      <div class="seg-filter" role="tablist" aria-label="문장 필터">
+        <button class="seg-filter-btn" type="button" role="tab" data-seg-filter="weak" aria-selected="${defaultSegFilter === 'weak'}">아쉬운 문장<span class="count">${weakCards.length}</span></button>
+        <button class="seg-filter-btn" type="button" role="tab" data-seg-filter="spoken" aria-selected="${defaultSegFilter === 'spoken'}">읽은 문장<span class="count">${spokenCards.length}</span></button>
+        <button class="seg-filter-btn" type="button" role="tab" data-seg-filter="all" aria-selected="${defaultSegFilter === 'all'}">전체 문장<span class="count">${segments.length}</span></button>
       </div>
-      <div class="filter-chips" role="group" aria-label="문장 필터">
-        <button class="f-chip" type="button" data-seg-filter="issue" aria-pressed="${defaultFilter === 'issue'}">아쉬운 문장만 <b>${issueCardCount}</b></button>
-        <button class="f-chip" type="button" data-seg-filter="all" aria-pressed="${defaultFilter === 'all'}">전체 문장 <b>${segments.length}</b></button>
-      </div>
-      <ol id="seg-compare-list" class="seg-compare-list" data-filter="${defaultFilter}">
+      <ol id="seg-compare-list" class="seg-list">
         ${segCardsData
           .map((c) => {
-            const stateBadge = c.quality === 'good'
-              ? '<span class="seg-state-badge is-good">잘함</span>'
-              : c.quality === 'improve'
-                ? '<span class="seg-state-badge is-improve">교정 추천</span>'
-                : '<span class="seg-state-badge is-missed">미녹음</span>';
+            const flagHtml = c.quality === 'improve'
+              ? '<span class="seg-flag">교정 추천</span>'
+              : c.quality === 'good'
+                ? '<span class="seg-flag" style="color:var(--ok-ink);background:var(--ok-soft)">양호</span>'
+                : c.quality === 'skipped'
+                  ? '<span class="seg-flag">건너뜀</span>'
+                  : '<span class="seg-flag" style="color:var(--muted);background:var(--surface-3)">미녹음</span>';
             const catTags = Array.from(new Set(c.segIssues.map((x) => CATEGORY_META[x.category]?.name || x.category)))
-              .map((t) => `<span class="seg-tag">${escapeHtml(t)}</span>`)
+              .map((t) => `<span class="seg-cat-tag">${escapeHtml(t)}</span>`)
               .join('');
             const tipsHtml = c.segIssues.length
               ? c.segIssues
@@ -1630,37 +1677,43 @@ function renderCompletedResult(attempt, script) {
                   )
                   .join('')
               : c.quality === 'good'
-                ? '<p class="seg-tip"><strong>양호</strong>기준 보이스와 흐름이 잘 맞습니다.</p>'
+                ? '<p class="seg-tip"><strong>양호</strong>기준 보이스와 발성·흐름이 잘 맞습니다.</p>'
                 : '';
-            const playLabel = c.spoken ? '<span aria-hidden="true">▶</span> 이 문장 비교 재생' : '<span aria-hidden="true">▶</span> 기준 보이스 듣기';
+
+            const hiddenByDefault =
+              (defaultSegFilter === 'weak' && !c.hasIssue) ||
+              (defaultSegFilter === 'spoken' && !c.spoken);
+
             return `
-              <li id="seg-card-${c.idx}" class="seg-compare-card${c.hasIssue ? ' has-issue' : ''}"
+              <li id="seg-card-${c.idx}" class="seg-compare-card"
+                  data-state="${c.hasIssue ? 'weak' : c.spoken ? 'good' : 'missed'}"
+                  data-spoken="${c.spoken}"
+                  data-weak="${c.hasIssue}"
                   data-m-start="${c.mStart}" data-m-end="${c.mEnd}"
-                  data-u-start="${c.uStart}" data-u-end="${c.uEnd}" data-spoken="${c.spoken}">
-                <div class="seg-meta">
-                  <span class="seg-idx-label">문장 ${c.idx + 1}</span>
-                  ${catTags}
-                  ${stateBadge}
+                  data-u-start="${c.uStart}" data-u-end="${c.uEnd}"
+                  ${hiddenByDefault ? 'hidden' : ''}>
+                <div class="seg-head">
+                  <span class="seg-no">문장 ${c.idx + 1}</span>
+                  <div class="seg-tags">${catTags}</div>
+                  ${flagHtml}
                 </div>
                 <p class="seg-text">${renderScriptHtml(c.seg.text)}</p>
-                <div class="mini-wave" aria-hidden="true">
-                  <div class="mini-track is-model">
-                    <span class="mini-track-lbl">기준</span>
-                    <div class="mini-track-svg-wrap">
-                      <svg viewBox="0 0 180 26" preserveAspectRatio="none">${buildWaveSvgInner(c.mBars, 180, 26, 32)}</svg>
-                      <span class="wave-playhead" style="--pos:0%"></span>
-                    </div>
-                  </div>
-                  <div class="mini-track is-mine">
-                    <span class="mini-track-lbl">내 녹음</span>
-                    <div class="mini-track-svg-wrap">
-                      <svg viewBox="0 0 180 26" preserveAspectRatio="none">${buildWaveSvgInner(c.uBars, 180, 26, 32)}</svg>
-                      <span class="wave-playhead" style="--pos:0%"></span>
-                    </div>
-                  </div>
+                <div class="seg-waves">
+                  <button class="wave-row is-model" type="button" data-seg-solo-model="${c.idx}" aria-label="문장 ${c.idx + 1} 기준 보이스 재생">
+                    <span class="wave-label">기준</span>
+                    <span class="v3-wave is-mini is-model">${buildV3WaveBarsHtml(c.mBars, 32, true)}</span>
+                    <span class="wave-time">${formatSecLabel(c.mDur)}</span>
+                  </button>
+                  <button class="wave-row is-mine" type="button" data-seg-solo-mine="${c.idx}" aria-label="문장 ${c.idx + 1} 내 녹음 재생">
+                    <span class="wave-label">내 녹음</span>
+                    <span class="v3-wave is-mini is-mine">${buildV3WaveBarsHtml(c.uBars, 32, true)}</span>
+                    <span class="wave-time">${c.spoken ? formatSecLabel(c.uDur) : '-'}</span>
+                  </button>
                 </div>
-                <div class="seg-play-row">
-                  <button class="seg-play" type="button" data-seg-play="${c.idx}" aria-pressed="false">${playLabel}</button>
+                <div class="seg-actions">
+                  ${c.spoken ? `<button class="seg-act-btn is-dual" type="button" data-seg-dual="${c.idx}" aria-pressed="false"><span class="ico">🎧</span>동시 비교</button>` : ''}
+                  ${c.spoken ? `<button class="seg-act-btn is-mine" type="button" data-seg-mine="${c.idx}" aria-pressed="false"><span class="ico">▶</span>내 녹음</button>` : ''}
+                  <button class="seg-act-btn is-model" type="button" data-seg-model="${c.idx}" aria-pressed="false"><span class="ico">▶</span>기준 보이스</button>
                 </div>
                 ${tipsHtml}
               </li>
@@ -1668,33 +1721,58 @@ function renderCompletedResult(attempt, script) {
           })
           .join('')}
       </ol>
-    </section>
+      ${unspokenSummaryHtml}
+    </article>
   `;
 
   // Update sticky bottom CTA
   const ctaBtn = $('btn-retry-coach');
   ctaBtn.disabled = false;
-  ctaBtn.textContent = issueCardCount > 0
-    ? `아쉬운 구절 ${issueCardCount}곳 표시하고 다시 녹음`
+  ctaBtn.textContent = weakCards.length > 0
+    ? `아쉬운 구절 ${weakCards.length}곳 표시하고 다시 녹음`
     : '한 번 더 녹음하기';
 
-  // Wire target score edit
-  const targetBtn = $('btn-edit-target');
-  if (targetBtn) {
-    targetBtn.addEventListener('click', async () => {
-      const next = Number(prompt('개인 목표 점수를 입력하세요 (50~100):', String(targetScore)));
-      if (!Number.isFinite(next) || next < 50 || next > 100) return;
+  // Strict blob match for instant dual-play decode
+  const userBlobForAttempt =
+    state.lastUploadedDraft && state.lastUploadedDraft.attemptId === attempt.id
+      ? state.lastUploadedDraft.wavBlob
+      : null;
+
+  // Pre-decode model & user audio so Dual Play starts instantaneously on first tap
+  preDecodeResultAudio(script, attempt, userBlobForAttempt);
+
+  // Auto-refresh expired signed URL if <audio id="attempt-audio"> fails
+  const attemptAudioEl = $('attempt-audio');
+  if (attemptAudioEl) {
+    let refreshedOnce = false;
+    attemptAudioEl.addEventListener('error', async () => {
+      if (refreshedOnce) return;
+      refreshedOnce = true;
       try {
-        const res = await api.updateRubricTarget(script.lang, next);
-        state.rubrics[script.lang] = res.rubric;
-        renderCompletedResult(attempt, script);
-      } catch (err) {
-        alert(err.message || '목표 점수 변경에 실패했습니다.');
-      }
+        const res = await api.getAttempt(attempt.id);
+        if (res?.attempt?.user_audio_url) {
+          attempt.user_audio_url = res.attempt.user_audio_url;
+          attemptAudioEl.src = res.attempt.user_audio_url;
+        }
+      } catch { /* ignore */ }
     });
+    attemptAudioEl.addEventListener('play', () => stopPlayback({ keepAttemptAudio: true }));
   }
 
-  // Wire inline re-evaluate (if acoustic_only)
+  // Edit target score
+  $('btn-edit-target')?.addEventListener('click', async () => {
+    const next = Number(prompt('개인 목표 점수를 입력하세요 (50~100):', String(targetScore)));
+    if (!Number.isFinite(next) || next < 50 || next > 100) return;
+    try {
+      const res = await api.updateRubricTarget(script.lang, next);
+      state.rubrics[script.lang] = res.rubric;
+      renderCompletedResult(attempt, script);
+    } catch (err) {
+      alert(err.message || '목표 점수 변경에 실패했습니다.');
+    }
+  });
+
+  // Inline re-evaluate (if acoustic_only)
   const reevalBtn = $('btn-reeval-inline');
   if (reevalBtn) {
     reevalBtn.addEventListener('click', async () => {
@@ -1715,114 +1793,159 @@ function renderCompletedResult(attempt, script) {
     });
   }
 
-  // Wire compare mode toggle
-  for (const rb of root.querySelectorAll('[data-cmode]')) {
-    rb.addEventListener('click', () => {
-      const mode = rb.dataset.cmode === 'dual' ? 'dual' : 'sequential';
-      state.compareMode = mode;
-      safeSet('pa:compareMode', mode);
-      stopComparePlayback();
-      for (const b of root.querySelectorAll('[data-cmode]')) {
-        b.setAttribute('aria-checked', String(b.dataset.cmode === mode));
-      }
+  // Full overview wave solo taps & Dual Play button
+  const fullModelRow = $('full-row-model');
+  const fullMineRow = $('full-row-mine');
+  const fullModelHead = fullModelRow?.querySelector('.wave-playhead');
+  const fullMineHead = fullMineRow?.querySelector('.wave-playhead');
+  const statusEl = $('wp-status');
+
+  fullModelRow?.addEventListener('click', () => {
+    startSoloPlayback({
+      key: 'full-model',
+      isModel: true,
+      url: script.model_audio_url,
+      startSec: rangeMStart,
+      endSec: rangeMEnd,
+      rowEl: fullModelRow,
+      headEl: fullModelHead,
+      statusEl,
     });
+  });
+
+  fullMineRow?.addEventListener('click', () => {
+    startSoloPlayback({
+      key: 'full-mine',
+      isModel: false,
+      url: userAudioSrc,
+      startSec: rangeUStart,
+      endSec: rangeUEnd,
+      rowEl: fullMineRow,
+      headEl: fullMineHead,
+      statusEl,
+    });
+  });
+
+  const fullDualBtn = $('btn-full-dual');
+  const fullDualIdleHtml = fullDualBtn?.innerHTML || '';
+  fullDualBtn?.addEventListener('click', () => {
+    const slices = spokenCards.length
+      ? spokenCards.map((c) => ({ mStart: c.mStart, mEnd: c.mEnd, uStart: c.uStart, uEnd: c.uEnd }))
+      : [{ mStart: rangeMStart, mEnd: rangeMEnd, uStart: rangeUStart, uEnd: rangeUEnd }];
+    startDualComparePlayback({
+      key: 'full-dual',
+      modelCacheKey: `model:${script.id}`,
+      userCacheKey: `user:${attempt.id}`,
+      modelUrl: script.model_audio_url,
+      userUrl: attempt.user_audio_url,
+      userBlob: userBlobForAttempt,
+      slices,
+      modelRowEl: fullModelRow,
+      userRowEl: fullMineRow,
+      modelHeadEl: fullModelHead,
+      userHeadEl: fullMineHead,
+      btnEl: fullDualBtn,
+      idleBtnHtml: fullDualIdleHtml,
+      statusEl,
+    });
+  });
+
+  // Sentence filter tabs
+  const applySegFilter = (mode) => {
+    for (const b of root.querySelectorAll('[data-seg-filter]')) {
+      b.setAttribute('aria-selected', String(b.dataset.segFilter === mode));
+    }
+    for (const li of root.querySelectorAll('#seg-compare-list > .seg-compare-card')) {
+      if (mode === 'all') li.hidden = false;
+      else if (mode === 'spoken') li.hidden = li.dataset.spoken !== 'true';
+      else li.hidden = li.dataset.weak !== 'true';
+    }
+    const unspokenEl = $('unspoken-summary');
+    if (unspokenEl) unspokenEl.hidden = mode === 'all';
+  };
+  for (const fbBtn of root.querySelectorAll('[data-seg-filter]')) {
+    fbBtn.addEventListener('click', () => applySegFilter(fbBtn.dataset.segFilter));
   }
 
-  // Wire full compare play button (strict attemptId match to avoid cross-attempt audio leak)
-  const userBlobForAttempt =
-    state.lastUploadedDraft && state.lastUploadedDraft.attemptId === attempt.id
-      ? state.lastUploadedDraft.wavBlob
-      : null;
-
-  const fullBtn = $('btn-full-compare');
-  if (fullBtn) {
-    fullBtn.addEventListener('click', () => {
-      startComparePlayback({
-        key: 'full',
-        mode: state.compareMode,
-        modelCacheKey: `model:${script.id}`,
-        userCacheKey: `user:${attempt.id}`,
-        modelUrl: script.model_audio_url,
-        userUrl: attempt.user_audio_url,
-        userBlob: userBlobForAttempt,
-        modelStart: 0,
-        modelEnd: fullModelDur || 120,
-        userStart: 0,
-        userEnd: fullUserDur || 120,
-        containerEl: $('full-wave-player'),
-        modelTrackEl: $('full-track-model'),
-        userTrackEl: $('full-track-mine'),
-        modelHeadEl: $('full-head-model'),
-        userHeadEl: $('full-head-mine'),
-        playBtnEl: fullBtn,
-        playIdleHtml: '<span aria-hidden="true">▶</span> 비교 재생',
-        statusEl: $('wp-status'),
-        timeEl: $('wp-time'),
-      });
-    });
-  }
-
-  // Wire sentence filter chips
-  const segList = $('seg-compare-list');
-  for (const chip of root.querySelectorAll('[data-seg-filter]')) {
-    chip.addEventListener('click', () => {
-      const f = chip.dataset.segFilter;
-      segList.dataset.filter = f;
-      for (const c of root.querySelectorAll('[data-seg-filter]')) {
-        c.setAttribute('aria-pressed', String(c.dataset.segFilter === f));
-      }
-    });
-  }
-
-  // Wire TOP 3 jump buttons
+  // TOP 3 jump buttons
   for (const jb of root.querySelectorAll('[data-jump-seg]')) {
     jb.addEventListener('click', () => {
+      if (jb.dataset.jumpSeg === '') return;
       const idx = Number(jb.dataset.jumpSeg);
       const card = $(`seg-card-${idx}`);
       if (!card) return;
-      if (segList.dataset.filter === 'issue' && !card.classList.contains('has-issue')) {
-        segList.dataset.filter = 'all';
-        for (const c of root.querySelectorAll('[data-seg-filter]')) {
-          c.setAttribute('aria-pressed', String(c.dataset.segFilter === 'all'));
-        }
-      }
+      if (card.hidden) applySegFilter('all');
+      card.classList.remove('is-target');
+      void card.offsetWidth;
+      card.classList.add('is-target');
       card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
   }
 
-  // Wire per-sentence compare play buttons
-  for (const sbtn of root.querySelectorAll('[data-seg-play]')) {
-    const idx = Number(sbtn.dataset.segPlay);
-    const card = $(`seg-card-${idx}`);
-    const idleHtml = sbtn.innerHTML;
-    sbtn.addEventListener('click', () => {
-      if (!card) return;
-      const mStart = Number(card.dataset.mStart || 0);
-      const mEnd = Number(card.dataset.mEnd || fullModelDur);
-      const spoken = card.dataset.spoken === 'true';
-      const uStart = Number(card.dataset.uStart || 0);
-      const uEnd = Number(card.dataset.uEnd || 0);
-      startComparePlayback({
-        key: `seg-${idx}`,
-        mode: state.compareMode,
+  // Per-sentence wave tap & 3 action buttons (Dual / Mine / Model)
+  for (const card of root.querySelectorAll('#seg-compare-list > .seg-compare-card')) {
+    const idx = Number(card.id.replace('seg-card-', ''));
+    const mStart = Number(card.dataset.mStart || 0);
+    const mEnd = Number(card.dataset.mEnd || fullModelDur);
+    const spoken = card.dataset.spoken === 'true';
+    const uStart = Number(card.dataset.uStart || 0);
+    const uEnd = Number(card.dataset.uEnd || 0);
+    const mRow = card.querySelector('.wave-row.is-model');
+    const uRow = card.querySelector('.wave-row.is-mine');
+    const mHead = mRow?.querySelector('.wave-playhead');
+    const uHead = uRow?.querySelector('.wave-playhead');
+    const dualBtn = card.querySelector('[data-seg-dual]');
+    const mineBtn = card.querySelector('[data-seg-mine]');
+    const modelBtn = card.querySelector('[data-seg-model]');
+    const dualIdle = dualBtn?.innerHTML || '';
+    const mineIdle = mineBtn?.innerHTML || '';
+    const modelIdle = modelBtn?.innerHTML || '';
+
+    const playModelSeg = () => startSoloPlayback({
+      key: `seg-${idx}-model`,
+      isModel: true,
+      url: script.model_audio_url,
+      startSec: mStart,
+      endSec: mEnd,
+      rowEl: mRow,
+      headEl: mHead,
+      btnEl: modelBtn,
+      idleBtnHtml: modelIdle,
+      statusEl,
+    });
+    const playMineSeg = () => startSoloPlayback({
+      key: `seg-${idx}-mine`,
+      isModel: false,
+      url: spoken ? userAudioSrc : '',
+      startSec: uStart,
+      endSec: uEnd,
+      rowEl: uRow,
+      headEl: uHead,
+      btnEl: mineBtn,
+      idleBtnHtml: mineIdle,
+      statusEl,
+    });
+
+    mRow?.addEventListener('click', playModelSeg);
+    modelBtn?.addEventListener('click', playModelSeg);
+    uRow?.addEventListener('click', playMineSeg);
+    mineBtn?.addEventListener('click', playMineSeg);
+    dualBtn?.addEventListener('click', () => {
+      startDualComparePlayback({
+        key: `seg-${idx}-dual`,
         modelCacheKey: `model:${script.id}`,
         userCacheKey: `user:${attempt.id}`,
         modelUrl: script.model_audio_url,
         userUrl: spoken ? attempt.user_audio_url : '',
         userBlob: spoken ? userBlobForAttempt : null,
-        modelStart: mStart,
-        modelEnd: mEnd,
-        userStart: uStart,
-        userEnd: uEnd,
-        containerEl: card,
-        modelTrackEl: card.querySelector('.mini-track.is-model'),
-        userTrackEl: card.querySelector('.mini-track.is-mine'),
-        modelHeadEl: card.querySelector('.mini-track.is-model .wave-playhead'),
-        userHeadEl: card.querySelector('.mini-track.is-mine .wave-playhead'),
-        playBtnEl: sbtn,
-        playIdleHtml: idleHtml,
-        statusEl: $('wp-status'),
-        timeEl: null,
+        slices: [{ mStart, mEnd, uStart, uEnd }],
+        modelRowEl: mRow,
+        userRowEl: uRow,
+        modelHeadEl: mHead,
+        userHeadEl: uHead,
+        btnEl: dualBtn,
+        idleBtnHtml: dualIdle,
+        statusEl,
       });
     });
   }
@@ -1877,7 +2000,6 @@ async function downloadWavBlob(wavBlob, fallbackUrl) {
 }
 
 function wireEvents() {
-  // Single capture listener for segment slice stop on practice model audio
   document.addEventListener(
     'timeupdate',
     (ev) => {
@@ -1890,7 +2012,6 @@ function wireEvents() {
     true,
   );
 
-  // Model voice playback animation state
   const modelAudioEl = $('model-audio');
   modelAudioEl.addEventListener('play', () => setModelPlaying(true));
   modelAudioEl.addEventListener('pause', () => setModelPlaying(false));
@@ -1906,6 +2027,10 @@ function wireEvents() {
     },
     true,
   );
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopPlayback();
+  });
 
   // Lock form
   $('lock-form').addEventListener('submit', async (ev) => {
@@ -1966,7 +2091,7 @@ function wireEvents() {
     $('btn-model-speed').textContent = `${state.playbackRate.toFixed(1)}x`;
   });
 
-  // Practice coach ribbon controls (re-fetch fresh signed URL when opening prior result)
+  // Coach ribbon controls
   $('btn-cr-result').addEventListener('click', async () => {
     if (!state.coachAttempt || recorder.isRecording()) return;
     const gen = ++state.evalGen;
@@ -1981,7 +2106,6 @@ function wireEvents() {
       }
     } catch {
       if (gen !== state.evalGen || recorder.isRecording()) return;
-      // fallback to cached attempt
     }
     openResultViewForAttempt(targetAttempt);
   });
@@ -1990,7 +2114,7 @@ function wireEvents() {
     renderCoachRibbon();
   });
 
-  // Result view navigation & actions
+  // Result view navigation
   const returnToPracticeWithCoach = (scrollToHistory = false) => {
     state.evalGen += 1;
     stopPolling();
@@ -2030,11 +2154,6 @@ function wireEvents() {
     state.coachAttempt = null;
     showView('list');
     await loadScripts().catch(() => {});
-  });
-
-  // Stop compare playback cleanly when app enters background on iOS
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopComparePlayback();
   });
 
   // Loading error retry & emergency WAV save
@@ -2119,7 +2238,7 @@ function wireEvents() {
     }
   });
 
-  // Upload existing Voice Memo file -> immediately auto-evaluate (blocked while recording)
+  // Upload existing Voice Memo file -> auto-evaluate (blocked while recording)
   $('file-upload-input').addEventListener('change', async (ev) => {
     const file = ev.target.files?.[0];
     ev.target.value = '';

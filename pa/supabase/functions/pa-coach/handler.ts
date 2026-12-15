@@ -142,6 +142,9 @@ function sanitizeMetrics(raw: unknown): Record<string, unknown> {
         return Number.isFinite(n) ? Number(Math.max(0, Math.min(1, n)).toFixed(3)) : 0;
       });
   }
+  if (typeof r.rms50ms === 'string' && r.rms50ms.length > 0 && r.rms50ms.length <= 12000 && /^[A-Za-z0-9+/=]+$/.test(r.rms50ms)) {
+    out.rms50ms = r.rms50ms;
+  }
   return out;
 }
 
@@ -338,9 +341,11 @@ export function createHandler(deps: {
   fetchFn?: typeof fetch;
   waitUntil?: (p: Promise<unknown>) => void;
   retryDelayMs?: number;
+  syncWaitMs?: number;
 }) {
   const { store, env } = deps;
   const fetchFn = deps.fetchFn ?? fetch;
+  const syncWaitMs = deps.syncWaitMs ?? 25_000;
   const waitUntil = deps.waitUntil ?? ((p: Promise<unknown>) => {
     const rt = (globalThis as any).EdgeRuntime;
     if (rt && typeof rt.waitUntil === 'function') rt.waitUntil(p);
@@ -350,6 +355,17 @@ export function createHandler(deps: {
   function resolveModelId(mode: string): string {
     if (mode === 'flash') return env.GEMINI_MODEL_FLASH || 'gemini-3.5-flash';
     return env.GEMINI_MODEL_PRO || 'gemini-3.5-flash';
+  }
+
+  function resolveThinkingOpts(): { thinkingLevel?: string; thinkingBudget?: number } {
+    const lvl = (env.GEMINI_THINKING_LEVEL || '').trim();
+    if (lvl && lvl !== 'none') return { thinkingLevel: lvl };
+    const bRaw = env.GEMINI_THINKING_BUDGET;
+    if (bRaw !== undefined && bRaw !== '') {
+      const n = Number(bRaw);
+      if (Number.isFinite(n) && n >= 0) return { thinkingBudget: Math.round(n) };
+    }
+    return {};
   }
 
   async function normalizeStaleAttempt(attempt: any): Promise<any> {
@@ -374,17 +390,18 @@ export function createHandler(deps: {
     attempt: any,
     script: any,
     mode: string,
-    preloaded?: { modelWav?: Uint8Array; userWav?: Uint8Array },
-  ) {
+    preloaded?: { modelWav?: Uint8Array; userWav?: Uint8Array; rubricSpec?: RubricSpec | null },
+  ): Promise<any | null> {
     const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) return;
+    if (!apiKey) return Promise.resolve(null);
     const modelId = resolveModelId(mode);
-    const job = (async () => {
+    const thinking = resolveThinkingOpts();
+    const job: Promise<any | null> = (async () => {
       try {
         const [modelWav, userWav, rubricSpec] = await Promise.all([
           preloaded?.modelWav ? Promise.resolve(preloaded.modelWav) : store.downloadObject(script.model_wav_path),
           preloaded?.userWav ? Promise.resolve(preloaded.userWav) : store.downloadObject(attempt.user_wav_path),
-          store.getRubric(script.lang),
+          preloaded?.rubricSpec ? Promise.resolve(preloaded.rubricSpec) : store.getRubric(script.lang),
         ]);
         if (!modelWav || !userWav) throw new Error('모델 또는 녹음 WAV 파일을 불러올 수 없습니다.');
         if (!rubricSpec) throw new Error(`채점표를 찾을 수 없습니다: ${script.lang}`);
@@ -401,6 +418,7 @@ export function createHandler(deps: {
           rubricSpec,
           modelMetrics: script.model_metrics ?? {},
           clientMetrics: attempt.client_metrics ?? {},
+          ...thinking,
         });
         const wavDur = getWavDurationSec(userWav);
         const userDurationSec = wavDur > 0 ? wavDur : Number(attempt.duration_sec ?? 0);
@@ -416,7 +434,7 @@ export function createHandler(deps: {
           },
           fetchFn,
         );
-        await store.updateAttemptIf(
+        const updated = await store.updateAttemptIf(
           attempt.id,
           { status: 'pending' },
           {
@@ -429,6 +447,7 @@ export function createHandler(deps: {
             updated_at: new Date().toISOString(),
           },
         );
+        return updated ?? (await store.getAttempt(attempt.id));
       } catch (err) {
         const rawMsg = err instanceof Error ? err.message : String(err);
         console.error(`pa-coach eval error (${attempt.id}, ${modelId}):`, rawMsg);
@@ -440,7 +459,7 @@ export function createHandler(deps: {
               ? 'AI 모델 또는 API 키 설정 오류가 발생했습니다. 설정을 확인해 주세요.'
               : 'AI 분석 중 일시적인 오류가 발생했습니다. 다시 시도해 주세요.';
         try {
-          await store.updateAttemptIf(
+          const updated = await store.updateAttemptIf(
             attempt.id,
             { status: 'pending' },
             {
@@ -450,12 +469,15 @@ export function createHandler(deps: {
               updated_at: new Date().toISOString(),
             },
           );
+          return updated ?? (await store.getAttempt(attempt.id));
         } catch (updateErr) {
           console.error('Failed to persist attempt error:', updateErr);
+          return null;
         }
       }
     })();
     waitUntil(job);
+    return job;
   }
 
   return async function handle(req: Request): Promise<Response> {
@@ -620,6 +642,9 @@ export function createHandler(deps: {
             patch.script_text = body.script_text.trim().slice(0, 10_000);
           }
           if (Array.isArray(body.segments)) patch.segments = sanitizeSegments(body.segments);
+          if (body.model_metrics && typeof body.model_metrics === 'object') {
+            patch.model_metrics = sanitizeMetrics(body.model_metrics);
+          }
           const updated = await store.updateScript(scriptId, patch);
           if (!updated) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
           return jsonRes(req, 200, { script: updated });
@@ -650,10 +675,11 @@ export function createHandler(deps: {
         return jsonRes(req, 200, { rubric });
       }
 
-      // 7. POST /evaluate
+      // 7. POST /evaluate (parallel storage upload + AI eval, 25s sync race before falling back to polling)
       if (req.method === 'POST' && path === '/evaluate') {
         const fd = await req.formData();
         const scriptId = String(fd.get('script_id') ?? '').trim();
+        const rawAttemptId = String(fd.get('attempt_id') ?? '').trim();
         const mode = String(fd.get('mode') ?? 'pro').trim() === 'flash' ? 'flash' : 'pro';
         const audio = fd.get('audio');
         if (!UUID_RE.test(scriptId)) return jsonRes(req, 400, { error: '유효한 script_id가 아닙니다.' });
@@ -670,22 +696,40 @@ export function createHandler(deps: {
         const script = await store.getScript(scriptId);
         if (!script) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
 
-        let preloadedModelWav: Uint8Array | undefined;
-        if (aiEnabled) {
-          const modelWav = await store.downloadObject(script.model_wav_path);
-          if (!modelWav) return jsonRes(req, 500, { error: '모델 WAV 파일을 찾을 수 없습니다.' });
-          const sizeCheck = validateAudioSizes(modelWav.byteLength, userWav.byteLength);
-          if (!sizeCheck.ok) return jsonRes(req, 413, { error: sizeCheck.error });
-          preloadedModelWav = modelWav;
+        let attemptId = UUID_RE.test(rawAttemptId) ? rawAttemptId : crypto.randomUUID();
+        if (UUID_RE.test(rawAttemptId)) {
+          const dup = await store.getAttempt(attemptId);
+          if (dup) attemptId = crypto.randomUUID();
         }
-
-        const attemptId = crypto.randomUUID();
         const userWavPath = `attempts/${scriptId}/${attemptId}.wav`;
-        await store.uploadObject(userWavPath, userWav, 'audio/wav');
-
         const clientMetrics = sanitizeMetrics(safeJsonParse(fd.get('client_metrics'), {}));
-        const durationSec = Number(clientMetrics?.durationSec ?? 0);
+        const wavDur = getWavDurationSec(userWav);
+        const durationSec = wavDur > 0 ? wavDur : Number(clientMetrics?.durationSec ?? 0);
         const status = aiEnabled ? 'pending' : 'acoustic_only';
+
+        let preloadedModelWav: Uint8Array | undefined;
+        let preloadedRubric: RubricSpec | null = null;
+        if (aiEnabled) {
+          // Download model WAV, fetch rubric, and upload user WAV all in parallel!
+          const [modelWav, rubricSpec] = await Promise.all([
+            store.downloadObject(script.model_wav_path),
+            store.getRubric(script.lang),
+            store.uploadObject(userWavPath, userWav, 'audio/wav'),
+          ]);
+          if (!modelWav) {
+            await store.removeObjects([userWavPath]).catch(() => {});
+            return jsonRes(req, 500, { error: '모델 WAV 파일을 찾을 수 없습니다.' });
+          }
+          const sizeCheck = validateAudioSizes(modelWav.byteLength, userWav.byteLength);
+          if (!sizeCheck.ok) {
+            await store.removeObjects([userWavPath]).catch(() => {});
+            return jsonRes(req, 413, { error: sizeCheck.error });
+          }
+          preloadedModelWav = modelWav;
+          preloadedRubric = rubricSpec;
+        } else {
+          await store.uploadObject(userWavPath, userWav, 'audio/wav');
+        }
 
         const attempt = await store.insertAttempt({
           id: attemptId,
@@ -701,16 +745,37 @@ export function createHandler(deps: {
           ai_model: aiEnabled ? resolveModelId(mode) : null,
         });
 
+        let finalAttempt = attempt;
         if (aiEnabled) {
-          scheduleAiEval(attempt, script, mode, { modelWav: preloadedModelWav, userWav });
+          const aiJob = scheduleAiEval(attempt, script, mode, {
+            modelWav: preloadedModelWav,
+            userWav,
+            rubricSpec: preloadedRubric,
+          });
+          if (syncWaitMs > 0) {
+            let syncTimer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const quick = await Promise.race([
+                aiJob,
+                new Promise<null>((resolve) => {
+                  syncTimer = setTimeout(() => resolve(null), syncWaitMs);
+                }),
+              ]);
+              if (quick && typeof quick === 'object' && typeof quick.id === 'string') {
+                finalAttempt = quick;
+              }
+            } finally {
+              if (syncTimer !== undefined) clearTimeout(syncTimer);
+            }
+          }
         }
 
         const userAudioUrl = await store.signObjectUrl(userWavPath);
         return jsonRes(req, 200, {
-          attempt_id: attempt.id,
-          status,
+          attempt_id: finalAttempt.id,
+          status: finalAttempt.status,
           aiEnabled,
-          attempt: { ...attempt, user_audio_url: userAudioUrl },
+          attempt: { ...finalAttempt, user_audio_url: userAudioUrl },
         });
       }
 

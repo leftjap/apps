@@ -68,6 +68,46 @@ export function trimSilence(samples, sampleRate) {
   };
 }
 
+function encodeBytesToBase64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+export function decodeRms50ms(b64) {
+  if (typeof b64 !== 'string' || !b64) return null;
+  try {
+    const bin = atob(b64);
+    const out = new Float32Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i) / 255;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function computeRms50msBase64(samples, sampleRate, p90Ref = 0) {
+  if (!samples || !samples.length || !Number.isFinite(sampleRate) || sampleRate <= 0) return '';
+  const { frames } = computeRmsFrames(samples, sampleRate, 0.05);
+  if (!frames.length) return '';
+  let norm = p90Ref;
+  if (!(norm > 0)) {
+    const sorted = Float32Array.from(frames).sort();
+    norm = sorted[Math.floor(sorted.length * 0.9)] || 0;
+  }
+  const denom = Math.max(norm, 0.01);
+  const bytes = new Uint8Array(Math.min(frames.length, 4000)); // up to 200s
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = Math.max(0, Math.min(255, Math.round((frames[i] / denom) * 255)));
+  }
+  return encodeBytesToBase64(bytes);
+}
+
 export function analyzePcm(samples, sampleRate) {
   const validSr = Number.isFinite(sampleRate) && sampleRate > 0;
   const durationSec = samples && validSr ? Number((samples.length / sampleRate).toFixed(2)) : 0;
@@ -84,6 +124,7 @@ export function analyzePcm(samples, sampleRate) {
     pauses: [],
     endingDropDb: 0,
     rmsTimeline: new Array(120).fill(0),
+    rms50ms: '',
   };
   if (!samples || samples.length === 0 || !validSr) return empty;
 
@@ -94,6 +135,7 @@ export function analyzePcm(samples, sampleRate) {
   const p90 = sorted[Math.floor(sorted.length * 0.9)] || 0;
   const thresh = Math.max(0.008, p90 * 0.14);
   const smooth = smoothActiveFrames(frames, thresh);
+  const rms50ms = computeRms50msBase64(samples, sampleRate, p90);
 
   const bins = 120;
   const rmsTimeline = [];
@@ -111,7 +153,7 @@ export function analyzePcm(samples, sampleRate) {
   for (let i = 0; i < smooth.length; i++) if (smooth[i]) totalActive++;
   const minSpeechFrames = Math.max(1, Math.round(0.3 / frameSec));
   if (totalActive < minSpeechFrames) {
-    return { ...empty, rmsTimeline };
+    return { ...empty, rmsTimeline, rms50ms };
   }
 
   let first = 0;
@@ -184,6 +226,7 @@ export function analyzePcm(samples, sampleRate) {
     pauses,
     endingDropDb,
     rmsTimeline,
+    rms50ms,
   };
 }
 
@@ -237,6 +280,131 @@ export function sliceWaveBars(timeline, totalDurationSec, startSec, endSec, barC
   return out;
 }
 
+export function sliceWaveBarsFromMetrics(metrics, startSec, endSec, barCount = 32) {
+  const count = Math.max(4, Math.floor(barCount) || 32);
+  const r50 = decodeRms50ms(metrics?.rms50ms);
+  if (r50 && r50.length >= 4) {
+    const totalDur = r50.length * 0.05;
+    const s = Math.max(0, Math.min(totalDur, Number(startSec) || 0));
+    const e = Math.max(s + 0.05, Math.min(totalDur, Number(endSec) || totalDur));
+    const out = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const t0 = s + ((e - s) * i) / count;
+      const t1 = s + ((e - s) * (i + 1)) / count;
+      const a = Math.max(0, Math.min(r50.length - 1, Math.floor(t0 / 0.05)));
+      const b = Math.max(a + 1, Math.min(r50.length, Math.ceil(t1 / 0.05)));
+      let peak = 0;
+      for (let k = a; k < b; k++) {
+        if (r50[k] > peak) peak = r50[k];
+      }
+      out[i] = Number(Math.max(0, Math.min(1, peak)).toFixed(3));
+    }
+    return out;
+  }
+  const dur = Number(metrics?.durationSec || 0);
+  return sliceWaveBars(metrics?.rmsTimeline, dur, startSec, endSec, count);
+}
+
+function pearsonDbSimilarity(arrA, arrB) {
+  const n = Math.min(arrA.length, arrB.length);
+  if (n < 4) return null;
+  const dbA = new Float64Array(n);
+  const dbB = new Float64Array(n);
+  let meanA = 0;
+  let meanB = 0;
+  for (let i = 0; i < n; i++) {
+    dbA[i] = 20 * Math.log10(Math.max(0.02, Number(arrA[i]) || 0));
+    dbB[i] = 20 * Math.log10(Math.max(0.02, Number(arrB[i]) || 0));
+    meanA += dbA[i];
+    meanB += dbB[i];
+  }
+  meanA /= n;
+  meanB /= n;
+  let cov = 0;
+  let varA = 0;
+  let varB = 0;
+  for (let i = 0; i < n; i++) {
+    const da = dbA[i] - meanA;
+    const db = dbB[i] - meanB;
+    cov += da * db;
+    varA += da * da;
+    varB += db * db;
+  }
+  const denom = Math.sqrt(varA * varB);
+  if (denom <= 1e-6) {
+    // Both very flat or identical constant curves
+    const diffStd = Math.abs(Math.sqrt(varA / n) - Math.sqrt(varB / n));
+    return Math.max(0, Math.min(100, Math.round(85 - diffStd * 5)));
+  }
+  const r = Math.max(-1, Math.min(1, cov / denom)); // -1..1
+  // Map r: 1.0 -> 100%, 0.5 -> 80%, 0.0 -> 58%, -1.0 -> 15%
+  const corrPct = Math.round(58 + r * 42);
+  // Also compare dynamic range (std in dB)
+  const stdA = Math.sqrt(varA / n);
+  const stdB = Math.sqrt(varB / n);
+  const dynPenalty = Math.min(15, Math.round(Math.abs(stdA - stdB) * 1.6));
+  return Math.max(0, Math.min(100, corrPct - dynPenalty));
+}
+
+export function computeSegmentVolumeSimilarity(modelMetrics, userMetrics, segments = [], alignments = []) {
+  const drop = Number(userMetrics?.endingDropDb || 0);
+  const stabilityLabel = drop < -4.5 ? '후반 크게 약해짐' : drop < -2.5 ? '후반 약간 약해짐' : '끝까지 안정적';
+  if (userMetrics?.hasSpeech === false) {
+    return { similarityPct: 0, stabilityLabel, isEstimated: false, isShortRef: false };
+  }
+  const uTrimDur = Number(userMetrics?.trimmedDurationSec || userMetrics?.durationSec || 0);
+  const isShortRef = uTrimDur > 0 && uTrimDur < 1.5;
+
+  // 1) Preferred: segment-by-segment weighted Pearson similarity on spoken segments
+  const spoken = Array.isArray(alignments)
+    ? alignments.filter((a) => a && a.spoken && Number(a.user_end_sec) > Number(a.user_start_sec) + 0.1)
+    : [];
+  if (spoken.length && Array.isArray(segments) && segments.length) {
+    let weightedSum = 0;
+    let totalWeight = 0;
+    for (const a of spoken) {
+      const seg = segments[Number(a.segment_index)];
+      if (!seg || seg.start_sec == null || seg.end_sec == null) continue;
+      const mS = Number(seg.start_sec);
+      const mE = Number(seg.end_sec);
+      if (!(mE > mS + 0.1)) continue;
+      const mBars = sliceWaveBarsFromMetrics(modelMetrics, mS, mE, 32);
+      const uBars = sliceWaveBarsFromMetrics(userMetrics, Number(a.user_start_sec), Number(a.user_end_sec), 32);
+      const sim = pearsonDbSimilarity(mBars, uBars);
+      if (sim !== null) {
+        const w = Math.max(0.5, mE - mS);
+        weightedSum += sim * w;
+        totalWeight += w;
+      }
+    }
+    if (totalWeight > 0) {
+      const dropPenalty = spoken.length >= 3 && drop < -2.5 ? Math.min(12, Math.round(Math.abs(drop + 2.5) * 3)) : 0;
+      const pct = Math.max(0, Math.min(100, Math.round(weightedSum / totalWeight) - dropPenalty));
+      return { similarityPct: pct, stabilityLabel, isEstimated: false, isShortRef };
+    }
+  }
+
+  // 2) Fallback (loading preview or no alignments): match equal length window from model start for partial, or full trimmed for full
+  const mTrimStart = Number(modelMetrics?.trimStartSec || 0);
+  const mTrimEnd = Number(modelMetrics?.trimEndSec || modelMetrics?.durationSec || 0);
+  const mTrimDur = Math.max(0, mTrimEnd - mTrimStart);
+  const uTrimStart = Number(userMetrics?.trimStartSec || 0);
+  const uTrimEnd = Number(userMetrics?.trimEndSec || userMetrics?.durationSec || 0);
+  const isPartial = mTrimDur >= 10 && uTrimDur > 0 && uTrimDur < mTrimDur * 0.45;
+  const targetMEnd = isPartial ? Math.min(mTrimEnd, mTrimStart + Math.max(1.5, uTrimDur)) : mTrimEnd;
+
+  const mBars = sliceWaveBarsFromMetrics(modelMetrics, mTrimStart, targetMEnd, 48);
+  const uBars = sliceWaveBarsFromMetrics(userMetrics, uTrimStart, uTrimEnd, 48);
+  const sim = pearsonDbSimilarity(mBars, uBars);
+  const dropPenalty = !isPartial && drop < -2.5 ? Math.min(12, Math.round(Math.abs(drop + 2.5) * 3)) : 0;
+  return {
+    similarityPct: sim !== null ? Math.max(0, Math.min(100, sim - dropPenalty)) : 0,
+    stabilityLabel,
+    isEstimated: isPartial,
+    isShortRef,
+  };
+}
+
 export function computeVolumeSimilarity(modelMetrics, userMetrics) {
   const drop = Number(userMetrics?.endingDropDb || 0);
   const stabilityLabel = drop < -4.5 ? '후반 크게 약해짐' : drop < -2.5 ? '후반 약간 약해짐' : '끝까지 안정적';
@@ -254,29 +422,10 @@ export function computeVolumeSimilarity(modelMetrics, userMetrics) {
     userMetrics?.trimEndSec,
     60,
   );
-
-  let dot = 0;
-  let mNorm = 0;
-  let uNorm = 0;
-  let absDiff = 0;
-  for (let i = 0; i < 60; i++) {
-    const mv = mLine[i];
-    const uv = uLine[i];
-    dot += mv * uv;
-    mNorm += mv * mv;
-    uNorm += uv * uv;
-    absDiff += Math.abs(mv - uv);
-  }
-  const denom = Math.sqrt(mNorm) * Math.sqrt(uNorm);
-  if (denom <= 1e-6) {
-    return { similarityPct: 0, stabilityLabel };
-  }
-  const cosine = Math.max(0, Math.min(1, dot / denom));
-  const maeScore = Math.max(0, 1 - absDiff / 60);
-  const dropPenalty = drop < -2.5 ? Math.min(18, Math.round(Math.abs(drop + 2.5) * 4)) : 0;
-  const rawPct = Math.round((cosine * 0.65 + maeScore * 0.35) * 100) - dropPenalty;
+  const sim = pearsonDbSimilarity(mLine, uLine);
+  const dropPenalty = drop < -2.5 ? Math.min(15, Math.round(Math.abs(drop + 2.5) * 3)) : 0;
   return {
-    similarityPct: Math.max(20, Math.min(100, rawPct)),
+    similarityPct: sim !== null ? Math.max(0, Math.min(100, sim - dropPenalty)) : 0,
     stabilityLabel,
   };
 }

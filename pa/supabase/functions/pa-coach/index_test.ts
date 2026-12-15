@@ -296,7 +296,7 @@ Deno.test('gemini: payload uses STRING enum for score and labels AUDIO A / AUDIO
     modelMetrics: { trimmedDurationSec: 2.0 },
     clientMetrics: { trimmedDurationSec: 2.2 },
   });
-  const scoreSchema = payload.generationConfig.responseSchema.properties.rubric.items.properties.score;
+  const scoreSchema = (payload.generationConfig as any).responseSchema.properties.rubric.items.properties.score;
   assertEquals(scoreSchema.type, 'STRING');
   assertEquals(scoreSchema.enum.includes('20'), true);
 

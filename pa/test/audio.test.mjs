@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { trimSilence, analyzePcm, compareMetrics, encodeMono16kWav, buildSegmentsFromPauses, sliceWaveBars, computeVolumeSimilarity } from '../src/audio.js';
+import { trimSilence, analyzePcm, compareMetrics, encodeMono16kWav, buildSegmentsFromPauses, sliceWaveBars, sliceWaveBarsFromMetrics, computeVolumeSimilarity, computeSegmentVolumeSimilarity, decodeRms50ms } from '../src/audio.js';
 import { renderScriptHtml, stripScriptMarkup } from '../src/markup.js';
 
 function makeTone(sampleRate, durationSec, amp = 0.25, freq = 220) {
@@ -122,6 +122,24 @@ describe('audio.js: trimSilence, analyzePcm, compareMetrics', () => {
     const slice = sliceWaveBars(timeline, 95, 10, 20, 24);
     assert.equal(slice.length, 24);
     assert.ok(slice.every((v) => v >= 0 && v <= 1));
+
+    // 50ms high-res RMS & segment-aligned partial volume similarity
+    const sr = 16000;
+    const toneA = concat(makeTone(sr, 1.0, 0.35), new Float32Array(sr * 0.5), makeTone(sr, 1.5, 0.2), makeTone(sr, 1.5, 0.3));
+    const mA = analyzePcm(toneA, sr);
+    assert.ok(mA.rms50ms && mA.rms50ms.length > 20);
+    const decoded50 = decodeRms50ms(mA.rms50ms);
+    assert.ok(decoded50 && decoded50.length >= 80);
+    const bars50 = sliceWaveBarsFromMetrics(mA, 0, 2.0, 32);
+    assert.equal(bars50.length, 32);
+    const segVol = computeSegmentVolumeSimilarity(
+      mA,
+      mA,
+      [{ index: 0, text: 'Line 1', start_sec: 0, end_sec: 2.0 }, { index: 1, text: 'Line 2', start_sec: 2.0, end_sec: 4.5 }],
+      [{ segment_index: 0, spoken: true, user_start_sec: 0, user_end_sec: 2.0 }],
+    );
+    assert.ok(segVol.similarityPct >= 95, `expected >=95, got ${segVol.similarityPct}`);
+    assert.equal(segVol.isEstimated, false);
   });
 });
 

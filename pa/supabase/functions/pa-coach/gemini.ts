@@ -58,9 +58,15 @@ export interface SanitizedPhraseIssue {
 export interface SanitizedSentenceAlignment {
   segment_index: number;
   spoken: boolean;
+  skipped?: boolean;
   quality: 'good' | 'improve' | 'missed';
   user_start_sec: number;
   user_end_sec: number;
+}
+
+export interface SanitizedPriority {
+  segment_index: number | null;
+  text: string;
 }
 
 export function isValidWavHeader(bytes: Uint8Array): boolean {
@@ -218,7 +224,51 @@ export function sanitizeSentenceAlignments(
       user_end_sec: Number(end.toFixed(2)),
     });
   }
-  return Array.from(byIdx.values()).sort((a, b) => a.segment_index - b.segment_index);
+  const spokenIndices = Array.from(byIdx.values())
+    .filter((a) => a.spoken)
+    .map((a) => a.segment_index)
+    .sort((a, b) => a - b);
+  const minSpoken = spokenIndices.length ? spokenIndices[0] : -1;
+  const maxSpoken = spokenIndices.length ? spokenIndices[spokenIndices.length - 1] : -1;
+
+  // Normalize full list so UI knows spoken vs skipped-inside-range vs unspoken-outside-range
+  const full: SanitizedSentenceAlignment[] = [];
+  for (let i = 0; i < segmentCount; i++) {
+    const existing = byIdx.get(i);
+    if (existing && existing.spoken) {
+      full.push(existing);
+    } else {
+      const skipped = minSpoken >= 0 && i > minSpoken && i < maxSpoken;
+      full.push({
+        segment_index: i,
+        spoken: false,
+        skipped,
+        quality: 'missed',
+        user_start_sec: 0,
+        user_end_sec: 0,
+      });
+    }
+  }
+  return full;
+}
+
+export function sanitizeTopPriorities(raw: unknown, segmentCount: number): SanitizedPriority[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SanitizedPriority[] = [];
+  for (const item of raw.slice(0, 3)) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ segment_index: null, text: item.trim().slice(0, 200) });
+    } else if (item && typeof item === 'object') {
+      const text = String((item as any).text ?? '').trim().slice(0, 200);
+      if (!text) continue;
+      const idxRaw = Number((item as any).segment_index);
+      const segIdx = Number.isInteger(idxRaw) && idxRaw >= 0 && (segmentCount <= 0 || idxRaw < segmentCount)
+        ? idxRaw
+        : null;
+      out.push({ segment_index: segIdx, text });
+    }
+  }
+  return out;
 }
 
 export function validateAndSumRubric(
@@ -281,12 +331,16 @@ export function validateAndSumRubric(
 export function buildGeminiPayload(params: {
   modelWav: Uint8Array;
   userWav: Uint8Array;
+  modelMime?: string;
+  userMime?: string;
   scriptText: string;
   segments: SegmentItem[];
   lang: 'en' | 'ko';
   rubricSpec: RubricSpec;
   modelMetrics: Record<string, unknown>;
   clientMetrics: Record<string, unknown>;
+  thinkingLevel?: string;
+  thinkingBudget?: number;
 }) {
   const allowedScoreStrings = Array.from(
     new Set(params.rubricSpec.criteria.flatMap((c) => c.scores)),
@@ -297,9 +351,9 @@ export function buildGeminiPayload(params: {
   const rubricText = params.rubricSpec.criteria
     .map((c) => {
       const g = Object.entries(c.grades)
-        .map(([k, v]) => `  - ${k}(${v.score}): ${v.desc}`)
-        .join('\n');
-      return `* ${c.key} (${c.label}, max ${c.max_score}, allowed scores: ${c.scores.join('/')}):\n${g}`;
+        .map(([k, v]) => `${k}(${v.score}): ${v.desc}`)
+        .join(' | ');
+      return `* ${c.key} (${c.label}, max ${c.max_score}): ${g}`;
     })
     .join('\n');
 
@@ -307,37 +361,126 @@ export function buildGeminiPayload(params: {
     .map((s) => `[#${s.index}] ${stripMarkup(s.text)}`)
     .join('\n');
 
+  const compactMetrics = {
+    model: {
+      trimmedSec: params.modelMetrics?.trimmedDurationSec,
+      pauses: params.modelMetrics?.pauseCount,
+      avgPauseSec: params.modelMetrics?.avgPauseSec,
+    },
+    user: {
+      trimmedSec: params.clientMetrics?.trimmedDurationSec,
+      pauses: params.clientMetrics?.pauseCount,
+      avgPauseSec: params.clientMetrics?.avgPauseSec,
+      endingDropDb: params.clientMetrics?.endingDropDb,
+    },
+  };
+
   const systemPrompt = [
-    'You are an expert cabin PA broadcast voice evaluator.',
-    'Evaluate AUDIO B (USER) strictly against AUDIO A (MODEL) as the 100-point (grade S) reference standard.',
-    'CRITICAL CALIBRATION & CATEGORY BOUNDARY RULES:',
-    '- Treat AUDIO A (MODEL) pacing, calm tone, and deliberate pauses as the exact S (100-point) target.',
-    '- Do NOT penalize AUDIO B for matching AUDIO A pacing or deliberate cabin PA style.',
-    '- If AUDIO B matches AUDIO A closely (or is identical), score 95-100 (mostly S grades, similarity_pct 95-100).',
-    '- Keep the 6 categories strictly distinct so feedback never mixes them:',
-    '  * pronunciation (발음): consonant/vowel clarity, final consonants, f/p, l/r, th accuracy.',
-    '  * intonation (억양): sentence-level pitch contour (rising/continuing mid-sentence, falling naturally at sentence end; avoid flat or awkward upward endings).',
-    '  * stress (강세): word-level primary stress and key-word emphasis (NOT sentence pitch melody).',
-    '  * pause (끊어읽기): phrasing breaks, pause placement and duration (use Objective Acoustic Metrics as evidence).',
-    '  * tone (톤): voice quality, warmth, clarity, composure, and professionalism (avoid shaky, rushed, or robotic delivery).',
-    '  * speed (속도): overall reading pace relative to AUDIO A (use Objective Acoustic Metrics as evidence).',
-    '- Respond in natural everyday Korean for all feedback text (summaries, overall_comment, top_priorities, issue, tip). Use "끊어읽기" instead of "휴지".',
-    '- For each rubric item, pick ONLY one of its allowed scores matching S/A/B/C as a string, and provide similarity_pct (integer 0-100) expressing how closely AUDIO B matches AUDIO A on that dimension.',
-    '- Align EVERY numbered script segment (#0..#N-1) in sentence_alignments: give approximate user_start_sec and user_end_sec from AUDIO B only (never AUDIO A). If a segment was not spoken in AUDIO B, set spoken=false, quality="missed", user_start_sec=0, user_end_sec=0.',
-    '- Set is_partial_recording=true if AUDIO B only reads a subset of the script (e.g., fewer than 60% of segments). Still evaluate the spoken portions fairly.',
-    '- For each phrase_issue (focus on the most impactful 3-8 issues), reference exact segment_index and approximate user_start_sec / user_end_sec from AUDIO B only.',
+    'You are a concise, precise cabin PA broadcast voice evaluator.',
+    'Evaluate AUDIO B (USER) strictly against AUDIO A (MODEL = 100pt S standard).',
+    'CALIBRATION & PARTIAL RECORDING RULES:',
+    '- AUDIO A pacing, calm tone, and deliberate pauses are the exact 100pt S target. Identical/near-identical AUDIO B must score 95-100 (S grades, similarity_pct 95-100).',
+    '- PARTIAL RECORDING: If AUDIO B reads only a subset of segments (e.g., 1-3 lines), evaluate ONLY the spoken segments. Do NOT penalize for unspoken trailing segments and NEVER list unspoken segments in misreads, phrase_issues, or spoken_segments.',
+    '- Keep 6 categories strictly distinct: pronunciation(발음: 자음·모음 정확도), intonation(억양: 문장 높낮이 흐름), stress(강세: 단어·음절 세기), pause(끊어읽기: 쉬는 위치·길이), tone(톤: 음색·안정감·명료함), speed(속도: 말하는 빠르기).',
+    '- Output concise everyday Korean (use "끊어읽기", never "휴지"):',
+    '  * rubric[].summary: 1 short sentence, max 35 Korean chars.',
+    '  * overall_comment: max 2 short sentences (under 95 Korean chars).',
+    '  * top_priorities: max 3 short actionable tips with exact segment_index.',
+    '  * spoken_segments: ONLY segments actually spoken in AUDIO B, with user_start_sec/user_end_sec from AUDIO B only.',
+    '  * phrase_issues: max 4 most impactful issues within spoken segments only.',
+    '  * misreads: ONLY mispronounced/skipped words INSIDE spoken segments (empty array if none).',
     '',
-    `Language: ${params.lang === 'ko' ? 'Korean (한국어)' : 'English (영어)'}`,
-    '',
-    'Rubric criteria:',
+    `Lang: ${params.lang === 'ko' ? 'Korean' : 'English'}`,
+    'Rubric:',
     rubricText,
-    '',
-    'Numbered Script Segments:',
+    'Segments:',
     segmentLines || stripMarkup(params.scriptText),
-    '',
-    'Objective Acoustic Metrics (trimmed speech duration, pauses >= 0.35s, volume stability):',
-    JSON.stringify({ model: params.modelMetrics ?? {}, user: params.clientMetrics ?? {} }),
+    `Acoustic: ${JSON.stringify(compactMetrics)}`,
   ].join('\n');
+
+  const genConfig: Record<string, unknown> = {
+    temperature: 1.0,
+    maxOutputTokens: 8192,
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: 'OBJECT',
+      required: [
+        'rubric',
+        'overall_comment',
+        'top_priorities',
+        'is_partial_recording',
+        'spoken_segments',
+        'phrase_issues',
+        'misreads',
+      ],
+      properties: {
+        rubric: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            required: ['key', 'grade', 'score', 'similarity_pct', 'summary'],
+            properties: {
+              key: { type: 'STRING', enum: params.rubricSpec.criteria.map((c) => c.key) },
+              grade: { type: 'STRING', enum: ['S', 'A', 'B', 'C'] },
+              score: { type: 'STRING', enum: allowedScoreStrings },
+              similarity_pct: { type: 'INTEGER' },
+              summary: { type: 'STRING' },
+            },
+          },
+        },
+        overall_comment: { type: 'STRING' },
+        top_priorities: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            required: ['segment_index', 'text'],
+            properties: {
+              segment_index: { type: 'INTEGER' },
+              text: { type: 'STRING' },
+            },
+          },
+        },
+        is_partial_recording: { type: 'BOOLEAN' },
+        spoken_segments: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            required: ['segment_index', 'quality', 'user_start_sec', 'user_end_sec'],
+            properties: {
+              segment_index: { type: 'INTEGER' },
+              quality: { type: 'STRING', enum: ['good', 'improve'] },
+              user_start_sec: { type: 'NUMBER' },
+              user_end_sec: { type: 'NUMBER' },
+            },
+          },
+        },
+        phrase_issues: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            required: ['segment_index', 'phrase', 'category', 'severity', 'issue', 'tip', 'user_start_sec', 'user_end_sec'],
+            properties: {
+              segment_index: { type: 'INTEGER' },
+              phrase: { type: 'STRING' },
+              category: { type: 'STRING', enum: params.rubricSpec.criteria.map((c) => c.key) },
+              severity: { type: 'STRING', enum: ['high', 'medium', 'low'] },
+              issue: { type: 'STRING' },
+              tip: { type: 'STRING' },
+              user_start_sec: { type: 'NUMBER' },
+              user_end_sec: { type: 'NUMBER' },
+            },
+          },
+        },
+        misreads: { type: 'ARRAY', items: { type: 'STRING' } },
+      },
+    },
+  };
+
+  if (params.thinkingLevel && params.thinkingLevel !== 'none') {
+    genConfig.thinkingConfig = { thinkingLevel: params.thinkingLevel };
+  } else if (typeof params.thinkingBudget === 'number' && Number.isFinite(params.thinkingBudget) && params.thinkingBudget >= 0) {
+    genConfig.thinkingConfig = { thinkingBudget: Math.round(params.thinkingBudget) };
+  }
 
   return {
     contents: [
@@ -346,80 +489,13 @@ export function buildGeminiPayload(params: {
         parts: [
           { text: systemPrompt },
           { text: 'AUDIO A = MODEL (100-point S baseline reference voice)' },
-          { inlineData: { mimeType: 'audio/wav', data: encodeBase64(params.modelWav) } },
+          { inlineData: { mimeType: params.modelMime || 'audio/wav', data: encodeBase64(params.modelWav) } },
           { text: 'AUDIO B = USER (recording to evaluate against AUDIO A)' },
-          { inlineData: { mimeType: 'audio/wav', data: encodeBase64(params.userWav) } },
+          { inlineData: { mimeType: params.userMime || 'audio/wav', data: encodeBase64(params.userWav) } },
         ],
       },
     ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: 'OBJECT',
-        required: [
-          'rubric',
-          'overall_comment',
-          'top_priorities',
-          'phrase_issues',
-          'script_omissions',
-          'sentence_alignments',
-          'is_partial_recording',
-        ],
-        properties: {
-          rubric: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              required: ['key', 'grade', 'score', 'similarity_pct', 'summary'],
-              properties: {
-                key: { type: 'STRING', enum: params.rubricSpec.criteria.map((c) => c.key) },
-                grade: { type: 'STRING', enum: ['S', 'A', 'B', 'C'] },
-                // Gemini Schema only supports enum on STRING type; server converts & validates numerically.
-                score: { type: 'STRING', enum: allowedScoreStrings },
-                similarity_pct: { type: 'INTEGER' },
-                summary: { type: 'STRING' },
-              },
-            },
-          },
-          overall_comment: { type: 'STRING' },
-          top_priorities: { type: 'ARRAY', items: { type: 'STRING' } },
-          is_partial_recording: { type: 'BOOLEAN' },
-          sentence_alignments: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              required: ['segment_index', 'spoken', 'quality', 'user_start_sec', 'user_end_sec'],
-              properties: {
-                segment_index: { type: 'INTEGER' },
-                spoken: { type: 'BOOLEAN' },
-                quality: { type: 'STRING', enum: ['good', 'improve', 'missed'] },
-                user_start_sec: { type: 'NUMBER' },
-                user_end_sec: { type: 'NUMBER' },
-              },
-            },
-          },
-          phrase_issues: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              required: ['segment_index', 'phrase', 'category', 'severity', 'issue', 'tip', 'user_start_sec', 'user_end_sec'],
-              properties: {
-                segment_index: { type: 'INTEGER' },
-                phrase: { type: 'STRING' },
-                category: { type: 'STRING', enum: params.rubricSpec.criteria.map((c) => c.key) },
-                severity: { type: 'STRING', enum: ['high', 'medium', 'low'] },
-                issue: { type: 'STRING' },
-                tip: { type: 'STRING' },
-                user_start_sec: { type: 'NUMBER' },
-                user_end_sec: { type: 'NUMBER' },
-              },
-            },
-          },
-          script_omissions: { type: 'ARRAY', items: { type: 'STRING' } },
-        },
-      },
-    },
+    generationConfig: genConfig,
   };
 }
 
@@ -441,11 +517,12 @@ export async function callGeminiEvaluation(
   const deadline = Date.now() + (params.deadlineMs ?? TOTAL_EVAL_DEADLINE_MS);
   const defaultDelay = params.retryDelayMs ?? 2500;
 
+  const tStart = Date.now();
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const remaining = deadline - Date.now();
     if (attempt > 0 && remaining < MIN_RETRY_REMAINING_MS) break;
-    const timeoutMs = Math.max(5_000, Math.min(115_000, remaining));
+    const timeoutMs = Math.max(5_000, Math.min(60_000, remaining));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let backoffMs = defaultDelay;
@@ -490,29 +567,62 @@ export async function callGeminiEvaluation(
       const parsed = JSON.parse(rawText);
       const { totalScore, rubric } = validateAndSumRubric(parsed.rubric, params.rubricSpec);
       const allowedCats = params.rubricSpec.criteria.map((c) => c.key);
+
+      const rawAligns = Array.isArray(parsed.spoken_segments)
+        ? parsed.spoken_segments.map((s: any) => ({ ...s, spoken: true }))
+        : parsed.sentence_alignments;
+      const alignments = sanitizeSentenceAlignments(rawAligns, params.segmentCount, params.userDurationSec);
+      const spokenAligns = alignments.filter((a) => a.spoken);
+      const spokenSet = new Set(spokenAligns.map((a) => a.segment_index));
+      const computedPartial =
+        Boolean(parsed.is_partial_recording) ||
+        (params.segmentCount > 1 && spokenAligns.length > 0 && spokenAligns.length < params.segmentCount);
+
+      const allIssues = sanitizePhraseIssues(
+        parsed.phrase_issues,
+        params.segmentCount,
+        params.userDurationSec,
+        allowedCats,
+      );
+      const filteredIssues = spokenSet.size > 0
+        ? allIssues.filter((iss) => spokenSet.has(iss.segment_index)).slice(0, 6)
+        : allIssues.slice(0, 6);
+
+      const rawMisreads = Array.isArray(parsed.misreads)
+        ? parsed.misreads
+        : Array.isArray(parsed.script_omissions)
+          ? parsed.script_omissions
+          : [];
+      const misreads = rawMisreads
+        .slice(0, 5)
+        .map((s: unknown) => String(s).trim().slice(0, 140))
+        .filter((s: string) => s.length > 0 && !/^#\d+\s/.test(s));
+
+      const usage = data?.usageMetadata || {};
+      const geminiMs = Date.now() - tStart;
+      console.log(
+        `pa-coach gemini ok: model=${params.modelId} finish=${candidate?.finishReason ?? 'UNKNOWN'} ms=${geminiMs} tok=${usage.promptTokenCount ?? 0}/${usage.candidatesTokenCount ?? 0}/${usage.thoughtsTokenCount ?? 0} spoken=${spokenAligns.length}/${params.segmentCount}`,
+      );
+
       return {
         totalScore,
         rubric,
         feedback: {
-          overall_comment: String(parsed.overall_comment ?? '').slice(0, 1200),
-          top_priorities: Array.isArray(parsed.top_priorities)
-            ? parsed.top_priorities.slice(0, 5).map((s: unknown) => String(s).slice(0, 300))
-            : [],
-          is_partial_recording: Boolean(parsed.is_partial_recording),
-          sentence_alignments: sanitizeSentenceAlignments(
-            parsed.sentence_alignments,
-            params.segmentCount,
-            params.userDurationSec,
-          ),
-          phrase_issues: sanitizePhraseIssues(
-            parsed.phrase_issues,
-            params.segmentCount,
-            params.userDurationSec,
-            allowedCats,
-          ),
-          script_omissions: Array.isArray(parsed.script_omissions)
-            ? parsed.script_omissions.slice(0, 30).map((s: unknown) => String(s).slice(0, 200))
-            : [],
+          overall_comment: String(parsed.overall_comment ?? '').slice(0, 600),
+          top_priorities: sanitizeTopPriorities(parsed.top_priorities, params.segmentCount),
+          is_partial_recording: computedPartial,
+          spoken_count: spokenAligns.length,
+          total_segments: params.segmentCount,
+          sentence_alignments: alignments,
+          phrase_issues: filteredIssues,
+          misreads,
+          script_omissions: misreads,
+          timing: {
+            gemini_ms: geminiMs,
+            prompt_tokens: Number(usage.promptTokenCount ?? 0),
+            output_tokens: Number(usage.candidatesTokenCount ?? 0),
+            thought_tokens: Number(usage.thoughtsTokenCount ?? 0),
+          },
         },
       };
     } catch (e) {
