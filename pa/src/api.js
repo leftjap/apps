@@ -106,17 +106,17 @@ export function createApiClient({ onUnauthorized } = {}) {
       return request('/scripts', { method: 'POST', body: formData });
     },
     updateScript(id, patch) {
-      return request(`/scripts/${id}`, {
+      return request(`/scripts/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
     },
     deleteScript(id) {
-      return request(`/scripts/${id}`, { method: 'DELETE' });
+      return request(`/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
     updateRubricTarget(lang, targetScore) {
-      return request(`/rubrics/${lang}`, {
+      return request(`/rubrics/${encodeURIComponent(lang)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target_score: targetScore }),
@@ -126,7 +126,7 @@ export function createApiClient({ onUnauthorized } = {}) {
       return request('/evaluate', { method: 'POST', body: formData });
     },
     reEvaluateAttempt(id, mode = 'pro') {
-      return request(`/attempts/${id}/re-evaluate`, {
+      return request(`/attempts/${encodeURIComponent(id)}/re-evaluate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode }),
@@ -137,10 +137,10 @@ export function createApiClient({ onUnauthorized } = {}) {
       return request(`/attempts${q}`);
     },
     getAttempt(id) {
-      return request(`/attempts/${id}`);
+      return request(`/attempts/${encodeURIComponent(id)}`);
     },
     deleteAttempt(id) {
-      return request(`/attempts/${id}`, { method: 'DELETE' });
+      return request(`/attempts/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
   };
 }

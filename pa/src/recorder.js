@@ -1,7 +1,8 @@
 import { analyzePcm, encodeMono16kWav } from './audio.js';
 
-export const MAX_UPLOAD_RAW_BYTES = 25 * 1024 * 1024;
-export const MAX_DECODE_DURATION_SEC = 200;
+export const MAX_RECORD_SEC = 180; // 3분 (16kHz mono PCM16 WAV = 5.76MB < 6MB 서버 상한)
+export const MAX_COMPRESSED_UPLOAD_BYTES = 8 * 1024 * 1024;
+export const MAX_WAV_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 export function getAudioConstraints() {
   return {
@@ -45,10 +46,10 @@ function setIosAudioSession(type) {
   }
 }
 
-function mixToMono(audioBuffer) {
+function mixToMono(audioBuffer, maxSamples) {
   const channels = audioBuffer.numberOfChannels;
-  const len = audioBuffer.length;
-  if (channels === 1) return new Float32Array(audioBuffer.getChannelData(0));
+  const len = Math.min(audioBuffer.length, maxSamples || audioBuffer.length);
+  if (channels === 1) return new Float32Array(audioBuffer.getChannelData(0).subarray(0, len));
   const out = new Float32Array(len);
   for (let c = 0; c < channels; c++) {
     const ch = audioBuffer.getChannelData(c);
@@ -61,8 +62,11 @@ export async function decodeBlobToWavAndMetrics(blob) {
   if (!blob || blob.size === 0) {
     throw new Error('오디오 파일이 비어 있습니다.');
   }
-  if (blob.size > MAX_UPLOAD_RAW_BYTES) {
-    throw new Error('파일 크기가 너무 큽니다(25MB 초과). 3분 이내 녹음 파일을 올려주세요.');
+  const isWav = /wav/i.test(blob.type || '') || /\.wav$/i.test(blob.name || '');
+  const sizeCap = isWav ? MAX_WAV_UPLOAD_BYTES : MAX_COMPRESSED_UPLOAD_BYTES;
+  if (blob.size > sizeCap) {
+    const mb = Math.round(sizeCap / (1024 * 1024));
+    throw new Error(`파일 크기가 너무 큽니다(${mb}MB 초과). ${MAX_RECORD_SEC / 60}분 이내 녹음 파일을 올려주세요.`);
   }
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) throw new Error('이 브라우저는 Web Audio API를 지원하지 않습니다.');
@@ -70,9 +74,9 @@ export async function decodeBlobToWavAndMetrics(blob) {
   try {
     const arr = await blob.arrayBuffer();
     const decoded = await ctx.decodeAudioData(arr.slice(0));
-    if (decoded.duration > MAX_DECODE_DURATION_SEC) {
-      throw new Error(`음성 길이가 너무 깁니다(${Math.round(decoded.duration)}초). 3분 이내로 녹음해 주세요.`);
-    }
+    const truncated = decoded.duration > MAX_RECORD_SEC;
+    const effectiveDur = Math.min(decoded.duration, MAX_RECORD_SEC);
+    const maxInputSamples = Math.min(decoded.length, Math.ceil(effectiveDur * decoded.sampleRate));
 
     let wavBytes;
     let metrics;
@@ -80,15 +84,15 @@ export async function decodeBlobToWavAndMetrics(blob) {
     let resampled16k = null;
 
     if (decoded.sampleRate === 16000) {
-      resampled16k = mixToMono(decoded);
+      resampled16k = mixToMono(decoded, maxInputSamples);
     } else if (OfflineCtx) {
       try {
-        const targetLen = Math.max(1, Math.ceil(decoded.duration * 16000));
+        const targetLen = Math.max(1, Math.ceil(effectiveDur * 16000));
         const offline = new OfflineCtx(1, targetLen, 16000);
         const src = offline.createBufferSource();
         src.buffer = decoded;
         src.connect(offline.destination);
-        src.start(0);
+        src.start(0, 0, effectiveDur);
         const rendered = await offline.startRendering();
         resampled16k = new Float32Array(rendered.getChannelData(0));
       } catch {
@@ -100,14 +104,14 @@ export async function decodeBlobToWavAndMetrics(blob) {
       metrics = analyzePcm(resampled16k, 16000);
       wavBytes = encodeMono16kWav(resampled16k, 16000);
     } else {
-      const mono = mixToMono(decoded);
+      const mono = mixToMono(decoded, maxInputSamples);
       metrics = analyzePcm(mono, decoded.sampleRate);
       wavBytes = encodeMono16kWav(mono, decoded.sampleRate);
     }
 
     const wavBlob = new Blob([wavBytes], { type: 'audio/wav' });
     const playbackUrl = URL.createObjectURL(wavBlob);
-    return { wavBytes, wavBlob, playbackUrl, metrics };
+    return { wavBytes, wavBlob, playbackUrl, metrics, truncated };
   } finally {
     await ctx.close().catch(() => {});
   }
@@ -162,7 +166,7 @@ export function createVoiceRecorder() {
     isRecording() {
       return mediaRecorder !== null;
     },
-    async start({ onLevel, onTick, onInterrupted } = {}) {
+    async start({ onLevel, onTick, onInterrupting, onInterrupted } = {}) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error('이 브라우저에서는 마이크 녹음을 지원하지 않습니다. 음성 파일 올리기를 이용해 주세요.');
       }
@@ -187,9 +191,11 @@ export function createVoiceRecorder() {
         const handleUnexpectedStop = async () => {
           if (stoppingManually || !mediaRecorder) return;
           stoppingManually = true;
+          if (typeof onInterrupting === 'function') onInterrupting();
           const savedChunks = chunks.slice();
           const type = mediaRecorder?.mimeType || recordedMime;
           mediaRecorder = null;
+          chunks = [];
           await releaseResources();
           if (typeof onInterrupted === 'function') {
             if (savedChunks.length > 0) {
@@ -270,31 +276,34 @@ export function createVoiceRecorder() {
       const mime = rec.mimeType || recordedMime;
 
       let blob;
-      if (rec.state === 'inactive') {
-        blob = new Blob(chunks, { type: mime });
-      } else {
-        blob = await new Promise((resolve, reject) => {
-          const timeout = setTimeout(() => {
-            resolve(new Blob(chunks, { type: mime }));
-          }, 5000);
-          rec.onstop = () => {
-            clearTimeout(timeout);
-            resolve(new Blob(chunks, { type: mime }));
-          };
-          rec.onerror = (ev) => {
-            clearTimeout(timeout);
-            reject(ev.error || new Error('녹음 중 오류가 발생했습니다.'));
-          };
-          try {
-            rec.stop();
-          } catch (err) {
-            clearTimeout(timeout);
-            reject(err);
-          }
-        });
+      try {
+        if (rec.state === 'inactive') {
+          blob = new Blob(chunks, { type: mime });
+        } else {
+          blob = await new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => {
+              resolve(new Blob(chunks, { type: mime }));
+            }, 5000);
+            rec.onstop = () => {
+              clearTimeout(timeout);
+              resolve(new Blob(chunks, { type: mime }));
+            };
+            rec.onerror = (ev) => {
+              clearTimeout(timeout);
+              reject(ev.error || new Error('녹음 중 오류가 발생했습니다.'));
+            };
+            try {
+              rec.stop();
+            } catch (err) {
+              clearTimeout(timeout);
+              reject(err);
+            }
+          });
+        }
+      } finally {
+        chunks = [];
+        await releaseResources();
       }
-      chunks = [];
-      await releaseResources();
       if (!blob || blob.size === 0) {
         throw new Error('녹음된 소리가 비어 있습니다. 다시 시도해 주세요.');
       }

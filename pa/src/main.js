@@ -1,23 +1,32 @@
 import { buildSegmentsFromPauses, compareMetrics } from './audio.js';
 import { escapeHtml, renderScriptHtml } from './markup.js';
 import { clearSavedToken, createApiClient, getSavedToken, PA_STORAGE_KEYS, saveToken } from './api.js';
-import { createVoiceRecorder, decodeBlobToWavAndMetrics } from './recorder.js';
+import { createVoiceRecorder, decodeBlobToWavAndMetrics, MAX_RECORD_SEC } from './recorder.js';
+
+function safeGet(key, fallback) {
+  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+}
+function safeSet(key, val) {
+  try { localStorage.setItem(key, val); } catch { /* ignore */ }
+}
 
 const state = {
-  lang: localStorage.getItem(PA_STORAGE_KEYS.lang) || 'en',
-  mode: localStorage.getItem(PA_STORAGE_KEYS.mode) || 'pro',
+  lang: safeGet(PA_STORAGE_KEYS.lang, 'en'),
+  mode: safeGet(PA_STORAGE_KEYS.mode, 'pro'),
   aiEnabled: false,
   rubrics: {},
   scripts: [],
   activeScript: null,
   attempts: [],
   activeAttempt: null,
-  draft: null, // { wavBytes, wavBlob, playbackUrl, metrics }
+  draft: null,
   pollTimer: 0,
   pollGen: 0,
   segmentStopAt: null,
+  programmaticSeek: false,
   playbackRate: 1.0,
   returnToPracticeAfterUnlock: false,
+  stoppingRecord: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -329,11 +338,15 @@ function playAudioSlice(audioEl, startSec, endSec) {
   audioEl.playbackRate = rate;
 
   if (audioEl.readyState >= 1) {
+    state.programmaticSeek = true;
     try { audioEl.currentTime = start; } catch { /* ignore */ }
+    setTimeout(() => { state.programmaticSeek = false; }, 150);
     audioEl.play().catch(() => {});
   } else {
     const seekOnMeta = () => {
+      state.programmaticSeek = true;
       try { audioEl.currentTime = start; } catch { /* ignore */ }
+      setTimeout(() => { state.programmaticSeek = false; }, 150);
       audioEl.playbackRate = rate;
     };
     audioEl.addEventListener('loadedmetadata', seekOnMeta, { once: true });
@@ -358,7 +371,12 @@ async function openPractice(script) {
   modelAudio.pause();
   modelAudio.defaultPlaybackRate = 1.0;
   modelAudio.playbackRate = 1.0;
-  modelAudio.src = script.model_audio_url || '';
+  if (script.model_audio_url) {
+    modelAudio.src = script.model_audio_url;
+  } else {
+    modelAudio.removeAttribute('src');
+    modelAudio.load();
+  }
 
   renderSegments(script);
   renderHistory();
@@ -674,6 +692,13 @@ function startPollingAttempt(attemptId) {
       }
       if (count >= maxPolls) {
         stopPolling();
+        const box = $('result-content');
+        if (box) {
+          box.insertAdjacentHTML(
+            'beforeend',
+            '<p class="error-text">AI 분석이 예상보다 오래 걸리고 있습니다. 잠시 후 기록 목록에서 다시 열어 확인해 주세요.</p>',
+          );
+        }
         return;
       }
       state.pollTimer = setTimeout(poll, 3000);
@@ -685,6 +710,13 @@ function startPollingAttempt(attemptId) {
       }
       if (count >= maxPolls) {
         stopPolling();
+        const box = $('result-content');
+        if (box) {
+          box.insertAdjacentHTML(
+            'beforeend',
+            '<p class="error-text">AI 분석이 예상보다 오래 걸리고 있습니다. 잠시 후 기록 목록에서 다시 열어 확인해 주세요.</p>',
+          );
+        }
         return;
       }
       state.pollTimer = setTimeout(poll, 4500);
@@ -699,10 +731,29 @@ function showDraft(draft) {
   $('draft-card').hidden = false;
   $('draft-audio').src = draft.playbackUrl;
   $('draft-acoustic').innerHTML = renderAcousticComparisonHtml(state.activeScript?.model_metrics, draft.metrics);
-  $('draft-error').textContent = '';
+  $('draft-error').textContent = draft.truncated
+    ? `최대 길이(${MAX_RECORD_SEC / 60}분)를 넘어 앞 ${MAX_RECORD_SEC / 60}분 구간만 보존했습니다.`
+    : '';
   $('btn-submit-eval').disabled = false;
   $('btn-submit-eval').textContent = '저장 및 평가 받기';
   $('draft-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function finishRecording() {
+  if (state.stoppingRecord) return;
+  state.stoppingRecord = true;
+  const btn = $('btn-record');
+  btn.disabled = true;
+  btn.textContent = 'WAV 변환 중...';
+  try {
+    const draft = await recorder.stop();
+    showDraft(draft);
+  } catch (err) {
+    alert(err.message || '녹음 처리 중 오류가 발생했습니다.');
+  } finally {
+    state.stoppingRecord = false;
+    resetRecordButtonUi();
+  }
 }
 
 function wireEvents() {
@@ -713,6 +764,17 @@ function wireEvents() {
       const t = ev.target;
       if (state.segmentStopAt && state.segmentStopAt.el === t && t.currentTime >= state.segmentStopAt.endSec) {
         t.pause();
+        state.segmentStopAt = null;
+      }
+    },
+    true,
+  );
+
+  // Clear segment stop when user manually scrubs native audio controls
+  document.addEventListener(
+    'seeking',
+    (ev) => {
+      if (!state.programmaticSeek && state.segmentStopAt && state.segmentStopAt.el === ev.target) {
         state.segmentStopAt = null;
       }
     },
@@ -755,7 +817,7 @@ function wireEvents() {
   for (const tab of document.querySelectorAll('.seg-tab')) {
     tab.addEventListener('click', () => {
       state.lang = tab.dataset.lang;
-      localStorage.setItem(PA_STORAGE_KEYS.lang, state.lang);
+      safeSet(PA_STORAGE_KEYS.lang, state.lang);
       renderScriptList();
     });
   }
@@ -765,7 +827,7 @@ function wireEvents() {
     btn.classList.toggle('active', btn.dataset.mode === state.mode);
     btn.addEventListener('click', () => {
       state.mode = btn.dataset.mode;
-      localStorage.setItem(PA_STORAGE_KEYS.mode, state.mode);
+      safeSet(PA_STORAGE_KEYS.mode, state.mode);
       for (const b of document.querySelectorAll('.mode-btn')) {
         b.classList.toggle('active', b.dataset.mode === state.mode);
       }
@@ -811,6 +873,13 @@ function wireEvents() {
           },
           onTick(sec) {
             $('rec-timer').textContent = formatTime(sec);
+            if (sec >= MAX_RECORD_SEC && recorder.isRecording()) {
+              finishRecording();
+            }
+          },
+          onInterrupting() {
+            btn.disabled = true;
+            btn.textContent = '녹음 복구 중...';
           },
           onInterrupted({ draft, error }) {
             resetRecordButtonUi();
@@ -831,16 +900,7 @@ function wireEvents() {
         btn.disabled = false;
       }
     } else {
-      btn.disabled = true;
-      btn.textContent = 'WAV 변환 중...';
-      try {
-        const draft = await recorder.stop();
-        showDraft(draft);
-      } catch (err) {
-        alert(err.message || '녹음 처리 중 오류가 발생했습니다.');
-      } finally {
-        resetRecordButtonUi();
-      }
+      await finishRecording();
     }
   });
 
@@ -889,7 +949,7 @@ function wireEvents() {
     const errEl = $('draft-error');
     errEl.textContent = '';
     if (state.draft.wavBytes.byteLength > 6 * 1024 * 1024) {
-      errEl.textContent = 'WAV 파일이 6MB를 초과했습니다. 2분 30초 이내로 녹음해 주세요.';
+      errEl.textContent = `WAV 파일이 6MB를 초과했습니다. ${MAX_RECORD_SEC / 60}분 이내로 녹음해 주세요.`;
       return;
     }
     btn.disabled = true;
@@ -904,7 +964,7 @@ function wireEvents() {
       // Clear draft after successful save to prevent duplicate submissions
       $('draft-card').hidden = true;
       revokeDraftUrl();
-      await loadAttemptsForActiveScript();
+      await loadAttemptsForActiveScript().catch(() => {});
       showAttemptResult(res.attempt);
       $('result-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (err) {
@@ -955,7 +1015,7 @@ function wireEvents() {
 
       await api.createScript(fd);
       state.lang = $('add-lang').value;
-      localStorage.setItem(PA_STORAGE_KEYS.lang, state.lang);
+      safeSet(PA_STORAGE_KEYS.lang, state.lang);
       $('form-add-script').reset();
       dialogAdd.close();
       await loadScripts();
@@ -1029,8 +1089,14 @@ async function init() {
     showView('list');
     try {
       await loadScripts();
-    } catch {
-      showView('lock');
+    } catch (err) {
+      if (err && err.status === 401) {
+        showView('lock');
+      } else {
+        const banner = $('list-banner');
+        banner.hidden = false;
+        banner.textContent = err?.message || '목록을 불러오지 못했습니다. 새로고침해 주세요.';
+      }
     }
   } else {
     showView('lock');
