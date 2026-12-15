@@ -187,19 +187,154 @@ export function analyzePcm(samples, sampleRate) {
   };
 }
 
+function extractActiveTimeline(timeline, durationSec, trimStartSec, trimEndSec, targetBins = 60) {
+  const arr = Array.isArray(timeline) && timeline.length ? timeline : [];
+  if (!arr.length) return new Array(targetBins).fill(0);
+  const dur = Number(durationSec) || 0;
+  let sIdx = 0;
+  let eIdx = arr.length;
+  if (dur > 0 && Number.isFinite(trimStartSec) && Number.isFinite(trimEndSec) && trimEndSec > trimStartSec) {
+    sIdx = Math.max(0, Math.min(arr.length - 1, Math.floor((trimStartSec / dur) * arr.length)));
+    eIdx = Math.max(sIdx + 1, Math.min(arr.length, Math.ceil((trimEndSec / dur) * arr.length)));
+  }
+  const span = eIdx - sIdx;
+  const out = new Array(targetBins);
+  for (let i = 0; i < targetBins; i++) {
+    const pos = sIdx + ((i + 0.5) * span) / targetBins;
+    const lo = Math.max(sIdx, Math.min(eIdx - 1, Math.floor(pos)));
+    const hi = Math.max(sIdx, Math.min(eIdx - 1, Math.ceil(pos)));
+    const frac = pos - lo;
+    const a = Number(arr[lo] || 0);
+    const b = Number(arr[hi] || 0);
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+export function sliceWaveBars(timeline, totalDurationSec, startSec, endSec, barCount = 36) {
+  const arr = Array.isArray(timeline) && timeline.length ? timeline : [];
+  const count = Math.max(4, Math.floor(barCount) || 36);
+  if (!arr.length || !Number.isFinite(totalDurationSec) || totalDurationSec <= 0) {
+    return new Array(count).fill(0);
+  }
+  const s = Math.max(0, Math.min(totalDurationSec, Number(startSec) || 0));
+  const e = Math.max(s + 0.05, Math.min(totalDurationSec, Number(endSec) || totalDurationSec));
+  const sFrac = s / totalDurationSec;
+  const eFrac = e / totalDurationSec;
+  const out = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const f0 = sFrac + ((eFrac - sFrac) * i) / count;
+    const f1 = sFrac + ((eFrac - sFrac) * (i + 1)) / count;
+    const a = Math.max(0, Math.min(arr.length - 1, Math.floor(f0 * arr.length)));
+    const b = Math.max(a + 1, Math.min(arr.length, Math.ceil(f1 * arr.length)));
+    let peak = 0;
+    for (let k = a; k < b; k++) {
+      const v = Number(arr[k] || 0);
+      if (v > peak) peak = v;
+    }
+    out[i] = Number(Math.max(0, Math.min(1, peak)).toFixed(3));
+  }
+  return out;
+}
+
+export function computeVolumeSimilarity(modelMetrics, userMetrics) {
+  const drop = Number(userMetrics?.endingDropDb || 0);
+  const stabilityLabel = drop < -4.5 ? '후반 크게 약해짐' : drop < -2.5 ? '후반 약간 약해짐' : '끝까지 안정적';
+  const mLine = extractActiveTimeline(
+    modelMetrics?.rmsTimeline,
+    modelMetrics?.durationSec,
+    modelMetrics?.trimStartSec,
+    modelMetrics?.trimEndSec,
+    60,
+  );
+  const uLine = extractActiveTimeline(
+    userMetrics?.rmsTimeline,
+    userMetrics?.durationSec,
+    userMetrics?.trimStartSec,
+    userMetrics?.trimEndSec,
+    60,
+  );
+
+  let dot = 0;
+  let mNorm = 0;
+  let uNorm = 0;
+  let absDiff = 0;
+  for (let i = 0; i < 60; i++) {
+    const mv = mLine[i];
+    const uv = uLine[i];
+    dot += mv * uv;
+    mNorm += mv * mv;
+    uNorm += uv * uv;
+    absDiff += Math.abs(mv - uv);
+  }
+  const denom = Math.sqrt(mNorm) * Math.sqrt(uNorm);
+  if (denom <= 1e-6) {
+    return { similarityPct: 0, stabilityLabel };
+  }
+  const cosine = Math.max(0, Math.min(1, dot / denom));
+  const maeScore = Math.max(0, 1 - absDiff / 60);
+  const dropPenalty = drop < -2.5 ? Math.min(18, Math.round(Math.abs(drop + 2.5) * 4)) : 0;
+  const rawPct = Math.round((cosine * 0.65 + maeScore * 0.35) * 100) - dropPenalty;
+  return {
+    similarityPct: Math.max(20, Math.min(100, rawPct)),
+    stabilityLabel,
+  };
+}
+
 export function compareMetrics(modelMetrics, userMetrics) {
   if (userMetrics?.hasSpeech === false) {
-    return { hasSpeech: false, durationRatioPct: null, speedRatioPct: null, pauseDeltaSec: null, countDelta: null };
+    return {
+      hasSpeech: false,
+      isPartial: false,
+      durationRatioPct: null,
+      speedRatioPct: null,
+      pauseDeltaSec: null,
+      countDelta: null,
+      volumeSimilarityPct: null,
+      volumeStabilityLabel: '음성 없음',
+      speedSimilarityPct: null,
+      pauseSimilarityPct: null,
+    };
   }
   const mDur = Number(modelMetrics?.trimmedDurationSec || modelMetrics?.durationSec || 0);
   const uDur = Number(userMetrics?.trimmedDurationSec || userMetrics?.durationSec || 0);
+  const isPartial = mDur >= 15 && uDur > 0 && uDur < mDur * 0.35;
   // durationRatioPct: 110 means user took 10% longer (slower than model)
   const durationRatioPct = mDur > 0 && uDur > 0 ? Math.round((uDur / mDur) * 100) : null;
   const mPause = Number(modelMetrics?.avgPauseSec || 0);
   const uPause = Number(userMetrics?.avgPauseSec || 0);
   const pauseDeltaSec = Number((uPause - mPause).toFixed(2));
-  const countDelta = Number(userMetrics?.pauseCount || 0) - Number(modelMetrics?.pauseCount || 0);
-  return { hasSpeech: true, durationRatioPct, speedRatioPct: durationRatioPct, pauseDeltaSec, countDelta };
+  const mCount = Number(modelMetrics?.pauseCount || 0);
+  const uCount = Number(userMetrics?.pauseCount || 0);
+  const countDelta = uCount - mCount;
+
+  const vol = computeVolumeSimilarity(modelMetrics, userMetrics);
+  const volumeSimilarityPct = isPartial ? null : vol.similarityPct;
+  const speedSimilarityPct =
+    !isPartial && durationRatioPct !== null
+      ? Math.max(20, Math.min(100, Math.round(100 - Math.abs(durationRatioPct - 100) * 1.4)))
+      : null;
+
+  let pauseSimilarityPct = null;
+  if (!isPartial && (mCount > 0 || uCount > 0)) {
+    const countDiffRatio = mCount > 0 ? Math.abs(uCount - mCount) / mCount : 1;
+    const lenDiffRatio = mPause > 0 ? Math.abs(uPause - mPause) / mPause : 0;
+    const score = Math.round(100 - Math.min(80, countDiffRatio * 45 + lenDiffRatio * 45));
+    pauseSimilarityPct = Math.max(20, Math.min(100, score));
+  }
+
+  return {
+    hasSpeech: true,
+    isPartial,
+    durationRatioPct,
+    speedRatioPct: durationRatioPct,
+    pauseDeltaSec,
+    countDelta,
+    volumeSimilarityPct,
+    volumeStabilityLabel: vol.stabilityLabel,
+    speedSimilarityPct,
+    pauseSimilarityPct,
+  };
 }
 
 function lowPassFirFilter(samples, sampleRate, cutoffHz) {
@@ -285,9 +420,14 @@ export function encodeMono16kWav(samples, inputSampleRate) {
 export function buildSegmentsFromPauses(sentences, metrics) {
   const clean = sentences.map((s) => String(s).trim()).filter(Boolean);
   if (!clean.length) return [];
-  const start = Number(metrics?.trimStartSec ?? 0);
   const duration = Math.max(0.5, Number(metrics?.durationSec ?? 1));
-  const end = Math.max(start + 0.5, Math.min(duration, Number(metrics?.trimEndSec ?? duration)));
+  const hasValidTrim =
+    metrics?.hasSpeech !== false &&
+    Number.isFinite(Number(metrics?.trimStartSec)) &&
+    Number.isFinite(Number(metrics?.trimEndSec)) &&
+    Number(metrics.trimEndSec) > Number(metrics.trimStartSec) + 0.3;
+  const start = hasValidTrim ? Math.max(0, Number(metrics.trimStartSec)) : 0;
+  const end = hasValidTrim ? Math.min(duration, Number(metrics.trimEndSec)) : duration;
   if (clean.length === 1) {
     return [{ index: 0, text: clean[0], start_sec: Number(start.toFixed(2)), end_sec: Number(end.toFixed(2)) }];
   }

@@ -10,8 +10,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="PA Coach">
-  <title>PA Voice Coach</title>
+  <meta name="apple-mobile-web-app-title" content="방송문 AI">
+  <title>방송문 AI 어시스턴트</title>
   <link rel="manifest" href="manifest.webmanifest">
   <style>/*STYLE*/</style>
 </head>
@@ -20,10 +20,14 @@
     <!-- 1. Lock Screen -->
     <main id="view-lock" class="lock-screen" hidden>
       <section class="lock-card" aria-labelledby="lock-title">
-        <div class="brand-badge" aria-hidden="true">PA</div>
+        <div class="brand-badge" aria-hidden="true">
+          <svg class="brand-wave-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M4 12v0M8 8v8M12 5v14M16 8v8M20 12v0"/>
+          </svg>
+        </div>
         <div class="lock-heading">
-          <h1 id="lock-title">PA Voice Coach</h1>
-          <p class="muted">기내방송 모델 보이스 비교 연습 도구</p>
+          <h1 id="lock-title">방송문 AI 어시스턴트</h1>
+          <p class="muted">기준 보이스 비교 · AI 정밀 발성 코칭</p>
         </div>
         <form id="lock-form" class="stack-md">
           <label class="field">
@@ -43,8 +47,12 @@
     <div id="view-list" hidden>
       <header class="top-bar">
         <div class="top-bar-title">
-          <span class="brand-mini" aria-hidden="true">PA</span>
-          <h1>PA Voice Coach</h1>
+          <span class="brand-mini" aria-hidden="true">
+            <svg class="brand-wave-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M4 12v0M8 8v8M12 5v14M16 8v8M20 12v0"/>
+            </svg>
+          </span>
+          <h1>방송문 AI 어시스턴트</h1>
           <span id="ai-status-pill" class="pill pill-muted">확인 중</span>
         </div>
         <div class="top-bar-actions">
@@ -52,25 +60,16 @@
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg>
             <span>방송문 추가</span>
           </button>
-          <button id="btn-logout" type="button" class="btn btn-ghost btn-sm" aria-label="잠금">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>
-            <span class="btn-label">잠금</span>
-          </button>
         </div>
       </header>
 
       <main class="container">
         <section class="list-hero" aria-labelledby="list-hero-title">
-          <p class="eyebrow">Announcement Studio</p>
           <h2 id="list-hero-title" class="hero-title">오늘 연습할 방송문을 고르세요</h2>
-          <ol class="hero-flow" aria-label="연습 순서">
-            <li><span>1</span>모델 듣기</li>
-            <li><span>2</span>녹음</li>
-            <li><span>3</span>AI 평가·저장</li>
-          </ol>
         </section>
 
-        <div class="seg-tabs" role="tablist" aria-label="방송 언어">
+        <!-- Language tabs kept hidden for now; Korean support remains ready in code/DB -->
+        <div class="seg-tabs" role="tablist" aria-label="방송 언어" hidden>
           <button type="button" class="seg-tab active" data-lang="en" role="tab" aria-selected="true">영어 방송</button>
           <button type="button" class="seg-tab" data-lang="ko" role="tab" aria-selected="false">한국어 방송</button>
         </div>
@@ -79,7 +78,7 @@
       </main>
     </div>
 
-    <!-- 3. Practice & Result View -->
+    <!-- 3. Practice (Script & Record) View -->
     <div id="view-practice" hidden>
       <header class="top-bar top-bar-practice">
         <button id="btn-back" type="button" class="btn btn-ghost btn-sm btn-back">
@@ -102,18 +101,11 @@
       </header>
 
       <main class="container practice-body">
-        <!-- Flow Progress -->
-        <ol class="flow-steps" aria-label="연습 순서">
-          <li class="flow-step" data-step="listen"><span class="flow-dot">1</span><span class="flow-label">모델 듣기</span></li>
-          <li class="flow-step" data-step="record"><span class="flow-dot">2</span><span class="flow-label">녹음</span></li>
-          <li class="flow-step" data-step="evaluate"><span class="flow-dot">3</span><span class="flow-label">평가·저장</span></li>
-        </ol>
-
         <!-- Model Player Card -->
         <section class="card model-card" aria-labelledby="model-card-title">
           <div class="card-head">
             <div class="model-head-text">
-              <span id="model-card-title" class="eyebrow">기준 모델 보이스 · S = 100점</span>
+              <span id="model-card-title" class="eyebrow">기준 모델 보이스 · 100점 기준</span>
               <div id="model-meta" class="muted small"></div>
             </div>
             <div class="model-head-tools">
@@ -122,46 +114,27 @@
             </div>
           </div>
           <audio id="model-audio" controls preload="metadata" class="audio-native"></audio>
-          <div class="tiny-tip">아래 문장을 탭하면 모델 보이스의 해당 문장만 바로 재생됩니다.</div>
+          <div class="tiny-tip">아래 문장을 탭하면 기준 보이스의 해당 문장만 바로 재생됩니다.</div>
         </section>
 
         <!-- Script Segments Card -->
         <section class="card script-card" aria-labelledby="script-card-title">
           <div class="card-head">
             <span id="script-card-title" class="eyebrow">방송문 대본</span>
-            <span class="legend"><code>/</code> 짧은 휴지 · <code>//</code> 긴 휴지 · <strong>굵게</strong> 강세</span>
+            <span class="legend"><code>/</code> 잠깐 끊기 · <code>//</code> 길게 끊기 · <strong>굵게</strong> 강세</span>
+          </div>
+          <!-- Re-record coaching ribbon (shown after returning from analysis) -->
+          <div id="coach-ribbon" class="coach-ribbon" role="region" aria-label="재녹음 코칭" hidden>
+            <span id="cr-score" class="cr-score">직전 <strong>-</strong>점</span>
+            <span id="cr-focus" class="cr-focus">집중 문장 <strong>0</strong></span>
+            <button id="btn-cr-result" class="cr-link" type="button">직전 결과 보기</button>
+            <button id="btn-cr-toggle" class="cr-off" type="button" aria-pressed="false">표시 끄기</button>
           </div>
           <div id="script-segments" class="segments-list"></div>
         </section>
 
-        <!-- Draft Recording / Upload Preview -->
-        <section id="draft-card" class="card draft-card" hidden aria-labelledby="draft-card-title">
-          <div class="card-head">
-            <span id="draft-card-title" class="eyebrow">방금 녹음 / 업로드한 파일</span>
-            <button id="btn-download-wav" type="button" class="btn btn-soft btn-sm">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
-              <span>WAV 저장</span>
-            </button>
-          </div>
-          <audio id="draft-audio" controls class="audio-native"></audio>
-          <div id="draft-acoustic" class="acoustic-box"></div>
-          <div class="eval-controls">
-            <div class="mode-toggle" role="group" aria-label="AI 평가 모드">
-              <button type="button" class="mode-btn active" data-mode="pro">정밀 (Pro)</button>
-              <button type="button" class="mode-btn" data-mode="flash">빠른 (Flash)</button>
-            </div>
-            <button id="btn-submit-eval" type="button" class="btn btn-primary btn-block btn-lg">저장 및 평가 받기</button>
-          </div>
-          <p id="draft-error" class="error-text" role="alert"></p>
-        </section>
-
-        <!-- Evaluation Result Card -->
-        <section id="result-card" class="card result-card" hidden>
-          <div id="result-content"></div>
-        </section>
-
         <!-- Attempt History -->
-        <section class="card history-card" aria-labelledby="history-card-title">
+        <section id="history-card" class="card history-card" aria-labelledby="history-card-title">
           <div class="card-head">
             <span id="history-card-title" class="eyebrow">연습 기록</span>
             <span id="history-count" class="muted small"></span>
@@ -191,11 +164,69 @@
         </div>
       </div>
     </div>
+
+    <!-- 4. Dedicated Analysis / Feedback View (V2) -->
+    <section id="view-result" class="view" data-state="loading" aria-labelledby="result-view-title" hidden>
+      <header class="result-topbar">
+        <button id="btn-result-back" class="tb-back" type="button">← 대본으로</button>
+        <h1 id="result-view-title" class="tb-title">분석 결과</h1>
+        <button id="btn-result-history" class="tb-badge" type="button">기록</button>
+      </header>
+
+      <div class="result-body">
+        <!-- Loading & Upload Error Stage -->
+        <div id="eval-loading-stage" class="eval-loading r-sec" aria-busy="true">
+          <div class="scan-stage" aria-hidden="true">
+            <div id="scan-track-model" class="scan-track is-model is-placeholder">
+              <span class="scan-label">기준 보이스</span>
+              <svg id="scan-wave-model" class="scan-wave" viewBox="0 0 240 48" preserveAspectRatio="none"></svg>
+            </div>
+            <div id="scan-track-mine" class="scan-track is-mine is-placeholder">
+              <span class="scan-label">내 녹음</span>
+              <svg id="scan-wave-mine" class="scan-wave" viewBox="0 0 240 48" preserveAspectRatio="none"></svg>
+            </div>
+            <span class="scan-bar"></span>
+          </div>
+          <p id="load-title" class="load-title" role="status">전체 방송문을 기준 보이스와 비교하고 있어요</p>
+          <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 30~90초</p>
+          <ol id="load-steps" class="load-steps">
+            <li data-step="upload" class="is-active" aria-current="step">녹음 파일 정리 및 업로드</li>
+            <li data-step="acoustic" class="is-pending">속도·끊어읽기·성량 파형 비교</li>
+            <li data-step="ai" class="is-pending">AI 발음·억양·강세·톤 정밀 채점</li>
+          </ol>
+
+          <!-- Upload/Eval Failure Recovery (only shown on error, including 녹음파일 저장) -->
+          <div id="load-error-box" class="load-error-box" hidden>
+            <p id="load-error-text" class="error-text" role="alert"></p>
+            <div class="load-error-actions">
+              <button id="btn-retry-upload" type="button" class="btn btn-primary btn-sm">다시 시도</button>
+              <button id="btn-save-failed-wav" type="button" class="btn btn-soft btn-sm" hidden>녹음파일 저장</button>
+            </div>
+          </div>
+
+          <section id="acoustic-preview" class="acoustic-preview" aria-labelledby="ap-title" hidden>
+            <h2 id="ap-title" class="ap-title">먼저 확인된 기본 비교</h2>
+            <dl id="ap-grid" class="ap-grid"></dl>
+          </section>
+        </div>
+
+        <!-- Completed Analysis Sections (rendered dynamically) -->
+        <div id="result-done-root" class="result-done-stack"></div>
+      </div>
+
+      <footer class="result-actions">
+        <button id="btn-retry-coach" class="btn-cta" type="button" disabled>아쉬운 구절 표시하고 다시 녹음</button>
+        <button id="btn-result-list" class="btn-sub" type="button">다른 방송문</button>
+      </footer>
+    </section>
   </div>
+
+  <!-- Hidden audio element for user attempt playback -->
+  <audio id="user-audio-engine" preload="auto" hidden></audio>
 
   <!-- Add Script Modal -->
   <dialog id="dialog-add" class="pa-dialog" closedby="any" aria-labelledby="dialog-add-title">
-    <h1 id="dialog-add-title">새 방송문 · 모델 보이스 추가</h1>
+    <h1 id="dialog-add-title">새 방송문 · 기준 보이스 추가</h1>
     <form id="form-add-script" class="stack-md">
       <label class="field">
         <span>제목</span>
@@ -205,8 +236,8 @@
         <label class="field">
           <span>언어</span>
           <select id="add-lang">
-            <option value="ko">한국어 (ko)</option>
             <option value="en">영어 (en)</option>
+            <option value="ko">한국어 (ko)</option>
           </select>
         </label>
         <label class="field">
@@ -215,11 +246,11 @@
         </label>
       </div>
       <label class="field">
-        <span>모델 보이스 음원 (m4a / mp3 / wav, 6MB 이하)</span>
+        <span>기준 보이스 음원 (m4a / mp3 / wav, 6MB 이하)</span>
         <input id="add-audio" type="file" accept="audio/*" required>
       </label>
       <label class="field">
-        <span>방송문 대본 (줄바꿈으로 문장 구분, <code>/</code> 휴지 표기 가능)</span>
+        <span>방송문 대본 (줄바꿈으로 문장 구분, <code>/</code> 끊어읽기 표기 가능)</span>
         <textarea id="add-script-text" rows="7" placeholder="한 줄에 한 문장씩 입력하면 문장 탭 재생이 자동으로 맞춰집니다." required></textarea>
       </label>
       <p id="add-error" class="error-text" role="alert"></p>
@@ -243,7 +274,7 @@
         <input id="edit-category" type="text" maxlength="60">
       </label>
       <label class="field">
-        <span>대본 (줄바꿈 = 문장 구분, <code>/</code> 휴지, <code>**단어**</code> 강조)</span>
+        <span>대본 (줄바꿈 = 문장 구분, <code>/</code> 끊어읽기, <code>**단어**</code> 강세)</span>
         <textarea id="edit-script-text" rows="10" required></textarea>
       </label>
       <p id="edit-error" class="error-text" role="alert"></p>

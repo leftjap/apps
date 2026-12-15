@@ -1,9 +1,9 @@
 {
-  "name": "PA Voice Coach",
-  "short_name": "PA Coach",
+  "name": "방송문 AI 어시스턴트",
+  "short_name": "방송문 AI",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#f6f8fc",
-  "theme_color": "#0b2545",
+  "background_color": "#f3f2ee",
+  "theme_color": "#0b1f3a",
   "lang": "ko"
 }

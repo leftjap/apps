@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { trimSilence, analyzePcm, compareMetrics, encodeMono16kWav, buildSegmentsFromPauses } from '../src/audio.js';
+import { trimSilence, analyzePcm, compareMetrics, encodeMono16kWav, buildSegmentsFromPauses, sliceWaveBars, computeVolumeSimilarity } from '../src/audio.js';
 import { renderScriptHtml, stripScriptMarkup } from '../src/markup.js';
 
 function makeTone(sampleRate, durationSec, amp = 0.25, freq = 220) {
@@ -99,6 +99,29 @@ describe('audio.js: trimSilence, analyzePcm, compareMetrics', () => {
     );
     assert.equal(segs.length, 3);
     for (const s of segs) assert.ok(s.start_sec < s.end_sec);
+  });
+
+  it('detects partial recording and computes volume similarity and wave slicing', () => {
+    const timeline = Array.from({ length: 120 }, (_, i) => (i % 10 < 7 ? 0.8 : 0.05));
+    const model = { durationSec: 95, trimmedDurationSec: 95, trimStartSec: 0, trimEndSec: 95, pauseCount: 20, avgPauseSec: 1.0, endingDropDb: 0, rmsTimeline: timeline };
+    const partialUser = { durationSec: 5, trimmedDurationSec: 2.4, trimStartSec: 1, trimEndSec: 3.4, pauseCount: 0, avgPauseSec: 0, endingDropDb: -0.5, rmsTimeline: timeline };
+    const partialCmp = compareMetrics(model, partialUser);
+    assert.equal(partialCmp.isPartial, true);
+    assert.equal(partialCmp.volumeSimilarityPct, null);
+    assert.equal(partialCmp.speedSimilarityPct, null);
+
+    const fullCmp = compareMetrics(model, { ...model, trimmedDurationSec: 96 });
+    assert.equal(fullCmp.isPartial, false);
+    assert.ok(fullCmp.volumeSimilarityPct >= 95, `expected >=95, got ${fullCmp.volumeSimilarityPct}`);
+    assert.ok(fullCmp.speedSimilarityPct >= 95);
+
+    const volSame = computeVolumeSimilarity(model, model);
+    assert.equal(volSame.similarityPct, 100);
+    assert.equal(volSame.stabilityLabel, '끝까지 안정적');
+
+    const slice = sliceWaveBars(timeline, 95, 10, 20, 24);
+    assert.equal(slice.length, 24);
+    assert.ok(slice.every((v) => v >= 0 && v <= 1));
   });
 });
 

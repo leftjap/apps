@@ -2,6 +2,7 @@ import { constantTimeEqual, signToken, verifyToken } from './auth.ts';
 import {
   buildGeminiPayload,
   callGeminiEvaluation,
+  getWavDurationSec,
   isValidWavHeader,
   MAX_SINGLE_AUDIO_BYTES,
   type RubricSpec,
@@ -68,7 +69,7 @@ const ALLOWED_PLAY_MIMES: Record<string, string> = {
 const AUTH_KEY = 'global';
 const MAX_FAILS = 5;
 const LOCK_MINUTES = 10;
-const STALE_PENDING_MS = 180_000; // 3 minutes
+const STALE_PENDING_MS = 150_000; // 2.5 minutes (shorter than client 3m poll timeout)
 
 function corsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get('origin') ?? '';
@@ -118,6 +119,7 @@ function sanitizeMetrics(raw: unknown): Record<string, unknown> {
     'endingDropDb',
   ];
   const out: Record<string, unknown> = {};
+  if (typeof r.hasSpeech === 'boolean') out.hasSpeech = r.hasSpeech;
   for (const k of numKeys) {
     const v = Number(r[k]);
     if (Number.isFinite(v)) out[k] = Number(v.toFixed(2));
@@ -346,8 +348,8 @@ export function createHandler(deps: {
   });
 
   function resolveModelId(mode: string): string {
-    if (mode === 'flash') return env.GEMINI_MODEL_FLASH || 'gemini-2.5-flash';
-    return env.GEMINI_MODEL_PRO || 'gemini-2.5-pro';
+    if (mode === 'flash') return env.GEMINI_MODEL_FLASH || 'gemini-3.5-flash';
+    return env.GEMINI_MODEL_PRO || 'gemini-3.5-flash';
   }
 
   async function normalizeStaleAttempt(attempt: any): Promise<any> {
@@ -400,6 +402,8 @@ export function createHandler(deps: {
           modelMetrics: script.model_metrics ?? {},
           clientMetrics: attempt.client_metrics ?? {},
         });
+        const wavDur = getWavDurationSec(userWav);
+        const userDurationSec = wavDur > 0 ? wavDur : Number(attempt.duration_sec ?? 0);
         const result = await callGeminiEvaluation(
           {
             apiKey,
@@ -407,7 +411,7 @@ export function createHandler(deps: {
             payload,
             rubricSpec,
             segmentCount: segments.length,
-            userDurationSec: Number(attempt.duration_sec ?? 0),
+            userDurationSec,
             retryDelayMs: deps.retryDelayMs,
           },
           fetchFn,
@@ -426,14 +430,22 @@ export function createHandler(deps: {
           },
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        console.error(`pa-coach eval error (${attempt.id}, ${modelId}):`, rawMsg);
+        const userMsg = /429|quota/i.test(rawMsg)
+          ? '무료 AI 호출 한도에 잠시 도달했습니다. 1분 뒤 다시 시도해 주세요.'
+          : /abort|timeout/i.test(rawMsg)
+            ? 'AI 분석 시간이 초과되었습니다. 다시 시도해 주세요.'
+            : /Gemini HTTP 40[0134]/i.test(rawMsg)
+              ? 'AI 모델 또는 API 키 설정 오류가 발생했습니다. 설정을 확인해 주세요.'
+              : 'AI 분석 중 일시적인 오류가 발생했습니다. 다시 시도해 주세요.';
         try {
           await store.updateAttemptIf(
             attempt.id,
             { status: 'pending' },
             {
               status: 'error',
-              error_message: msg.slice(0, 500),
+              error_message: userMsg,
               ai_model: modelId,
               updated_at: new Date().toISOString(),
             },

@@ -7,6 +7,7 @@ import {
   MAX_SINGLE_AUDIO_BYTES,
   sanitizePhraseIssues,
   sanitizeSegments,
+  sanitizeSentenceAlignments,
   validateAndSumRubric,
   validateAudioSizes,
 } from './gemini.ts';
@@ -392,15 +393,34 @@ Deno.test('sanitizeSegments and sanitizePhraseIssues reject invalid types and cl
   assertEquals(segs[0].text, 'Valid line');
 
   const issues = sanitizePhraseIssues(
-    [{ segment_index: 99, phrase: 'x', category: 'bad', severity: 'oops', issue: 'i', tip: 't', user_start_sec: -5, user_end_sec: 999, extra: 'drop' }],
+    [
+      { segment_index: 99, phrase: 'drop-oob', category: 'pronunciation', severity: 'low', issue: 'i', tip: 't', user_start_sec: 1, user_end_sec: 2 },
+      { segment_index: 1, phrase: 'x', category: 'bad', severity: 'oops', issue: 'i', tip: 't', user_start_sec: -5, user_end_sec: 999, extra: 'drop' },
+    ],
     2,
     10,
     ['pronunciation'],
   );
+  assertEquals(issues.length, 1);
   assertEquals(issues[0].segment_index, 1);
   assertEquals(issues[0].user_start_sec, 0);
   assertEquals(issues[0].user_end_sec, 12);
   assertEquals('extra' in issues[0], false);
+
+  const aligns = sanitizeSentenceAlignments(
+    [
+      { segment_index: 1, spoken: true, quality: 'improve', user_start_sec: 3.1, user_end_sec: 8.5 },
+      { segment_index: 0, spoken: true, quality: 'good', user_start_sec: -1, user_end_sec: 3.0 },
+      { segment_index: 5, spoken: true, quality: 'good', user_start_sec: 1, user_end_sec: 2 },
+    ],
+    2,
+    9,
+  );
+  assertEquals(aligns.length, 2);
+  assertEquals(aligns[0].segment_index, 0);
+  assertEquals(aligns[0].user_start_sec, 0);
+  assertEquals(aligns[1].segment_index, 1);
+  assertEquals(aligns[1].quality, 'improve');
 });
 
 Deno.test('evaluate: acoustic_only without key, re-evaluate returns 503 without key and 409 while pending', async () => {

@@ -58,4 +58,15 @@ describe('build output & public repo zero-leak guard', () => {
       assert.equal(lower.includes(term.toLowerCase()), false, `Forbidden string leaked in dist: ${term}`);
     }
   });
+
+  it('dist/index.html contains V2 Korean title, 7-factor UI, compare playback, and omits lock/jargon', () => {
+    const content = readFileSync(join(ROOT, 'dist', 'index.html'), 'utf8');
+    assert.equal(content.includes('방송문 AI 어시스턴트'), true);
+    assert.equal(content.includes('PA Voice Coach'), false);
+    assert.equal(content.includes('btn-logout'), false);
+    assert.equal(content.includes('끊어읽기'), true);
+    assert.equal(content.includes('성량'), true);
+    assert.equal(content.includes('동시 재생(이어폰)'), true);
+    assert.equal(content.includes('coach-ribbon'), true);
+  });
 });
