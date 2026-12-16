@@ -15,14 +15,23 @@ describe('recorder.js: iOS Safari constraints & MIME fallback', () => {
     assert.equal(c.audio.autoGainControl, false);
   });
 
-  it('prefers audio/mp4 over audio/webm for iOS Safari compatibility', () => {
-    const iosMime = pickRecorderMime((m) => m.startsWith('audio/mp4'));
+  it('prefers audio/mp4 on Safari and audio/webm on Chromium when both are supported', () => {
+    const safariUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+    const chromeUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+    const iosMime = pickRecorderMime((m) => m.startsWith('audio/mp4'), safariUa);
     assert.equal(iosMime.startsWith('audio/mp4'), true);
 
-    const chromeMime = pickRecorderMime((m) => m === 'audio/webm;codecs=opus');
+    const safariBoth = pickRecorderMime(() => true, safariUa);
+    assert.equal(safariBoth, 'audio/mp4;codecs=mp4a.40.2');
+
+    const chromeBoth = pickRecorderMime(() => true, chromeUa);
+    assert.equal(chromeBoth, 'audio/webm;codecs=opus');
+
+    const chromeMime = pickRecorderMime((m) => m === 'audio/webm;codecs=opus', chromeUa);
     assert.equal(chromeMime, 'audio/webm;codecs=opus');
 
-    const fallback = pickRecorderMime(() => false);
+    const fallback = pickRecorderMime(() => false, chromeUa);
     assert.equal(fallback, '');
   });
 });

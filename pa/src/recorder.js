@@ -15,17 +15,19 @@ export function getAudioConstraints() {
   };
 }
 
-export function pickRecorderMime(isTypeSupported) {
+function isSafariUserAgent(ua) {
+  const s = typeof ua === 'string' ? ua : (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  return /Safari/i.test(s) && !/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/i.test(s);
+}
+
+export function pickRecorderMime(isTypeSupported, userAgent) {
   const fn =
     typeof isTypeSupported === 'function'
       ? isTypeSupported
       : (m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m);
-  const candidates = [
-    'audio/mp4;codecs=mp4a.40.2',
-    'audio/mp4',
-    'audio/webm;codecs=opus',
-    'audio/webm',
-  ];
+  const candidates = isSafariUserAgent(userAgent)
+    ? ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm']
+    : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4'];
   for (const c of candidates) {
     try {
       if (fn(c)) return c;
@@ -184,6 +186,7 @@ export function createVoiceRecorder() {
         const mimeType = pickRecorderMime();
         recordedMime = mimeType || 'audio/mp4';
         mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        let unexpectedReason = '';
         mediaRecorder.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) chunks.push(ev.data);
         };
@@ -191,6 +194,7 @@ export function createVoiceRecorder() {
         const handleUnexpectedStop = async () => {
           if (stoppingManually || !mediaRecorder) return;
           stoppingManually = true;
+          const elapsedMs = startedAt ? Date.now() - startedAt : 0;
           if (typeof onInterrupting === 'function') onInterrupting();
           const savedChunks = chunks.slice();
           const type = mediaRecorder?.mimeType || recordedMime;
@@ -205,18 +209,27 @@ export function createVoiceRecorder() {
               } catch (err) {
                 onInterrupted({ error: err instanceof Error ? err.message : '녹음이 중단되었습니다.' });
               }
+            } else if (unexpectedReason === 'recorder_error') {
+              onInterrupted({ error: '녹음 코덱 오류가 발생했습니다. 페이지를 새로고침하거나 Chrome·Safari에서 다시 시도해 주세요.' });
+            } else if (elapsedMs < 1500) {
+              onInterrupted({ error: '마이크 연결이 시작 직후 끊어졌습니다. 내장 브라우저에서는 마이크가 제한될 수 있으니 Safari나 Chrome에서 열어 시도해 주세요.' });
             } else {
-              onInterrupted({ error: '외부 요인(전화·화면 잠금 등)으로 녹음이 중단되었습니다.' });
+              onInterrupted({ error: '외부 요인(전화·화면 잠금·오디오 기기 전환 등)으로 녹음이 중단되었습니다.' });
             }
           }
         };
 
+        mediaRecorder.onerror = () => {
+          unexpectedReason = 'recorder_error';
+          if (!stoppingManually) handleUnexpectedStop();
+        };
         mediaRecorder.onstop = () => {
           if (!stoppingManually) handleUnexpectedStop();
         };
         for (const track of stream.getTracks()) {
           track.onended = () => {
             if (!stoppingManually && mediaRecorder) {
+              if (!unexpectedReason) unexpectedReason = 'track_ended';
               if (mediaRecorder.state === 'recording') {
                 try { mediaRecorder.stop(); } catch { handleUnexpectedStop(); }
               } else {
@@ -257,7 +270,11 @@ export function createVoiceRecorder() {
           if (typeof onTick === 'function') onTick((Date.now() - startedAt) / 1000);
         }, 200);
 
-        mediaRecorder.start();
+        if (/webm/i.test(recordedMime)) {
+          mediaRecorder.start(1000);
+        } else {
+          mediaRecorder.start();
+        }
       } catch (err) {
         mediaRecorder = null;
         chunks = [];
