@@ -12,6 +12,8 @@ const handler = createHandler({
     GEMINI_API_KEY: Deno.env.get('GEMINI_API_KEY'),
     GEMINI_MODEL_PRO: Deno.env.get('GEMINI_MODEL_PRO'),
     GEMINI_MODEL_FLASH: Deno.env.get('GEMINI_MODEL_FLASH'),
+    GEMINI_THINKING_LEVEL: Deno.env.get('GEMINI_THINKING_LEVEL'),
+    GEMINI_THINKING_BUDGET: Deno.env.get('GEMINI_THINKING_BUDGET'),
   },
 });
 
