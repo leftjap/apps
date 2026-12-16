@@ -36,7 +36,6 @@ const state = {
   loadStartedAt: 0,
   scoreAnimRaf: 0,
   toastTimer: 0,
-  recordCardVisible: true,
   recTapHintShown: false,
   segmentStopAt: null,
   programmaticSeek: false,
@@ -190,9 +189,6 @@ function showView(name) {
   }
   if (name !== 'practice') {
     if ($('dialog-history')?.open) $('dialog-history').close();
-    const fBar = $('rec-floating-bar');
-    if (fBar) fBar.hidden = true;
-    $('view-practice')?.classList.remove('has-rec-float');
   }
   $('view-lock').hidden = name !== 'lock';
   $('view-list').hidden = name !== 'list';
@@ -387,13 +383,17 @@ function setModelPlaying(isPlaying) {
   if (!isPlaying) clearSegmentPlayingUi();
 }
 
-function syncFloatingRecBar() {
-  const bar = $('rec-floating-bar');
-  const pv = $('view-practice');
-  if (!bar || !pv) return;
-  const show = !pv.hidden && recorder.isRecording() && !state.recordCardVisible;
-  bar.hidden = !show;
-  pv.classList.toggle('has-rec-float', show);
+const LEVEL_BAR_WEIGHTS = [0.55, 0.85, 1.0, 0.8, 0.5];
+
+function setRecLevelBars(rms) {
+  const container = $('rec-level-bars');
+  if (!container) return;
+  const bars = container.children;
+  for (let i = 0; i < bars.length; i++) {
+    const w = LEVEL_BAR_WEIGHTS[i] ?? 0.7;
+    const lv = rms > 0.01 ? Math.max(0.2, Math.min(1, 0.2 + rms * 0.9 * w)) : 0.2;
+    bars[i].style.setProperty('--lv', lv.toFixed(3));
+  }
 }
 
 function setRecordState(mode, label) {
@@ -403,26 +403,27 @@ function setRecordState(mode, label) {
     clearTimeout(state.recordDoneTimer);
     state.recordDoneTimer = 0;
   }
+  const prevState = btn.dataset.state;
   const isRec = mode === 'recording';
   const isBusy = isRec || mode === 'converting';
   btn.dataset.state = mode;
   btn.classList.toggle('recording', isRec);
   if (label !== undefined) btn.textContent = label;
+  const dock = $('rec-dock');
+  if (dock) dock.dataset.state = mode;
   const pv = $('view-practice');
   if (pv) pv.dataset.recording = isRec ? 'true' : 'false';
   const uploadInput = $('file-upload-input');
   if (uploadInput) uploadInput.disabled = isBusy;
-  const uploadLabel = $('file-upload-label');
-  if (uploadLabel) uploadLabel.hidden = isBusy;
-  const floatBtn = $('btn-record-float');
-  if (floatBtn) floatBtn.disabled = mode === 'converting';
+  const srStatus = $('rec-sr-status');
+  if (srStatus && prevState !== mode) {
+    if (isRec) srStatus.textContent = '녹음을 시작했습니다.';
+    else if (prevState === 'recording') srStatus.textContent = '녹음을 종료했습니다.';
+  }
   if (!isRec) {
     btn.style.setProperty('--rec-level', '0');
-    $('level-fill').style.inlineSize = '0%';
-    const fFill = $('float-level-fill');
-    if (fFill) fFill.style.inlineSize = '0%';
+    setRecLevelBars(0);
   }
-  syncFloatingRecBar();
   if (mode === 'done') {
     state.recordDoneTimer = setTimeout(() => {
       state.recordDoneTimer = 0;
@@ -958,13 +959,12 @@ function renderSegments(script) {
       const startAttr = s.start_sec != null && Number.isFinite(Number(s.start_sec)) ? String(Number(s.start_sec)) : '';
       const endAttr = s.end_sec != null && Number.isFinite(Number(s.end_sec)) ? String(Number(s.end_sec)) : '';
       return `
-        <button type="button" class="seg-btn" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}" aria-label="${i + 1}번 문장 기준 보이스 재생">
-          <span class="seg-idx">${i + 1}</span>
-          <span class="seg-text">${renderScriptHtml(s.text)}</span>
+        <button type="button" class="seg-btn" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}" aria-label="문장 ${i + 1}, 기준 보이스 재생">
           <span class="seg-play-cue" aria-hidden="true">
             <svg class="seg-ico-play" viewBox="0 0 24 24" focusable="false"><path d="M8.5 6.5v11l9-5.5z" fill="currentColor"/></svg>
             <span class="seg-ico-eq"><i></i><i></i><i></i></span>
           </span>
+          <span class="seg-text">${renderScriptHtml(s.text)}</span>
         </button>
       `;
     })
@@ -1080,9 +1080,7 @@ async function openPractice(script) {
   renderSegments(script);
   renderHistory();
   $('rec-timer').textContent = '00:00';
-  $('level-fill').style.inlineSize = '0%';
-  if ($('float-rec-timer')) $('float-rec-timer').textContent = '00:00';
-  if ($('float-level-fill')) $('float-level-fill').style.inlineSize = '0%';
+  setRecLevelBars(0);
 
   showView('practice');
   try {
@@ -2502,26 +2500,7 @@ function wireEvents() {
   // History full sheet close
   $('btn-close-history')?.addEventListener('click', () => $('dialog-history')?.close());
 
-  // Observe the actual inline record/stop button so floating stop bar appears whenever the button itself leaves viewport
-  const recordBtnEl = $('btn-record');
-  if (recordBtnEl && typeof IntersectionObserver !== 'undefined') {
-    const io = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        state.recordCardVisible = entry.intersectionRatio >= 0.1;
-        syncFloatingRecBar();
-      },
-      { threshold: [0, 0.1, 0.5] },
-    );
-    io.observe(recordBtnEl);
-  }
-
-  $('btn-record-float')?.addEventListener('click', async () => {
-    if (recorder.isRecording()) await finishRecording();
-  });
-
-  // Record button
+  // Record button (scroll-independent bottom dock)
   $('btn-record').addEventListener('click', async () => {
     const btn = $('btn-record');
     if (!recorder.isRecording()) {
@@ -2536,15 +2515,12 @@ function wireEvents() {
       try {
         await recorder.start({
           onLevel(rms) {
-            const pct = `${Math.round(rms * 100)}%`;
-            $('level-fill').style.inlineSize = pct;
-            if ($('float-level-fill')) $('float-level-fill').style.inlineSize = pct;
+            setRecLevelBars(rms);
             btn.style.setProperty('--rec-level', rms.toFixed(3));
           },
           onTick(sec) {
             const txt = formatTime(sec);
             $('rec-timer').textContent = txt;
-            if ($('float-rec-timer')) $('float-rec-timer').textContent = txt;
             if (sec >= MAX_RECORD_SEC && recorder.isRecording()) {
               finishRecording();
             }
@@ -2565,11 +2541,6 @@ function wireEvents() {
           },
         });
         setRecordState('recording', '녹음 종료');
-        // Auto-scroll smoothly to top of script so sentence 1 is immediately ready to read
-        document.querySelector('.script-card')?.scrollIntoView({
-          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-          block: 'start',
-        });
       } catch (err) {
         resetRecordButtonUi();
         alert(err.message || '마이크를 시작할 수 없습니다.');

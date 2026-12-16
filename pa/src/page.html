@@ -135,26 +135,7 @@
           <div id="script-segments" class="segments-list"></div>
         </section>
 
-        <!-- Inline Recording Card (directly below script) -->
-        <section id="record-card" class="card record-card" role="region" aria-label="녹음 컨트롤">
-          <div class="dock-meter-row">
-            <span class="rec-indicator" aria-hidden="true"></span>
-            <div class="level-track" aria-hidden="true">
-              <div id="level-fill" class="level-fill"></div>
-            </div>
-            <span id="rec-timer" class="rec-timer" role="timer">00:00</span>
-          </div>
-          <div class="record-actions">
-            <button id="btn-record" type="button" class="btn btn-record" data-state="idle">녹음 시작</button>
-            <label id="file-upload-label" class="file-link-btn">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17.5v-6M9.5 14 12 11.5l2.5 2.5"/></svg>
-              <span>또는 녹음파일 올리기</span>
-              <input id="file-upload-input" type="file" accept="audio/*">
-            </label>
-          </div>
-        </section>
-
-        <!-- Practice History Summary Card (below recording) -->
+        <!-- Practice History Summary Card (below script) -->
         <section id="history-card" class="card history-card" aria-labelledby="history-card-title">
           <div class="card-head">
             <span id="history-card-title" class="eyebrow">연습 기록</span>
@@ -164,16 +145,20 @@
         </section>
       </main>
 
-      <!-- Compact Floating Recording Stop Bar (only shown while recording AND inline card is off-screen) -->
-      <div id="rec-floating-bar" class="rec-floating-bar" role="region" aria-label="진행 중인 녹음" hidden>
-        <div class="rec-float-inner">
-          <span class="rec-indicator is-on" aria-hidden="true"></span>
-          <div class="level-track" aria-hidden="true">
-            <div id="float-level-fill" class="level-fill"></div>
-          </div>
-          <span id="float-rec-timer" class="rec-timer" role="timer">00:00</span>
-          <button id="btn-record-float" type="button" class="btn btn-record-stop">녹음 종료</button>
+      <!-- Scroll-Independent Bottom Recording Dock (aligned with .result-actions) -->
+      <div id="rec-dock" class="rec-dock" data-state="idle" role="region" aria-label="녹음 컨트롤">
+        <button id="btn-record" type="button" class="btn btn-record" data-state="idle">녹음 시작</button>
+        <label id="file-upload-label" class="dock-file-btn" aria-label="녹음파일 올리기">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17.5v-6M9.5 14 12 11.5l2.5 2.5"/></svg>
+          <span class="dock-file-label">파일 올리기</span>
+          <input id="file-upload-input" type="file" accept="audio/*">
+        </label>
+        <div id="rec-live-status" class="rec-live-status">
+          <span class="rec-indicator" aria-hidden="true"></span>
+          <span id="rec-timer" class="rec-timer" role="timer" aria-live="off">00:00</span>
+          <span id="rec-level-bars" class="rec-level-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
         </div>
+        <span id="rec-sr-status" class="sr-only" role="status" aria-live="polite"></span>
       </div>
     </div>
 

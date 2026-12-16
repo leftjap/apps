@@ -84,5 +84,8 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('다른 방송문'), true);
     assert.equal(content.includes('btn-script-menu'), true);
     assert.equal(content.includes('coach-ribbon'), false);
+    assert.equal(content.includes('id="rec-dock"'), true);
+    assert.equal(content.includes('rec-floating-bar'), false);
+    assert.equal(content.includes('seg-idx'), false);
   });
 });

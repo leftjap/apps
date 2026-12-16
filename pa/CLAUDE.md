@@ -36,7 +36,7 @@
 ### 프론트엔드 (`~/apps/pa/`)
 - `build.mjs`: 의존성 없는 단일 파일 번들러 (`src/*` → `dist/index.html`, `dist/404.html`, `dist/manifest.webmanifest`). 결합 후 `vm.Script` 구문 검사 및 `</script` 주입 검사 포함.
 - `src/page.html`, `src/style.css`: Claude Duet 톤 미니멀 라이트/다크 모바일 UI.
-  - 연습 화면 순서: 기준 모델 플레이어 → 대본(문장별 구간 재생) → 인라인 녹음 카드(녹음 중 스크롤 시 플로팅 중단 바) → 압축 연습 기록 요약 + 전체 기록 시트.
+  - 연습 화면 구성: 기준 모델 플레이어 → 대본(넘버링 없이 좌측 28px 플레이 슬롯, 정수 30px 첫 줄 정렬) → 압축 연습 기록 요약 + 전체 기록 시트, 하단 고정 녹음 도크(`#rec-dock`, 스크롤 독립 · `.result-actions`와 동일 위치/질감).
 - `src/audio.js`: 클라이언트 WAV 디코딩·트림·50ms 에너지/성량 파형 비교·L/R 동시 비교 재생.
 - `src/recorder.js`: 브라우저 마이크 녹음 및 WAV 인코딩.
 - `src/api.js`: `pa-coach` Edge Function 클라이언트(`pa:token` Bearer 인증).
