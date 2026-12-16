@@ -623,7 +623,9 @@ export function createHandler(deps: {
         }
         console.error(`pa-coach eval error (${resolvedAttempt?.id ?? 'unknown'}, ${modelId}):`, rawMsg);
         const userMsg = /429|quota/i.test(rawMsg)
-          ? '무료 AI 호출 한도에 잠시 도달했습니다. 1분 뒤 다시 시도해 주세요.'
+          ? /PerDay|daily|RPD/i.test(rawMsg)
+            ? '오늘의 무료 AI 일일 호출 한도에 도달했습니다. 유료 API 전환 또는 한도 초기화 후 다시 이용해 주세요.'
+            : '무료 AI 호출 한도에 잠시 도달했습니다. 1~2분 뒤 다시 시도하거나 일일 한도 초과 시 유료 전환이 필요합니다.'
           : /abort|timeout/i.test(rawMsg)
             ? 'AI 분석 시간이 초과되었습니다. 다시 시도해 주세요.'
             : /Gemini HTTP 40[0134]/i.test(rawMsg)

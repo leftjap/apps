@@ -35,6 +35,9 @@ const state = {
   loadTimerId: 0,
   loadStartedAt: 0,
   scoreAnimRaf: 0,
+  toastTimer: 0,
+  recordCardVisible: true,
+  recTapHintShown: false,
   segmentStopAt: null,
   programmaticSeek: false,
   playbackRate: 1.0,
@@ -96,6 +99,50 @@ function formatSecLabel(sec) {
   return `${n.toFixed(1)}초`;
 }
 
+function formatRelativeOrDate(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    const diffMin = Math.floor((Date.now() - d.getTime()) / 60_000);
+    if (diffMin >= 0 && diffMin < 3) return '방금 전';
+    if (diffMin >= 3 && diffMin < 60) return `${diffMin}분 전`;
+    return formatDate(iso);
+  } catch {
+    return '';
+  }
+}
+
+function formatDayGroupLabel(iso) {
+  if (!iso) return '기타';
+  try {
+    const d = new Date(iso);
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((todayStart - dayStart) / 86_400_000);
+    if (diffDays === 0) return '오늘';
+    if (diffDays === 1) return '어제';
+    return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  } catch {
+    return '기타';
+  }
+}
+
+function showToast(msg) {
+  const el = $('pa-toast');
+  if (!el || !msg) return;
+  if (state.toastTimer) {
+    clearTimeout(state.toastTimer);
+    state.toastTimer = 0;
+  }
+  el.textContent = msg;
+  el.hidden = false;
+  state.toastTimer = setTimeout(() => {
+    state.toastTimer = 0;
+    el.hidden = true;
+  }, 2200);
+}
+
 function formatDate(iso) {
   if (!iso) return '';
   try {
@@ -140,6 +187,12 @@ function showView(name) {
       cancelAnimationFrame(state.scoreAnimRaf);
       state.scoreAnimRaf = 0;
     }
+  }
+  if (name !== 'practice') {
+    if ($('dialog-history')?.open) $('dialog-history').close();
+    const fBar = $('rec-floating-bar');
+    if (fBar) fBar.hidden = true;
+    $('view-practice')?.classList.remove('has-rec-float');
   }
   $('view-lock').hidden = name !== 'lock';
   $('view-list').hidden = name !== 'list';
@@ -218,6 +271,7 @@ function bindDuetPlayer(audioEl, { playBtn, seekInput, fillEl, timeEl, labelName
     const ratio = Math.max(0, Math.min(1, Number(seekInput.value) / 1000));
     if (state.segmentStopAt && state.segmentStopAt.el === audioEl) {
       state.segmentStopAt = null;
+      if (audioEl === $('model-audio')) clearSegmentPlayingUi();
     }
     const dur = Number(audioEl.duration);
     if (audioEl.readyState >= 1 && Number.isFinite(dur) && dur > 0) {
@@ -319,9 +373,27 @@ function clearLastUploadedDraft() {
   state.lastUploadedDraft = null;
 }
 
+function clearSegmentPlayingUi() {
+  for (const b of document.querySelectorAll('#script-segments .seg-btn')) {
+    b.classList.remove('is-playing');
+    const idx = Number(b.dataset.idx);
+    if (Number.isInteger(idx)) b.setAttribute('aria-label', `${idx + 1}번 문장 기준 보이스 재생`);
+  }
+}
+
 function setModelPlaying(isPlaying) {
   const card = document.querySelector('.model-card');
   if (card) card.dataset.playing = isPlaying ? 'true' : 'false';
+  if (!isPlaying) clearSegmentPlayingUi();
+}
+
+function syncFloatingRecBar() {
+  const bar = $('rec-floating-bar');
+  const pv = $('view-practice');
+  if (!bar || !pv) return;
+  const show = !pv.hidden && recorder.isRecording() && !state.recordCardVisible;
+  bar.hidden = !show;
+  pv.classList.toggle('has-rec-float', show);
 }
 
 function setRecordState(mode, label) {
@@ -331,15 +403,26 @@ function setRecordState(mode, label) {
     clearTimeout(state.recordDoneTimer);
     state.recordDoneTimer = 0;
   }
+  const isRec = mode === 'recording';
+  const isBusy = isRec || mode === 'converting';
   btn.dataset.state = mode;
-  btn.classList.toggle('recording', mode === 'recording');
+  btn.classList.toggle('recording', isRec);
   if (label !== undefined) btn.textContent = label;
+  const pv = $('view-practice');
+  if (pv) pv.dataset.recording = isRec ? 'true' : 'false';
   const uploadInput = $('file-upload-input');
-  if (uploadInput) uploadInput.disabled = mode === 'recording' || mode === 'converting';
-  if (mode !== 'recording') {
+  if (uploadInput) uploadInput.disabled = isBusy;
+  const uploadLabel = $('file-upload-label');
+  if (uploadLabel) uploadLabel.hidden = isBusy;
+  const floatBtn = $('btn-record-float');
+  if (floatBtn) floatBtn.disabled = mode === 'converting';
+  if (!isRec) {
     btn.style.setProperty('--rec-level', '0');
     $('level-fill').style.inlineSize = '0%';
+    const fFill = $('float-level-fill');
+    if (fFill) fFill.style.inlineSize = '0%';
   }
+  syncFloatingRecBar();
   if (mode === 'done') {
     state.recordDoneTimer = setTimeout(() => {
       state.recordDoneTimer = 0;
@@ -377,7 +460,9 @@ function resetSession() {
   $('script-list').innerHTML = '';
   $('script-segments').innerHTML = '';
   $('history-list').innerHTML = '';
+  $('history-sheet-list').innerHTML = '';
   $('result-done-root').innerHTML = '';
+  if ($('dialog-history')?.open) $('dialog-history').close();
 }
 
 function setupDialogLightDismiss() {
@@ -852,17 +937,34 @@ function getIssuesBySegment(attempt) {
   return map;
 }
 
+function hasSeenSegPlayHint() {
+  try { return localStorage.getItem('pa:seen-seg-hint') === '1'; } catch { return false; }
+}
+
+function markSeenSegPlayHint() {
+  try { localStorage.setItem('pa:seen-seg-hint', '1'); } catch { /* ignore */ }
+  const hint = $('script-play-hint');
+  if (hint) hint.hidden = true;
+}
+
 function renderSegments(script) {
   const segs = getScriptSegments(script);
+  const hint = $('script-play-hint');
+  if (hint) hint.hidden = hasSeenSegPlayHint();
+
   const el = $('script-segments');
   el.innerHTML = segs
     .map((s, i) => {
       const startAttr = s.start_sec != null && Number.isFinite(Number(s.start_sec)) ? String(Number(s.start_sec)) : '';
       const endAttr = s.end_sec != null && Number.isFinite(Number(s.end_sec)) ? String(Number(s.end_sec)) : '';
       return `
-        <button type="button" class="seg-btn" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}">
+        <button type="button" class="seg-btn" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}" aria-label="${i + 1}번 문장 기준 보이스 재생">
           <span class="seg-idx">${i + 1}</span>
           <span class="seg-text">${renderScriptHtml(s.text)}</span>
+          <span class="seg-play-cue" aria-hidden="true">
+            <svg class="seg-ico-play" viewBox="0 0 24 24" focusable="false"><path d="M8.5 6.5v11l9-5.5z" fill="currentColor"/></svg>
+            <span class="seg-ico-eq"><i></i><i></i><i></i></span>
+          </span>
         </button>
       `;
     })
@@ -875,16 +977,36 @@ function renderSegments(script) {
         const wasReading = btn.classList.contains('is-reading');
         for (const b of el.querySelectorAll('.seg-btn')) b.classList.remove('is-reading');
         if (!wasReading) btn.classList.add('is-reading');
+        if (!state.recTapHintShown) {
+          state.recTapHintShown = true;
+          showToast('녹음 중에는 기준 보이스가 재생되지 않아요');
+        }
         return;
       }
+      const audio = $('model-audio');
+      const idx = Number(btn.dataset.idx);
+      const isSamePlaying = btn.classList.contains('is-playing') && !audio.paused && !audio.ended;
+      if (isSamePlaying) {
+        audio.pause();
+        state.segmentStopAt = null;
+        return;
+      }
+
+      markSeenSegPlayHint();
       const start = Number(btn.dataset.start);
       const end = Number(btn.dataset.end);
-      const audio = $('model-audio');
-      for (const b of el.querySelectorAll('.seg-btn')) b.classList.remove('active');
-      btn.classList.add('active');
+      for (const b of el.querySelectorAll('.seg-btn')) {
+        b.classList.remove('active', 'is-playing');
+        const bIdx = Number(b.dataset.idx);
+        if (Number.isInteger(bIdx)) b.setAttribute('aria-label', `${bIdx + 1}번 문장 기준 보이스 재생`);
+      }
+      btn.classList.add('active', 'is-playing');
+      if (Number.isInteger(idx)) btn.setAttribute('aria-label', `${idx + 1}번 문장 재생 멈춤`);
+
       if (!btn.dataset.start || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+        state.segmentStopAt = null;
         setPlaybackAudioSession();
-        audio.play().catch(() => {});
+        audio.play().catch(() => { clearSegmentPlayingUi(); });
         return;
       }
       setPlaybackAudioSession();
@@ -906,7 +1028,9 @@ function playAudioSlice(audioEl, startSec, endSec) {
     state.programmaticSeek = true;
     try { audioEl.currentTime = start; } catch { /* ignore */ }
     setTimeout(() => { state.programmaticSeek = false; }, 150);
-    audioEl.play().catch(() => {});
+    audioEl.play().catch(() => {
+      if (audioEl === $('model-audio')) clearSegmentPlayingUi();
+    });
   } else {
     const seekOnMeta = () => {
       state.programmaticSeek = true;
@@ -915,7 +1039,9 @@ function playAudioSlice(audioEl, startSec, endSec) {
       audioEl.playbackRate = rate;
     };
     audioEl.addEventListener('loadedmetadata', seekOnMeta, { once: true });
-    audioEl.play().catch(() => {});
+    audioEl.play().catch(() => {
+      if (audioEl === $('model-audio')) clearSegmentPlayingUi();
+    });
   }
 }
 
@@ -955,6 +1081,8 @@ async function openPractice(script) {
   renderHistory();
   $('rec-timer').textContent = '00:00';
   $('level-fill').style.inlineSize = '0%';
+  if ($('float-rec-timer')) $('float-rec-timer').textContent = '00:00';
+  if ($('float-level-fill')) $('float-level-fill').style.inlineSize = '0%';
 
   showView('practice');
   try {
@@ -982,57 +1110,149 @@ function getAttemptScopeTag(a) {
   return '';
 }
 
+function formatAttemptScoreBadge(a) {
+  if (a.status === 'done' && a.total_score !== null && Number.isFinite(Number(a.total_score))) {
+    return `<span class="history-score">${Number(a.total_score)}점</span>`;
+  }
+  if (a.status === 'pending') return '<span class="history-score is-pending">AI 분석 중</span>';
+  if (a.status === 'error') return '<span class="history-score is-muted">오류</span>';
+  return '<span class="history-score is-muted">음향 저장</span>';
+}
+
 function renderHistory() {
   const el = $('history-list');
-  $('history-count').textContent = `${state.attempts.length}건`;
-  if (!state.attempts.length) {
-    el.innerHTML = '<p class="muted small">아직 연습 기록이 없습니다. 아래 녹음 버튼을 눌러 시작해 보세요.</p>';
+  const total = state.attempts.length;
+  $('history-count').textContent = total ? `총 ${total}회` : '';
+
+  if (!total) {
+    el.innerHTML = '<p class="history-empty">첫 연습을 녹음하면 여기에 점수와 기록이 표시됩니다.</p>';
+    renderHistorySheet();
     return;
   }
-  el.innerHTML = state.attempts
-    .map((a) => {
-      let badge = '<span class="history-score is-muted">음향 저장</span>';
-      if (a.status === 'done' && a.total_score !== null && Number.isFinite(Number(a.total_score))) {
-        badge = `<span class="history-score">${Number(a.total_score)}점</span>`;
-      } else if (a.status === 'pending') {
-        badge = '<span class="history-score is-pending">AI 분석 중</span>';
-      } else if (a.status === 'error') {
-        badge = '<span class="history-score is-muted">오류</span>';
-      }
-      const scopeTag = getAttemptScopeTag(a);
-      const scopeHtml = scopeTag ? `<span class="history-scope">${escapeHtml(scopeTag)}</span>` : '';
-      return `
-        <div class="history-row">
-          <button type="button" class="history-main" data-id="${escapeHtml(a.id)}">
-            <div class="history-meta-top"><strong>${formatDate(a.created_at)}</strong><span>${formatTime(a.duration_sec)}</span></div>
-            <div class="history-meta-sub">${badge}${scopeHtml}</div>
-          </button>
-          <button type="button" class="btn btn-ghost btn-sm btn-danger-text" data-del="${escapeHtml(a.id)}">삭제</button>
+
+  const nowIso = new Date().toISOString();
+  const todayCount = state.attempts.filter((a) => isSameLocalDay(a.created_at, nowIso)).length;
+  const doneScores = state.attempts
+    .filter((a) => a.status === 'done' && a.total_score !== null && Number.isFinite(Number(a.total_score)))
+    .map((a) => Number(a.total_score));
+  const bestScore = doneScores.length ? Math.max(...doneScores) : null;
+  const recentScore = doneScores.length ? doneScores[0] : null;
+
+  const statParts = [];
+  if (todayCount > 0) statParts.push(`오늘 <strong>${todayCount}회</strong>`);
+  if (bestScore !== null) statParts.push(`최고 <strong>${bestScore}점</strong>`);
+  if (recentScore !== null) statParts.push(`최근 <strong>${recentScore}점</strong>`);
+  if (!statParts.length) statParts.push(`누적 <strong>${total}회</strong> 연습`);
+
+  const latest = state.attempts[0];
+  const latestScope = getAttemptScopeTag(latest);
+  const latestScopeHtml = latestScope ? `<span class="history-scope">${escapeHtml(latestScope)}</span>` : '';
+
+  el.innerHTML = `
+    <p class="history-stats-line">${statParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</p>
+    <button type="button" class="history-latest-btn" data-open-attempt="${escapeHtml(latest.id)}">
+      <span class="history-latest-left">
+        <strong>${escapeHtml(formatRelativeOrDate(latest.created_at))}</strong>
+        <span class="history-latest-sub">${formatTime(latest.duration_sec)}${latestScopeHtml}</span>
+      </span>
+      <span class="history-latest-right">
+        ${formatAttemptScoreBadge(latest)}
+        <span class="history-chevron" aria-hidden="true">›</span>
+      </span>
+    </button>
+    <button id="btn-open-history-sheet" type="button" class="history-all-btn">
+      <span>전체 기록 보기 (${total})</span>
+      <span class="history-chevron" aria-hidden="true">›</span>
+    </button>
+  `;
+
+  el.querySelector('[data-open-attempt]')?.addEventListener('click', () => {
+    if (recorder.isRecording() || state.stoppingRecord) return;
+    openResultViewForAttempt(latest);
+  });
+  $('btn-open-history-sheet')?.addEventListener('click', () => {
+    if (recorder.isRecording() || state.stoppingRecord) return;
+    renderHistorySheet();
+    $('dialog-history').showModal();
+  });
+
+  if ($('dialog-history')?.open) {
+    renderHistorySheet();
+  }
+}
+
+function renderHistorySheet() {
+  const sheetList = $('history-sheet-list');
+  if (!sheetList) return;
+  if (!state.attempts.length) {
+    sheetList.innerHTML = '<p class="history-empty">저장된 연습 기록이 없습니다.</p>';
+    return;
+  }
+
+  const groups = [];
+  const byLabel = new Map();
+  for (const a of state.attempts) {
+    const label = formatDayGroupLabel(a.created_at);
+    if (!byLabel.has(label)) {
+      const bucket = { label, items: [] };
+      byLabel.set(label, bucket);
+      groups.push(bucket);
+    }
+    byLabel.get(label).items.push(a);
+  }
+
+  sheetList.innerHTML = groups
+    .map(
+      (g) => `
+      <section class="history-day-group">
+        <h2 class="history-day-label">${escapeHtml(g.label)}</h2>
+        <div class="history-day-rows">
+          ${g.items
+            .map((a) => {
+              const scopeTag = getAttemptScopeTag(a);
+              const scopeHtml = scopeTag ? `<span class="history-scope">${escapeHtml(scopeTag)}</span>` : '';
+              return `
+                <div class="history-row">
+                  <button type="button" class="history-main" data-sheet-open="${escapeHtml(a.id)}">
+                    <div class="history-meta-top"><strong>${escapeHtml(formatDate(a.created_at))}</strong><span>${formatTime(a.duration_sec)}</span></div>
+                    <div class="history-meta-sub">${formatAttemptScoreBadge(a)}${scopeHtml}</div>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm btn-danger-text" data-sheet-del="${escapeHtml(a.id)}">삭제</button>
+                </div>
+              `;
+            })
+            .join('')}
         </div>
-      `;
-    })
+      </section>
+    `,
+    )
     .join('');
 
-  for (const btn of el.querySelectorAll('.history-main')) {
+  for (const btn of sheetList.querySelectorAll('[data-sheet-open]')) {
     btn.addEventListener('click', () => {
-      const found = state.attempts.find((x) => x.id === btn.dataset.id);
+      const found = state.attempts.find((x) => x.id === btn.dataset.sheetOpen);
+      $('dialog-history')?.close();
       if (found) openResultViewForAttempt(found);
     });
   }
-  for (const btn of el.querySelectorAll('[data-del]')) {
+  for (const btn of sheetList.querySelectorAll('[data-sheet-del]')) {
     btn.addEventListener('click', async () => {
       if (!confirm('이 연습 기록을 삭제할까요?')) return;
+      const targetId = btn.dataset.sheetDel;
       try {
-        await api.deleteAttempt(btn.dataset.del);
-        playCtrl.bufferCache.delete(`user:${btn.dataset.del}`);
-        if (state.lastUploadedDraft?.attemptId === btn.dataset.del) {
+        await api.deleteAttempt(targetId);
+        playCtrl.bufferCache.delete(`user:${targetId}`);
+        if (state.lastUploadedDraft?.attemptId === targetId) {
           clearLastUploadedDraft();
         }
-        if (state.activeAttempt?.id === btn.dataset.del) {
+        if (state.activeAttempt?.id === targetId) {
           stopPolling();
           state.activeAttempt = null;
         }
         await loadAttemptsForActiveScript();
+        if (!state.attempts.length && $('dialog-history')?.open) {
+          $('dialog-history').close();
+        }
       } catch (err) {
         alert(err.message || '기록 삭제에 실패했습니다.');
       }
@@ -1211,6 +1431,7 @@ async function startAutoEvaluation(draft) {
 }
 
 function openResultViewForAttempt(attempt) {
+  if (recorder.isRecording() || state.stoppingRecord) return;
   stopPolling();
   stopPlayback();
   state.activeAttempt = attempt;
@@ -2142,6 +2363,7 @@ function wireEvents() {
     (ev) => {
       if (!state.programmaticSeek && state.segmentStopAt && state.segmentStopAt.el === ev.target) {
         state.segmentStopAt = null;
+        if (ev.target === $('model-audio')) clearSegmentPlayingUi();
       }
     },
     true,
@@ -2277,25 +2499,52 @@ function wireEvents() {
     }
   });
 
+  // History full sheet close
+  $('btn-close-history')?.addEventListener('click', () => $('dialog-history')?.close());
+
+  // Observe the actual inline record/stop button so floating stop bar appears whenever the button itself leaves viewport
+  const recordBtnEl = $('btn-record');
+  if (recordBtnEl && typeof IntersectionObserver !== 'undefined') {
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        state.recordCardVisible = entry.intersectionRatio >= 0.1;
+        syncFloatingRecBar();
+      },
+      { threshold: [0, 0.1, 0.5] },
+    );
+    io.observe(recordBtnEl);
+  }
+
+  $('btn-record-float')?.addEventListener('click', async () => {
+    if (recorder.isRecording()) await finishRecording();
+  });
+
   // Record button
   $('btn-record').addEventListener('click', async () => {
     const btn = $('btn-record');
     if (!recorder.isRecording()) {
       state.evalGen += 1;
+      state.recTapHintShown = false;
       disposeCompareAudio();
       pauseAllAudio(false);
       for (const b of document.querySelectorAll('#script-segments .seg-btn')) {
-        b.classList.remove('active', 'is-reading');
+        b.classList.remove('active', 'is-playing', 'is-reading');
       }
       btn.disabled = true;
       try {
         await recorder.start({
           onLevel(rms) {
-            $('level-fill').style.inlineSize = `${Math.round(rms * 100)}%`;
+            const pct = `${Math.round(rms * 100)}%`;
+            $('level-fill').style.inlineSize = pct;
+            if ($('float-level-fill')) $('float-level-fill').style.inlineSize = pct;
             btn.style.setProperty('--rec-level', rms.toFixed(3));
           },
           onTick(sec) {
-            $('rec-timer').textContent = formatTime(sec);
+            const txt = formatTime(sec);
+            $('rec-timer').textContent = txt;
+            if ($('float-rec-timer')) $('float-rec-timer').textContent = txt;
             if (sec >= MAX_RECORD_SEC && recorder.isRecording()) {
               finishRecording();
             }
@@ -2316,6 +2565,11 @@ function wireEvents() {
           },
         });
         setRecordState('recording', '녹음 종료');
+        // Auto-scroll smoothly to top of script so sentence 1 is immediately ready to read
+        document.querySelector('.script-card')?.scrollIntoView({
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+          block: 'start',
+        });
       } catch (err) {
         resetRecordButtonUi();
         alert(err.message || '마이크를 시작할 수 없습니다.');

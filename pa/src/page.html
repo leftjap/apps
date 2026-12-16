@@ -123,7 +123,6 @@
             <span id="model-time" class="dp-time">0:00 / 0:00</span>
           </div>
           <audio id="model-audio" preload="metadata" hidden></audio>
-          <p class="tiny-tip">문장을 탭하면 기준 보이스의 해당 구간만 바로 들을 수 있어요.</p>
         </section>
 
         <!-- Script Segments Card -->
@@ -132,22 +131,12 @@
             <span id="script-card-title" class="eyebrow">방송문 대본</span>
             <span class="legend"><code>/</code> 잠깐 끊기 · <code>//</code> 길게 끊기 · <strong>굵게</strong> 강세</span>
           </div>
+          <p id="script-play-hint" class="script-play-hint">문장을 탭하면 기준 보이스의 해당 구간만 바로 들을 수 있어요.</p>
           <div id="script-segments" class="segments-list"></div>
         </section>
 
-        <!-- Attempt History -->
-        <section id="history-card" class="card history-card" aria-labelledby="history-card-title">
-          <div class="card-head">
-            <span id="history-card-title" class="eyebrow">연습 기록</span>
-            <span id="history-count" class="muted small"></span>
-          </div>
-          <div id="history-list" class="history-list"></div>
-        </section>
-      </main>
-
-      <!-- Sticky Bottom Recording Dock -->
-      <div class="bottom-dock" role="region" aria-label="녹음 컨트롤">
-        <div class="dock-inner">
+        <!-- Inline Recording Card (directly below script) -->
+        <section id="record-card" class="card record-card" role="region" aria-label="녹음 컨트롤">
           <div class="dock-meter-row">
             <span class="rec-indicator" aria-hidden="true"></span>
             <div class="level-track" aria-hidden="true">
@@ -155,14 +144,35 @@
             </div>
             <span id="rec-timer" class="rec-timer" role="timer">00:00</span>
           </div>
-          <div class="dock-actions">
+          <div class="record-actions">
             <button id="btn-record" type="button" class="btn btn-record" data-state="idle">녹음 시작</button>
-            <label class="btn btn-secondary file-btn">
+            <label id="file-upload-label" class="file-link-btn">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17.5v-6M9.5 14 12 11.5l2.5 2.5"/></svg>
-              <span>녹음파일 올리기</span>
+              <span>또는 녹음파일 올리기</span>
               <input id="file-upload-input" type="file" accept="audio/*">
             </label>
           </div>
+        </section>
+
+        <!-- Practice History Summary Card (below recording) -->
+        <section id="history-card" class="card history-card" aria-labelledby="history-card-title">
+          <div class="card-head">
+            <span id="history-card-title" class="eyebrow">연습 기록</span>
+            <span id="history-count" class="muted small"></span>
+          </div>
+          <div id="history-list" class="history-summary-body"></div>
+        </section>
+      </main>
+
+      <!-- Compact Floating Recording Stop Bar (only shown while recording AND inline card is off-screen) -->
+      <div id="rec-floating-bar" class="rec-floating-bar" role="region" aria-label="진행 중인 녹음" hidden>
+        <div class="rec-float-inner">
+          <span class="rec-indicator is-on" aria-hidden="true"></span>
+          <div class="level-track" aria-hidden="true">
+            <div id="float-level-fill" class="level-fill"></div>
+          </div>
+          <span id="float-rec-timer" class="rec-timer" role="timer">00:00</span>
+          <button id="btn-record-float" type="button" class="btn btn-record-stop">녹음 종료</button>
         </div>
       </div>
     </div>
@@ -228,6 +238,20 @@
 
   <!-- Hidden audio element for user attempt solo playback -->
   <audio id="user-audio-engine" preload="auto" hidden></audio>
+
+  <!-- Subtle Toast Notice -->
+  <div id="pa-toast" class="pa-toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Full Practice History Bottom Sheet -->
+  <dialog id="dialog-history" class="pa-dialog pa-history-sheet" closedby="any" aria-labelledby="dialog-history-title">
+    <div class="sheet-head">
+      <h1 id="dialog-history-title">전체 연습 기록</h1>
+      <button id="btn-close-history" type="button" class="btn btn-ghost btn-icon" aria-label="닫기">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div id="history-sheet-list" class="history-sheet-list"></div>
+  </dialog>
 
   <!-- Practice Overflow Menu Sheet -->
   <dialog id="dialog-script-menu" class="pa-dialog pa-sheet" closedby="any" aria-labelledby="dialog-menu-title">
