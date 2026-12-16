@@ -2460,12 +2460,12 @@ function renderCompletedResult(attempt, script) {
 
       <div id="fullplay-box" class="fullplay" style="--p:0"${userAudioSrc ? '' : ' hidden'}>
         <div class="fullplay-row">
-          <button id="btn-fullplay" type="button" class="fullplay-btn" aria-pressed="false">
+          <button id="btn-fullplay" type="button" class="fullplay-btn" aria-pressed="false" aria-label="내 녹음 전체 듣기">
             <span class="fullplay-ico">
               <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
               <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
             </span>
-            <span class="fullplay-title">내 녹음 전체 듣기</span>
+            <span class="fullplay-title">전체 듣기</span>
           </button>
           <span id="fullplay-time" class="fullplay-time"><b>0:00</b> / ${formatShortTime(fullUserDur)}</span>
           <button id="btn-auto-next" type="button" class="switch switch--compact" role="switch" aria-checked="${state.autoNextSentence}" aria-label="다음 문장 이어서 재생">
