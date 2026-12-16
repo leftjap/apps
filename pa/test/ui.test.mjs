@@ -68,16 +68,22 @@ describe('build output & public repo zero-leak guard', () => {
     }
   });
 
-  it('dist/index.html contains V4 Duet UI, 7-factor UI, solo listen, dual-only compare, v3-wave, and omits coach-ribbon/lock/jargon', () => {
+  it('dist/index.html contains V5 Duet UI, 7-factor UI, onset-aligned mirror graph, 3-button row, and omits legacy listen-compare-card/lock/jargon', () => {
     const content = readFileSync(join(ROOT, 'dist', 'index.html'), 'utf8');
     assert.equal(content.includes('방송문 AI 어시스턴트'), true);
     assert.equal(content.includes('PA Voice Coach'), false);
     assert.equal(content.includes('btn-logout'), false);
     assert.equal(content.includes('끊어읽기'), true);
     assert.equal(content.includes('성량'), true);
-    assert.equal(content.includes('내 녹음 듣기'), true);
-    assert.equal(content.includes('동시 비교 재생'), true);
+    assert.equal(content.includes('내 녹음 전체 듣기'), true);
+    assert.equal(content.includes('동시 비교'), true);
+    assert.equal(content.includes('다시 연습할 문장'), true);
+    assert.equal(content.includes('다음 문장 이어서'), true);
+    assert.equal(content.includes('mirror-svg'), true);
+    assert.equal(content.includes('pbtn--both'), true);
     assert.equal(content.includes('연속 비교'), false);
+    assert.equal(content.includes('listen-compare-card'), false);
+    assert.equal(content.includes('seg-solo-group'), false);
     assert.equal(content.includes('v3-wave'), true);
     assert.equal(content.includes('duet-player'), true);
     assert.equal(content.includes('다시 녹음하기'), true);

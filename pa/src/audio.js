@@ -627,3 +627,447 @@ export function buildSegmentsFromPauses(sentences, metrics) {
     return { index: idx, text, start_sec: s, end_sec: e };
   });
 }
+
+// ---------- V5 Onset Alignment DSP & Mirrored Area Waveform ----------
+
+function percentileSorted(sorted, p) {
+  if (!sorted.length) return -100;
+  const idx = Math.max(0, Math.min(sorted.length - 1, Math.floor(sorted.length * p)));
+  return sorted[idx];
+}
+
+export function extract10msEnvelope(samples, sampleRate) {
+  if (!samples || !samples.length || !Number.isFinite(sampleRate) || sampleRate <= 0) {
+    return { rms: new Float32Array(0), db: new Float32Array(0), hopSec: 0.01, floorDb: -100, durationSec: 0 };
+  }
+  const sr = sampleRate;
+  const n = samples.length;
+  // 1) 80Hz 1st-order high-pass filter to remove DC offset & low rumble
+  const rc = 1 / (2 * Math.PI * 80);
+  const dt = 1 / sr;
+  const alpha = rc / (rc + dt);
+  const hp = new Float32Array(n);
+  let prevX = samples[0] || 0;
+  let prevY = 0;
+  hp[0] = 0;
+  for (let i = 1; i < n; i++) {
+    const x = samples[i];
+    const y = alpha * (prevY + x - prevX);
+    hp[i] = y;
+    prevX = x;
+    prevY = y;
+  }
+
+  // 2) 20ms window, 10ms hop RMS & dB
+  const win = Math.max(1, Math.round(sr * 0.02));
+  const hop = Math.max(1, Math.round(sr * 0.01));
+  const frameCount = Math.max(1, Math.floor((n - win) / hop) + 1);
+  const rms = new Float32Array(frameCount);
+  const db = new Float32Array(frameCount);
+  for (let f = 0; f < frameCount; f++) {
+    const start = f * hop;
+    const end = Math.min(n, start + win);
+    let sumSq = 0;
+    for (let k = start; k < end; k++) {
+      const v = hp[k];
+      sumSq += v * v;
+    }
+    const meanSq = sumSq / Math.max(1, end - start);
+    rms[f] = Math.sqrt(meanSq);
+    db[f] = 10 * Math.log10(meanSq + 1e-10);
+  }
+  const sortedDb = Array.from(db).sort((a, b) => a - b);
+  const floorDb = Math.max(-80, percentileSorted(sortedDb, 0.1));
+  return { rms, db, hopSec: hop / sr, floorDb, durationSec: n / sr };
+}
+
+export function envelopeFromRms50ms(metrics) {
+  const arr = decodeRms50ms(metrics?.rms50ms);
+  if (!arr || arr.length < 2) return null;
+  const n = arr.length;
+  const rms = new Float32Array(n);
+  const db = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, Number(arr[i]) || 0);
+    rms[i] = v;
+    db[i] = 20 * Math.log10(Math.max(v, 1e-5));
+  }
+  const sortedDb = Array.from(db).sort((a, b) => a - b);
+  const floorDb = Math.max(-80, percentileSorted(sortedDb, 0.1));
+  return { rms, db, hopSec: 0.05, floorDb, durationSec: n * 0.05 };
+}
+
+export function detectSpeechIslands(env, winStartSec = 0, winEndSec = Infinity) {
+  if (!env || !env.db || !env.db.length) {
+    return { islands: [], floorDb: -100, speechDb: -100, snrDb: 0, onThr: -94, offThr: -97 };
+  }
+  const { db, hopSec, floorDb } = env;
+  const total = db.length;
+  const i0 = Math.max(0, Math.min(total - 1, Math.floor((Number(winStartSec) || 0) / hopSec)));
+  const i1 = Math.max(i0, Math.min(total - 1, Math.ceil((Number.isFinite(winEndSec) ? winEndSec : env.durationSec) / hopSec)));
+  const winSlice = [];
+  for (let i = i0; i <= i1; i++) winSlice.push(db[i]);
+  winSlice.sort((a, b) => a - b);
+  const speechDb = percentileSorted(winSlice, 0.9);
+  const snrDb = speechDb - floorDb;
+  const onThr = floorDb + Math.max(6, 0.3 * snrDb);
+  const offThr = onThr - 3;
+
+  // Hysteresis segmentation
+  const raw = [];
+  let active = false;
+  let sIdx = i0;
+  for (let i = i0; i <= i1; i++) {
+    const v = db[i];
+    if (!active) {
+      if (v >= onThr) {
+        active = true;
+        sIdx = i;
+      }
+    } else if (v < offThr) {
+      raw.push({ s: sIdx, e: i });
+      active = false;
+    }
+  }
+  if (active) raw.push({ s: sIdx, e: i1 + 1 });
+
+  // Merge silence gaps < 150ms (prevents plosive closure breaks)
+  const maxMergeGap = Math.max(1, Math.round(0.15 / hopSec));
+  const merged = [];
+  for (const seg of raw) {
+    if (merged.length && seg.s - merged[merged.length - 1].e < maxMergeGap) {
+      merged[merged.length - 1].e = seg.e;
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+
+  // Drop islands < 80ms (or 2 frames at 50ms)
+  const minFrames = hopSec >= 0.04 ? 2 : Math.max(1, Math.round(0.08 / hopSec));
+  const kept = merged.filter((seg) => seg.e - seg.s >= minFrames);
+
+  // Pull onset back up to 150ms while db > floorDb + 4 (preserves soft fricatives)
+  const maxPull = Math.max(1, Math.round(0.15 / hopSec));
+  const pullThr = floorDb + 4;
+  for (let k = 0; k < kept.length; k++) {
+    const minStart = k > 0 ? kept[k - 1].e : i0;
+    const targetMin = Math.max(minStart, kept[k].s - maxPull);
+    let s = kept[k].s;
+    while (s > targetMin && db[s - 1] > pullThr) s--;
+    kept[k].s = s;
+  }
+
+  // Compute silence gap before/after each island (scanning outside window if needed up to 1.5s)
+  const scanMax = Math.round(1.5 / hopSec);
+  const islands = kept.map((seg, idx) => {
+    let gapBeforeFrames;
+    if (idx > 0) {
+      gapBeforeFrames = seg.s - kept[idx - 1].e;
+    } else {
+      let g = 0;
+      for (let p = seg.s - 1; p >= Math.max(0, seg.s - scanMax); p--) {
+        if (db[p] >= offThr) break;
+        g++;
+      }
+      gapBeforeFrames = g;
+    }
+    let gapAfterFrames;
+    if (idx + 1 < kept.length) {
+      gapAfterFrames = kept[idx + 1].s - seg.e;
+    } else {
+      let g = 0;
+      for (let p = seg.e; p < Math.min(total, seg.e + scanMax); p++) {
+        if (db[p] >= offThr) break;
+        g++;
+      }
+      gapAfterFrames = g;
+    }
+    return {
+      start: Number((seg.s * hopSec).toFixed(3)),
+      end: Number(Math.min(env.durationSec, seg.e * hopSec).toFixed(3)),
+      gapBefore: Number((gapBeforeFrames * hopSec).toFixed(3)),
+      gapAfter: Number((gapAfterFrames * hopSec).toFixed(3)),
+    };
+  });
+
+  return { islands, floorDb, speechDb, snrDb, onThr, offThr };
+}
+
+function extractInternalPauses(env, onset, offset, minPauseSec = 0.25) {
+  if (!env || !env.db?.length || offset - onset < minPauseSec) return [];
+  const { islands } = detectSpeechIslands(env, onset, offset);
+  const pauses = [];
+  for (let i = 1; i < islands.length; i++) {
+    const gapStart = islands[i - 1].end;
+    const gapEnd = islands[i].start;
+    const dur = gapEnd - gapStart;
+    if (dur >= minPauseSec) {
+      pauses.push({
+        startRel: Number(Math.max(0, gapStart - onset).toFixed(3)),
+        dur: Number(dur.toFixed(3)),
+      });
+    }
+  }
+  return pauses;
+}
+
+function findEnergyTroughSec(env, loSec, hiSec, offThr) {
+  if (!env || !env.db?.length || hiSec <= loSec) return null;
+  const { db, hopSec } = env;
+  const i0 = Math.max(0, Math.floor(loSec / hopSec));
+  const i1 = Math.min(db.length - 1, Math.ceil(hiSec / hopSec));
+  const minRun = Math.max(1, Math.round(0.08 / hopSec));
+  let bestIdx = -1;
+  let bestVal = Infinity;
+  let runStart = -1;
+  let runMinIdx = -1;
+  let runMinVal = Infinity;
+
+  const commitRun = (endIdx) => {
+    if (runStart >= 0 && endIdx - runStart >= minRun && runMinVal < bestVal) {
+      bestVal = runMinVal;
+      bestIdx = runMinIdx;
+    }
+    runStart = -1;
+    runMinIdx = -1;
+    runMinVal = Infinity;
+  };
+
+  for (let i = i0; i <= i1; i++) {
+    if (db[i] < offThr) {
+      if (runStart < 0) runStart = i;
+      if (db[i] < runMinVal) {
+        runMinVal = db[i];
+        runMinIdx = i;
+      }
+    } else {
+      commitRun(i);
+    }
+  }
+  commitRun(i1 + 1);
+  return bestIdx >= 0 ? Number((bestIdx * hopSec).toFixed(3)) : null;
+}
+
+export function alignSentenceBounds(modelEnv, userEnv, segInputs) {
+  // segInputs: [{ idx, mStart, mEnd, spoken, uStart, uEnd }]
+  const results = new Map();
+  let prevRefOffset = 0;
+
+  // Model bounds (per segment)
+  for (const item of segInputs) {
+    const mS = Math.max(0, Number(item.mStart) || 0);
+    const mE = Math.max(mS + 0.1, Number(item.mEnd) || mS + 1);
+    let refOnset = mS;
+    let refOffset = mE;
+    if (modelEnv && modelEnv.db?.length) {
+      const det = detectSpeechIslands(modelEnv, mS, mE);
+      if (det.islands.length > 0 && det.snrDb >= 10) {
+        refOnset = det.islands[0].start;
+        refOffset = det.islands[det.islands.length - 1].end;
+      }
+    }
+    if (refOffset <= refOnset + 0.08) {
+      refOnset = mS;
+      refOffset = mE;
+    }
+    results.set(item.idx, {
+      idx: item.idx,
+      refOnset,
+      refOffset,
+      refPrevOffset: prevRefOffset,
+      refDur: Math.max(0.1, refOffset - refOnset),
+      refPauses: extractInternalPauses(modelEnv, refOnset, refOffset, 0.25),
+      userOnset: item.uStart ?? 0,
+      userOffset: item.uEnd ?? 0,
+      userPrevOffset: 0,
+      userDur: 0,
+      userPauses: [],
+      confidence: item.spoken ? 'high' : 'none',
+    });
+    prevRefOffset = refOffset;
+  }
+
+  // User bounds (2-pass monotonic across spoken sentences)
+  const spokenItems = segInputs.filter((s) => s.spoken);
+  const hasUserEnv = Boolean(userEnv && userEnv.db?.length);
+  const uMaxDur = hasUserEnv ? userEnv.durationSec : 0;
+  const userOnsets = [];
+  const lowSnrSet = new Set();
+
+  // Pass 1: Onsets (strictly clamped to [minAllowed, maxAllowed] across all branches)
+  let prevOnset = -0.3;
+  const maxOnsetCap = hasUserEnv ? Math.max(0, uMaxDur - 0.2) : Infinity;
+  for (let k = 0; k < spokenItems.length; k++) {
+    const item = spokenItems[k];
+    const uS = Math.max(0, Number(item.uStart) || 0);
+    const minAllowed = Math.min(maxOnsetCap, Math.max(0, prevOnset + 0.3));
+    let onset = Math.max(minAllowed, Math.min(maxOnsetCap, uS));
+    if (hasUserEnv) {
+      const winL = Math.max(minAllowed, uS - 1.0);
+      const winR = Math.min(uMaxDur, Math.max(winL + 0.2, uS + 1.0));
+      const det = detectSpeechIslands(userEnv, Math.max(0, winL - 0.5), Math.min(uMaxDur, winR + 0.5));
+      if (det.snrDb < 10) {
+        lowSnrSet.add(item.idx);
+        onset = Math.max(minAllowed, Math.min(maxOnsetCap, uS));
+      } else {
+        const cands = det.islands.filter((is) => is.start >= winL && is.start <= winR);
+        if (cands.length > 0) {
+          let best = cands[0];
+          let bestScore = Infinity;
+          for (const c of cands) {
+            const sc = Math.abs(c.start - uS) - 0.6 * Math.min(c.gapBefore, 1.0);
+            if (sc < bestScore) {
+              bestScore = sc;
+              best = c;
+            }
+          }
+          onset = best.start;
+        } else {
+          const trough = findEnergyTroughSec(userEnv, Math.max(winL, uS - 0.6), Math.min(winR, uS + 0.3), det.offThr);
+          onset = trough !== null ? trough : Math.max(winL, uS - 0.1);
+        }
+        onset = Math.max(minAllowed, Math.min(maxOnsetCap, onset));
+      }
+    }
+    userOnsets.push(onset);
+    prevOnset = onset;
+  }
+
+  // Pass 2: Offsets (bounded by next sentence onset - 0.05)
+  let prevUserOffset = 0;
+  for (let k = 0; k < spokenItems.length; k++) {
+    const item = spokenItems[k];
+    const onset = userOnsets[k];
+    const nextOnset = k + 1 < spokenItems.length ? userOnsets[k + 1] : null;
+    const uE = Math.max(onset + 0.15, Number(item.uEnd) || onset + 1);
+    let offset = uE;
+
+    if (hasUserEnv && !lowSnrSet.has(item.idx)) {
+      const ceiling = nextOnset !== null ? Math.max(onset + 0.2, nextOnset - 0.05) : uMaxDur;
+      const winL = Math.max(onset + 0.15, uE - 1.0);
+      const winR = Math.min(uMaxDur, uE + 1.0, ceiling);
+      const det = detectSpeechIslands(userEnv, onset, Math.min(uMaxDur, Math.max(winR, onset + 0.4) + 0.3));
+      const cands = det.islands.filter((is) => is.end >= winL && is.end <= winR);
+      if (cands.length > 0) {
+        let best = cands[0];
+        let bestScore = Infinity;
+        for (const c of cands) {
+          const sc = Math.abs(c.end - uE) - 0.6 * Math.min(c.gapAfter, 1.0);
+          if (sc < bestScore) {
+            bestScore = sc;
+            best = c;
+          }
+        }
+        offset = best.end;
+      } else {
+        offset = Math.max(onset + 0.2, Math.min(ceiling, uE));
+      }
+    } else if (nextOnset !== null) {
+      offset = Math.max(onset + 0.2, Math.min(nextOnset - 0.05, uE));
+    }
+
+    const entry = results.get(item.idx);
+    const userDur = Math.max(0.1, offset - onset);
+    const ratio = entry.refDur > 0 ? userDur / entry.refDur : 1;
+    const lowConf = lowSnrSet.has(item.idx) || ratio < 0.5 || ratio > 2.0;
+
+    entry.userOnset = Number(onset.toFixed(3));
+    entry.userOffset = Number(offset.toFixed(3));
+    entry.userPrevOffset = Number(prevUserOffset.toFixed(3));
+    entry.userDur = Number(userDur.toFixed(3));
+    entry.userPauses = extractInternalPauses(userEnv, onset, offset, 0.25);
+    entry.confidence = lowConf ? 'low' : 'high';
+    entry.maxDur = Number(Math.max(entry.refDur, userDur).toFixed(3));
+    entry.deltaSec = Number((userDur - entry.refDur).toFixed(2));
+    prevUserOffset = offset;
+  }
+
+  for (const entry of results.values()) {
+    if (!entry.maxDur) {
+      entry.maxDur = Number(entry.refDur.toFixed(3));
+      entry.deltaSec = 0;
+    }
+  }
+  return results;
+}
+
+const MIRROR_VB_W = 1000;
+const MIRROR_AMP = 34;
+const MIRROR_LANE = {
+  model: { base: 39, dir: -1 },
+  mine: { base: 41, dir: 1 },
+};
+
+export function buildMirrorLaneData(env, onset, offset, maxDur, lane) {
+  const cfg = MIRROR_LANE[lane] || MIRROR_LANE.model;
+  const dur = Math.max(0, Number(offset) - Number(onset));
+  const span = Math.max(0.1, Number(maxDur) || dur || 1);
+  if (!env || !env.rms?.length || dur < 0.05) {
+    return { area: '', edge: '' };
+  }
+  const { rms, hopSec } = env;
+  const i0 = Math.max(0, Math.min(rms.length - 1, Math.floor(onset / hopSec)));
+  const i1 = Math.max(i0 + 1, Math.min(rms.length, Math.ceil(offset / hopSec)));
+  const slice = [];
+  for (let i = i0; i < i1; i++) slice.push(rms[i]);
+  if (slice.length < 2) return { area: '', edge: '' };
+
+  const sorted = slice.slice().sort((a, b) => a - b);
+  const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] || 1e-4;
+  const n = Math.max(24, Math.min(180, Math.round(dur * 12)));
+  const per = slice.length / n;
+  const norm = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * per);
+    const b = Math.max(a + 1, Math.min(slice.length, Math.floor((i + 1) * per)));
+    let s = 0;
+    for (let k = a; k < b; k++) s += slice[k];
+    const v = Math.min(1, s / (b - a) / p95) ** 0.6;
+    norm[i] = v < 0.1 ? 0 : v;
+  }
+  norm[0] = 0;
+  norm[n - 1] = 0;
+
+  const w = Math.min(MIRROR_VB_W, (dur / span) * MIRROR_VB_W);
+  const dx = w / (n - 1);
+  if (dx <= 0 || !Number.isFinite(dx)) return { area: '', edge: '' };
+
+  const pts = norm.map((v, i) => [i * dx, cfg.base + cfg.dir * v * MIRROR_AMP]);
+  const slopes = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) slopes[i] = (pts[i + 1][1] - pts[i][1]) / dx;
+  // Fritsch-Butland monotonic tangents (harmonic mean -> zero overshoot past baseline)
+  const tangents = new Array(n);
+  tangents[0] = slopes[0];
+  tangents[n - 1] = slopes[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    const a = slopes[i - 1];
+    const b = slopes[i];
+    tangents[i] = a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+  }
+
+  const f = (v) => v.toFixed(1);
+  let edge = `M${f(pts[0][0])},${f(pts[0][1])}`;
+  const h = dx / 3;
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[i + 1];
+    edge += `C${f(x0 + h)},${f(y0 + tangents[i] * h)} ${f(x1 - h)},${f(y1 - tangents[i + 1] * h)} ${f(x1)},${f(y1)}`;
+  }
+  const area = `M0,${cfg.base}L${edge.slice(1)}L${f(w)},${cfg.base}Z`;
+  return { area, edge };
+}
+
+export function computeSegmentRmsAndPeakFromSamples(samples, sampleRate, startSec, endSec) {
+  if (!samples || !samples.length || !sampleRate) return { rms: 0, peak: 0 };
+  const i0 = Math.max(0, Math.min(samples.length - 1, Math.floor(startSec * sampleRate)));
+  const i1 = Math.max(i0 + 1, Math.min(samples.length, Math.ceil(endSec * sampleRate)));
+  let sumSq = 0;
+  let peak = 0;
+  for (let i = i0; i < i1; i++) {
+    const v = samples[i];
+    sumSq += v * v;
+    const av = Math.abs(v);
+    if (av > peak) peak = av;
+  }
+  return { rms: Math.sqrt(sumSq / Math.max(1, i1 - i0)), peak };
+}

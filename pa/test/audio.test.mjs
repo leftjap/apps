@@ -1,6 +1,21 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { trimSilence, analyzePcm, compareMetrics, encodeMono16kWav, buildSegmentsFromPauses, sliceWaveBars, sliceWaveBarsFromMetrics, computeVolumeSimilarity, computeSegmentVolumeSimilarity, decodeRms50ms } from '../src/audio.js';
+import {
+  trimSilence,
+  analyzePcm,
+  compareMetrics,
+  encodeMono16kWav,
+  buildSegmentsFromPauses,
+  sliceWaveBars,
+  sliceWaveBarsFromMetrics,
+  computeVolumeSimilarity,
+  computeSegmentVolumeSimilarity,
+  decodeRms50ms,
+  extract10msEnvelope,
+  detectSpeechIslands,
+  alignSentenceBounds,
+  buildMirrorLaneData,
+} from '../src/audio.js';
 import { renderScriptHtml, stripScriptMarkup } from '../src/markup.js';
 
 function makeTone(sampleRate, durationSec, amp = 0.25, freq = 220) {
@@ -156,5 +171,70 @@ describe('markup.js: renderScriptHtml & stripScriptMarkup', () => {
 
   it('stripScriptMarkup removes pause markers while keeping 12/16 intact', () => {
     assert.equal(stripScriptMarkup('On 12/16, / **welcome** // aboard.'), 'On 12/16, welcome aboard.');
+  });
+});
+
+describe('audio.js: V5 onset alignment DSP & Fritsch-Butland mirror SVG', () => {
+  it('aligns model leading silence (1.1s) and user early onset (0.2s) accurately and pulls back late Gemini uStart', () => {
+    const sr = 16000;
+    // Model: 1.1s silence + 1.5s speech + 0.4s pause + 1.2s speech + 0.5s silence (total 4.7s)
+    const modelPcm = concat(
+      new Float32Array(sr * 1.1),
+      makeTone(sr, 1.5, 0.3),
+      new Float32Array(sr * 0.4),
+      makeTone(sr, 1.2, 0.25),
+      new Float32Array(sr * 0.5),
+    );
+    // User: 0.2s silence + 1.6s speech + 0.5s pause + 1.4s speech + 0.3s silence (total 4.0s)
+    const userPcm = concat(
+      new Float32Array(sr * 0.2),
+      makeTone(sr, 1.6, 0.25),
+      new Float32Array(sr * 0.5),
+      makeTone(sr, 1.4, 0.22),
+      new Float32Array(sr * 0.3),
+    );
+    const mEnv = extract10msEnvelope(modelPcm, sr);
+    const uEnv = extract10msEnvelope(userPcm, sr);
+    assert.ok(mEnv.db.length > 400);
+    assert.ok(uEnv.db.length > 350);
+
+    // Even when Gemini reports uStart 0.35s LATE (0.55 instead of 0.20), alignment pulls onset back to ~0.20
+    const aligned = alignSentenceBounds(mEnv, uEnv, [
+      { idx: 0, mStart: 0.0, mEnd: 4.7, spoken: true, uStart: 0.55, uEnd: 3.6 },
+    ]);
+    const a0 = aligned.get(0);
+    assert.ok(Math.abs(a0.refOnset - 1.1) < 0.08, `refOnset=${a0.refOnset}`);
+    assert.ok(Math.abs(a0.userOnset - 0.2) < 0.08, `userOnset=${a0.userOnset}`);
+    assert.ok(Math.abs(a0.refOffset - 4.2) < 0.08, `refOffset=${a0.refOffset}`);
+    assert.ok(Math.abs(a0.userOffset - 3.7) < 0.08, `userOffset=${a0.userOffset}`);
+    assert.equal(a0.confidence, 'high');
+    assert.ok(a0.refPauses.length >= 1, 'should detect >=250ms internal pause in model');
+    assert.ok(a0.userPauses.length >= 1, 'should detect >=250ms internal pause in user');
+
+    // Mirror SVG path must be finite, non-empty, and never overshoot axis (y=40)
+    const mPath = buildMirrorLaneData(mEnv, a0.refOnset, a0.refOffset, a0.maxDur, 'model');
+    const uPath = buildMirrorLaneData(uEnv, a0.userOnset, a0.userOffset, a0.maxDur, 'mine');
+    assert.ok(mPath.area.startsWith('M0,39') && !mPath.area.includes('NaN'));
+    assert.ok(uPath.area.startsWith('M0,41') && !uPath.area.includes('NaN'));
+  });
+
+  it('keeps multi-sentence user onsets strictly monotonic without crossing into previous sentence', () => {
+    const sr = 16000;
+    const pcm = concat(
+      new Float32Array(sr * 0.3),
+      makeTone(sr, 1.0, 0.3), // seg 0: 0.3..1.3
+      new Float32Array(sr * 0.6),
+      makeTone(sr, 1.2, 0.3), // seg 1: 1.9..3.1
+      new Float32Array(sr * 0.4),
+    );
+    const env = extract10msEnvelope(pcm, sr);
+    const aligned = alignSentenceBounds(env, env, [
+      { idx: 0, mStart: 0.0, mEnd: 1.6, spoken: true, uStart: 0.25, uEnd: 1.4 },
+      { idx: 1, mStart: 1.6, mEnd: 3.5, spoken: true, uStart: 1.35, uEnd: 3.2 },
+    ]);
+    const a0 = aligned.get(0);
+    const a1 = aligned.get(1);
+    assert.ok(a1.userOnset > a0.userOffset, `expected ${a1.userOnset} > ${a0.userOffset}`);
+    assert.ok(Math.abs(a1.userOnset - 1.9) < 0.08, `seg1 onset=${a1.userOnset}`);
   });
 });
