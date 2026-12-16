@@ -852,6 +852,19 @@ export function gradeFromSimilarity(sim: number): 'S' | 'A' | 'B' | 'C' | 'D' | 
   return 'F';
 }
 
+export function sumRubricTotal(
+  rubric: RubricItemResult[],
+  acc: number,
+  isFailed = false,
+): number {
+  if (isFailed) return 0;
+  const clampedAcc = Number.isFinite(acc) ? Math.max(0, Math.min(1, acc)) : 1;
+  let deliverySum = 0;
+  for (const item of rubric) deliverySum += Number(item.score) || 0;
+  const cap = clampedAcc >= 0.96 ? 100 : Math.round(100 * Math.pow(clampedAcc, 1.5));
+  return Math.max(0, Math.min(100, Math.round(Math.min(deliverySum, cap))));
+}
+
 export function validateAndSumRubric(
   rawRubric: unknown,
   rubricSpec: RubricSpec,
@@ -871,7 +884,6 @@ export function validateAndSumRubric(
   const acc = typeof opts?.acc === 'number' && Number.isFinite(opts.acc) ? Math.max(0, Math.min(1, opts.acc)) : 1;
   const isFailed = verdict === 'script_mismatch' || verdict === 'no_speech';
 
-  let deliverySum = 0;
   const rubric: RubricItemResult[] = [];
   for (const spec of rubricSpec.criteria) {
     const got = byKey.get(spec.key);
@@ -894,7 +906,6 @@ export function validateAndSumRubric(
 
     const grade = isFailed ? 'F' : gradeFromSimilarity(sim);
     const score = isFailed ? 0 : Math.round(((spec.max_score * sim) / 100) * 10) / 10;
-    deliverySum += score;
     rubric.push({
       key: spec.key,
       label: spec.label,
@@ -906,11 +917,7 @@ export function validateAndSumRubric(
     });
   }
 
-  if (isFailed) {
-    return { totalScore: 0, rubric };
-  }
-  const cap = acc >= 0.96 ? 100 : Math.round(100 * Math.pow(acc, 1.5));
-  const totalScore = Math.max(0, Math.min(100, Math.round(Math.min(deliverySum, cap))));
+  const totalScore = sumRubricTotal(rubric, acc, isFailed);
   return { totalScore, rubric };
 }
 
@@ -1135,7 +1142,12 @@ export async function callGeminiEvaluation(
     signal?: AbortSignal;
   },
   fetchFn: typeof fetch = fetch,
-): Promise<{ totalScore: number; rubric: RubricItemResult[]; feedback: Record<string, unknown> }> {
+): Promise<{
+  totalScore: number;
+  rubric: RubricItemResult[];
+  feedback: Record<string, unknown>;
+  rawSpokenTimings: Map<number, { start: number; end: number; fallback: boolean }>;
+}> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.modelId)}:generateContent`;
   const bodyStr = JSON.stringify(params.payload);
   const deadline = Date.now() + (params.deadlineMs ?? TOTAL_EVAL_DEADLINE_MS);
@@ -1225,9 +1237,20 @@ export async function callGeminiEvaluation(
         ? parsed.spoken_segments.map((s: any) => ({ ...s, spoken: true }))
         : parsed.sentence_alignments;
       let alignments = sanitizeSentenceAlignments(rawAligns, params.segmentCount, params.userDurationSec);
+      const rawSpokenTimings = new Map<number, { start: number; end: number; fallback: boolean }>();
+      for (const a of alignments) {
+        if (a.spoken) {
+          rawSpokenTimings.set(a.segment_index, {
+            start: a.user_start_sec,
+            end: a.user_end_sec,
+            fallback: false,
+          });
+        }
+      }
 
       // Reconcile spoken segments with deterministic server DP alignment
       if (dp) {
+        rawSpokenTimings.clear();
         if (verdict !== 'ok') {
           alignments = sanitizeSentenceAlignments([], params.segmentCount, params.userDurationSec);
         } else if (dp.spokenIndices.length > 0) {
@@ -1249,12 +1272,15 @@ export async function callGeminiEvaluation(
               const fallbackStart = Number(((pos / dp.spokenIndices.length) * Math.max(0.5, params.userDurationSec)).toFixed(2));
               const fallbackEnd = Number((((pos + 1) / dp.spokenIndices.length) * Math.max(0.5, params.userDurationSec)).toFixed(2));
               const hasMisreadInSeg = dp.misreadItems.some((m) => m.segment_index === i);
+              const uStart = src ? src.user_start_sec : fallbackStart;
+              const uEnd = src ? src.user_end_sec : fallbackEnd;
+              rawSpokenTimings.set(i, { start: uStart, end: uEnd, fallback: !src });
               reconciled.push({
                 segment_index: i,
                 spoken: true,
                 quality: hasMisreadInSeg ? 'improve' : (src?.quality === 'good' ? 'good' : 'improve'),
-                user_start_sec: src ? src.user_start_sec : fallbackStart,
-                user_end_sec: src ? src.user_end_sec : fallbackEnd,
+                user_start_sec: uStart,
+                user_end_sec: uEnd,
               });
               pos++;
             } else {
@@ -1357,6 +1383,7 @@ export async function callGeminiEvaluation(
       return {
         totalScore,
         rubric,
+        rawSpokenTimings,
         feedback: {
           score_version: 2,
           verdict,

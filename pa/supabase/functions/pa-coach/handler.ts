@@ -8,11 +8,19 @@ import {
   hashApiKeyShort,
   isValidWavHeader,
   MAX_SINGLE_AUDIO_BYTES,
+  type MisreadItem,
   type RubricSpec,
+  type SanitizedSentenceAlignment,
   sanitizeSegments,
   uploadGeminiFile,
   validateAudioSizes,
 } from './gemini.ts';
+import {
+  applyFinePron,
+  buildModelPronRef,
+  evaluateFinePronunciation,
+  type ModelPronRef,
+} from './fine_pron.ts';
 
 export interface AuthAttemptResult {
   allowed: boolean;
@@ -157,6 +165,7 @@ function stripInternalMetrics(metrics: unknown): Record<string, unknown> {
   if (!metrics || typeof metrics !== 'object') return {};
   const copy = { ...(metrics as Record<string, unknown>) };
   delete copy._gemini_file;
+  delete copy._pron_ref;
   return copy;
 }
 
@@ -385,6 +394,8 @@ export function createHandler(deps: {
   fetchFn?: typeof fetch;
   waitUntil?: (p: Promise<unknown>) => void;
   retryDelayMs?: number;
+  azureRetryDelayMs?: number;
+  azureMediumThreshold?: number;
   syncWaitMs?: number;
 }) {
   const { store, env } = deps;
@@ -633,13 +644,73 @@ export function createHandler(deps: {
           }
         }
 
+        // Optional fine-grained pronunciation integration (en only, sequential after Gemini, 100% fail-open)
+        const azKey = (env.AZURE_SPEECH_KEY ?? '').trim();
+        const azRegion = (env.AZURE_SPEECH_REGION ?? '').trim();
+        const rawRef = script?.model_metrics?._pron_ref as ModelPronRef | undefined;
+        const validPronRef =
+          rawRef && rawRef.v === 1 && rawRef.src === script.model_wav_path && rawRef.words && typeof rawRef.words === 'object'
+            ? rawRef
+            : null;
+        const fineThresholdRaw = Number(env.PA_FINE_PRON_MED_THRESHOLD ?? deps.azureMediumThreshold ?? 60);
+        const fineMediumThreshold = Number.isFinite(fineThresholdRaw) && fineThresholdRaw >= 30 && fineThresholdRaw <= 80
+          ? fineThresholdRaw
+          : 60;
+
+        if (
+          script.lang === 'en' &&
+          azKey &&
+          azRegion &&
+          result.feedback?.verdict === 'ok' &&
+          segments.length > 0 &&
+          !preloaded?.signal?.aborted
+        ) {
+          try {
+            const spokenAligns = Array.isArray(result.feedback?.sentence_alignments)
+              ? (result.feedback.sentence_alignments as SanitizedSentenceAlignment[]).filter((a) => a.spoken)
+              : [];
+            const spokenIndices = spokenAligns.map((a) => a.segment_index);
+            const misreadItems = Array.isArray(result.feedback?.misread_items)
+              ? (result.feedback.misread_items as MisreadItem[])
+              : [];
+            const fine = await evaluateFinePronunciation(
+              {
+                key: azKey,
+                region: azRegion,
+                userWav,
+                segments,
+                spokenIndices,
+                rawTimings: result.rawSpokenTimings,
+                misreadItems,
+                modelPronRef: validPronRef,
+                mediumThreshold: fineMediumThreshold,
+                retryDelayMs: deps.azureRetryDelayMs ?? 1000,
+                signal: preloaded?.signal,
+              },
+              fetchFn,
+            );
+            if (fine) {
+              const merged = applyFinePron(result, fine, rubricSpec);
+              result = { ...result, ...merged };
+              const fineDiag = (result.feedback?.content as Record<string, unknown> | undefined)?.fine_pron as Record<string, unknown> | undefined;
+              console.log(
+                `pa-coach fine_pron ok: checked=${fineDiag?.checked ?? 0} flagged=${fineDiag?.flagged ?? 0} penalty=${fineDiag?.penalty ?? 0} chunks=${fineDiag?.chunks ?? 0} ms=${fineDiag?.ms ?? 0} ref=${validPronRef ? 'yes' : 'no'}`,
+              );
+            }
+          } catch (fineErr) {
+            console.warn('fine_pron failed (fail-open):', fineErr instanceof Error ? fineErr.message : String(fineErr));
+          }
+        }
+
         // Wait for DB insert/upload if it hasn't already completed during Gemini inference
         resolvedAttempt = isPromise ? await attemptOrReady : attemptOrReady;
         if (!resolvedAttempt?.id) return null;
 
         const totalMs = Date.now() - tJobStart;
+        const fineDiag = (result.feedback?.content as Record<string, unknown> | undefined)?.fine_pron as Record<string, unknown> | undefined;
         const timing = {
           ...(result.feedback?.timing as Record<string, unknown> | undefined),
+          ...(typeof fineDiag?.ms === 'number' ? { fine_pron_ms: fineDiag.ms } : {}),
           setup_ms: setupMs,
           total_ms: totalMs,
           file_cache: usedCacheSource,
@@ -660,7 +731,41 @@ export function createHandler(deps: {
             updated_at: new Date().toISOString(),
           },
         );
-        return updated ?? (await store.getAttempt(resolvedAttempt.id));
+        const finalRow = updated ?? (await store.getAttempt(resolvedAttempt.id));
+
+        // Build & cache model pronunciation reference in background AFTER user evaluation finishes (zero user wait & zero F0 collision)
+        if (script.lang === 'en' && azKey && azRegion && !validPronRef && segments.length > 0 && !preloaded?.signal?.aborted) {
+          waitUntil(
+            (async () => {
+              const refModelWav = modelAudio.modelWav ?? (await store.downloadObject(script.model_wav_path));
+              if (!refModelWav) return;
+              const built = await buildModelPronRef(
+                {
+                  key: azKey,
+                  region: azRegion,
+                  modelWav: refModelWav,
+                  modelWavPath: script.model_wav_path,
+                  segments,
+                  mediumThreshold: fineMediumThreshold,
+                  retryDelayMs: deps.azureRetryDelayMs ?? 1000,
+                },
+                fetchFn,
+              );
+              if (!built) return;
+              console.log(
+                `pa-coach pron_ref built: script=${script.id} chunks=${built.chunks} preFlags=${built.preSuppressionFlagCount} words=${Object.keys(built.ref.words).length} ms=${built.ms}`,
+              );
+              const fresh = await store.getScript(script.id);
+              if (!fresh) return;
+              const nextMetrics = { ...(fresh.model_metrics ?? {}), _pron_ref: built.ref };
+              await store.updateScript(script.id, { model_metrics: nextMetrics });
+            })().catch((refErr) => {
+              console.warn('buildModelPronRef failed (non-fatal):', refErr instanceof Error ? refErr.message : String(refErr));
+            }),
+          );
+        }
+
+        return finalRow;
       } catch (err) {
         if (preloaded?.signal?.aborted) return null;
         const rawMsg = err instanceof Error ? err.message : String(err);
@@ -882,7 +987,9 @@ export function createHandler(deps: {
             const cur = await store.getScript(scriptId);
             const cleaned = sanitizeMetrics(body.model_metrics);
             delete cleaned._gemini_file;
+            delete cleaned._pron_ref;
             if (cur?.model_metrics?._gemini_file) cleaned._gemini_file = cur.model_metrics._gemini_file;
+            if (cur?.model_metrics?._pron_ref) cleaned._pron_ref = cur.model_metrics._pron_ref;
             patch.model_metrics = cleaned;
           }
           const updated = await store.updateScript(scriptId, patch);

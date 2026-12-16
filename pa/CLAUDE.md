@@ -48,6 +48,7 @@
 - `functions/pa-coach/index.ts`: Deno 진입점 및 환경변수 바인딩.
 - `functions/pa-coach/handler.ts`: REST 라우팅, 인증 잠금, 모델 오디오 Files API 캐시(`apiKey` 해시 태그 키 + DB 영속화 + 실패 시 10분 네거티브 캐시), Storage/DB 저장과 AI 평가 병렬 실행.
 - `functions/pa-coach/gemini.ts`: Gemini Files API 업로드, 정적 프리픽스 우선 페이로드 구성, 공식 6항목(100점, 정의는 DB `pa_rubrics`에서 조회) + 50ms 음향 성량 유사도 = 7요소 평가 응답 검증.
+- `functions/pa-coach/fine_pron.ts`: 영어 미세 발음(자음 혼동·모음 앞 `the`·단어 뭉개짐) 음소 기반 정밀 검증 및 기존 `pronunciation` 점수·`phrase_issues` 통합 병합(기준 음성 `_pron_ref` 대조로 오탐 억제, 26초 초과 무음 스냅 분할, 완전 fail-open).
 - `functions/pa-coach/auth.ts`: HMAC-SHA256 토큰 발급/검증 및 상수 시간 비교.
 - `functions/pa-coach/index_test.ts`: Deno 단위/통합 테스트.
 - `migrations/`: `202612160001_pa_coach.sql`, `202612160002_pa_coach_rpcs.sql` — RLS 잠금 테이블 4개(`pa_rubrics`, `pa_scripts`, `pa_attempts`, `pa_auth_guard`) 및 Private Storage 버킷 `pa-coach`.
@@ -86,6 +87,7 @@ node scripts/check-signout-scope.mjs
 값은 Supabase Secrets에서만 관리하며 저장소에 기록하지 않는다.
 - 인증: `PA_ACCESS_PIN`, `PA_TOKEN_SECRET`
 - Gemini: `GEMINI_API_KEY`, `GEMINI_MODEL_PRO`, `GEMINI_MODEL_FLASH`, `GEMINI_THINKING_LEVEL`, `GEMINI_THINKING_BUDGET`
+- 미세 발음 평가(선택, fail-open): `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `PA_FINE_PRON_MED_THRESHOLD`
 
 ---
 

@@ -15,6 +15,14 @@ import {
   validateAudioSizes,
 } from './gemini.ts';
 import { createHandler, type PaStore } from './handler.ts';
+import {
+  applyFinePron,
+  buildModelPronRef,
+  evaluateFinePronunciation,
+  type ModelPronRef,
+  parsePcm16Mono16kWav,
+  planUserAudioChunks,
+} from './fine_pron.ts';
 
 const SAMPLE_RUBRIC_EN = {
   lang: 'en' as const,
@@ -786,4 +794,574 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
   );
   const listBody = await listRes.json();
   assertEquals('_gemini_file' in (listBody.scripts[0].model_metrics ?? {}), false);
+});
+
+function makeSegmentedSpeechWav(durationSec: number, silenceWindows: Array<[number, number]> = [], sampleRate = 16000): Uint8Array {
+  const n = Math.round(durationSec * sampleRate);
+  const pcmLen = n * 2;
+  const buf = new Uint8Array(44 + pcmLen);
+  const v = new DataView(buf.buffer);
+  buf.set([0x52, 0x49, 0x46, 0x46], 0);
+  v.setUint32(4, 36 + pcmLen, true);
+  buf.set([0x57, 0x41, 0x56, 0x45], 8);
+  buf.set([0x66, 0x6d, 0x74, 0x20], 12);
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  buf.set([0x64, 0x61, 0x74, 0x61], 36);
+  v.setUint32(40, pcmLen, true);
+  for (let i = 0; i < n; i++) {
+    const t = i / sampleRate;
+    const isSilent = silenceWindows.some(([a, b]) => t >= a && t <= b);
+    const val = isSilent ? 0 : Math.round(Math.sin(2 * Math.PI * 330 * t) * 7000);
+    v.setInt16(44 + i * 2, val, true);
+  }
+  return buf;
+}
+
+Deno.test('fine_pron: consonant confusion top-1, clean pass, function word / Omission / Insertion exclusions', async () => {
+  const segs = [{ index: 0, text: 'Verify the orange folder from seven rivers.', start_sec: 0, end_sec: 4.5 }];
+  const wav = makeSegmentedSpeechWav(4.5);
+  const ref: ModelPronRef = { v: 1, src: 'models/m.wav', words: { '0:1': { a: 95, tv: 'i' } } };
+  const mockFetch = () =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          NBest: [
+            {
+              AccuracyScore: 86,
+              Words: [
+                // real v->b (<30 high)
+                {
+                  Word: 'Verify',
+                  Offset: 1_000_000,
+                  Duration: 4_000_000,
+                  AccuracyScore: 88,
+                  ErrorType: 'None',
+                  Phonemes: [
+                    { Phoneme: 'v', AccuracyScore: 18, NBestPhonemes: [{ Phoneme: 'b', Score: 92 }, { Phoneme: 'v', Score: 18 }] },
+                    { Phoneme: 'ɛ', AccuracyScore: 95, NBestPhonemes: [{ Phoneme: 'ɛ', Score: 95 }] },
+                  ],
+                },
+                // clean the (i)
+                {
+                  Word: 'the',
+                  Offset: 5_000_000,
+                  Duration: 2_000_000,
+                  AccuracyScore: 94,
+                  ErrorType: 'None',
+                  Phonemes: [
+                    { Phoneme: 'ð', AccuracyScore: 96, NBestPhonemes: [{ Phoneme: 'ð', Score: 96 }] },
+                    { Phoneme: 'i', AccuracyScore: 78, NBestPhonemes: [{ Phoneme: 'i', Score: 78 }] },
+                  ],
+                },
+                // orange (vowel start, low score 76 but top-1 is ORIGINAL ɹ -> MUST NOT flag!)
+                {
+                  Word: 'orange',
+                  Offset: 7_000_000,
+                  Duration: 4_000_000,
+                  AccuracyScore: 90,
+                  ErrorType: 'None',
+                  Phonemes: [
+                    { Phoneme: 'ɔ', AccuracyScore: 92, NBestPhonemes: [{ Phoneme: 'ɔ', Score: 92 }] },
+                    { Phoneme: 'ɹ', AccuracyScore: 76, NBestPhonemes: [{ Phoneme: 'ɹ', Score: 76 }, { Phoneme: 'l', Score: 12 }] },
+                  ],
+                },
+                // Insertion -> ignored
+                {
+                  Word: 'uh',
+                  Offset: 11_000_000,
+                  Duration: 1_000_000,
+                  AccuracyScore: 10,
+                  ErrorType: 'Insertion',
+                  Phonemes: [{ Phoneme: 'f', AccuracyScore: 5, NBestPhonemes: [{ Phoneme: 'p', Score: 90 }] }],
+                },
+                // Omission -> ignored
+                {
+                  Word: 'folder',
+                  Offset: 12_000_000,
+                  Duration: 0,
+                  AccuracyScore: 0,
+                  ErrorType: 'Omission',
+                  Phonemes: [{ Phoneme: 'f', AccuracyScore: 0, NBestPhonemes: [{ Phoneme: 'p', Score: 90 }] }],
+                },
+                // Function word 'from' with low f->p -> excluded by function word list
+                {
+                  Word: 'from',
+                  Offset: 13_000_000,
+                  Duration: 2_000_000,
+                  AccuracyScore: 40,
+                  ErrorType: 'Mispronunciation',
+                  Phonemes: [{ Phoneme: 'f', AccuracyScore: 15, NBestPhonemes: [{ Phoneme: 'p', Score: 85 }] }],
+                },
+                // Clean content words
+                {
+                  Word: 'seven',
+                  Offset: 15_000_000,
+                  Duration: 4_000_000,
+                  AccuracyScore: 96,
+                  ErrorType: 'None',
+                  Phonemes: [{ Phoneme: 'v', AccuracyScore: 95, NBestPhonemes: [{ Phoneme: 'v', Score: 95 }] }],
+                },
+                {
+                  Word: 'rivers',
+                  Offset: 20_000_000,
+                  Duration: 5_000_000,
+                  AccuracyScore: 92,
+                  ErrorType: 'None',
+                  Phonemes: [{ Phoneme: 'ɹ', AccuracyScore: 55, NBestPhonemes: [{ Phoneme: 'ɹ', Score: 55 }] }],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+  const res = await evaluateFinePronunciation(
+    {
+      key: 'k',
+      region: 'koreacentral',
+      userWav: wav,
+      segments: segs,
+      spokenIndices: [0],
+      rawTimings: new Map([[0, { start: 0, end: 4.5, fallback: false }]]),
+      misreadItems: [],
+      modelPronRef: ref,
+      retryDelayMs: 0,
+    },
+    mockFetch as typeof fetch,
+  );
+  assertExists(res);
+  assertEquals(res.findings.length, 1);
+  assertEquals(res.findings[0].word, 'Verify');
+  assertEquals(res.findings[0].rule, 'v_to_b');
+  assertEquals(res.findings[0].severity, 'high');
+});
+
+Deno.test('fine_pron: the_before_vowel requires vowel phoneme + ref tv=i, skips j-glide and missing ref', async () => {
+  const segs = [{ index: 0, text: 'Check the apple and the unit today.', start_sec: 0, end_sec: 4.0 }];
+  const wav = makeSegmentedSpeechWav(4.0);
+  const makeAz = () =>
+    new Response(
+      JSON.stringify({
+        NBest: [
+          {
+            AccuracyScore: 92,
+            Words: [
+              { Word: 'Check', Offset: 1_000_000, Duration: 3_000_000, AccuracyScore: 98, ErrorType: 'None', Phonemes: [{ Phoneme: 'tʃ', AccuracyScore: 98 }] },
+              // 'the' before 'apple' pronounced ə -> should flag ONLY when ref tv='i'
+              {
+                Word: 'the',
+                Offset: 4_000_000,
+                Duration: 2_000_000,
+                AccuracyScore: 80,
+                ErrorType: 'None',
+                Phonemes: [
+                  { Phoneme: 'ð', AccuracyScore: 80, NBestPhonemes: [{ Phoneme: 'ð', Score: 80 }] },
+                  { Phoneme: 'ə', AccuracyScore: 50, NBestPhonemes: [{ Phoneme: 'ə', Score: 50 }] },
+                ],
+              },
+              { Word: 'apple', Offset: 6_000_000, Duration: 3_000_000, AccuracyScore: 96, ErrorType: 'None', Phonemes: [{ Phoneme: 'æ', AccuracyScore: 96 }] },
+              { Word: 'and', Offset: 9_000_000, Duration: 2_000_000, AccuracyScore: 95, ErrorType: 'None', Phonemes: [{ Phoneme: 'æ', AccuracyScore: 95 }] },
+              // 'the' before 'unit' (starts with glide j!) -> MUST NOT flag even with ə!
+              {
+                Word: 'the',
+                Offset: 11_000_000,
+                Duration: 2_000_000,
+                AccuracyScore: 92,
+                ErrorType: 'None',
+                Phonemes: [
+                  { Phoneme: 'ð', AccuracyScore: 92 },
+                  { Phoneme: 'ə', AccuracyScore: 92 },
+                ],
+              },
+              { Word: 'unit', Offset: 13_000_000, Duration: 3_000_000, AccuracyScore: 97, ErrorType: 'None', Phonemes: [{ Phoneme: 'j', AccuracyScore: 97 }, { Phoneme: 'u', AccuracyScore: 97 }] },
+              { Word: 'today', Offset: 16_000_000, Duration: 3_000_000, AccuracyScore: 96, ErrorType: 'None', Phonemes: [{ Phoneme: 't', AccuracyScore: 96 }] },
+            ],
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+
+  // With ref tv='i' at 0:1 and 0:4
+  const withRef = await evaluateFinePronunciation(
+    {
+      key: 'k',
+      region: 'koreacentral',
+      userWav: wav,
+      segments: segs,
+      spokenIndices: [0],
+      rawTimings: new Map([[0, { start: 0, end: 4.0, fallback: false }]]),
+      misreadItems: [],
+      modelPronRef: { v: 1, src: 'm.wav', words: { '0:1': { a: 94, tv: 'i' }, '0:4': { a: 94, tv: 'i' } } },
+      retryDelayMs: 0,
+    },
+    (() => Promise.resolve(makeAz())) as typeof fetch,
+  );
+  assertExists(withRef);
+  assertEquals(withRef.findings.length, 1);
+  assertEquals(withRef.findings[0].pos, 1);
+  assertEquals(withRef.findings[0].rule, 'the_before_vowel');
+
+  // Without ref -> the rule MUST be disabled
+  const noRef = await evaluateFinePronunciation(
+    {
+      key: 'k',
+      region: 'koreacentral',
+      userWav: wav,
+      segments: segs,
+      spokenIndices: [0],
+      rawTimings: new Map([[0, { start: 0, end: 4.0, fallback: false }]]),
+      misreadItems: [],
+      modelPronRef: null,
+      retryDelayMs: 0,
+    },
+    (() => Promise.resolve(makeAz())) as typeof fetch,
+  );
+  assertExists(noRef);
+  assertEquals(noRef.findings.length, 0);
+});
+
+Deno.test('fine_pron: reference suppression & misread_items exclusion', async () => {
+  const segs = [{ index: 0, text: 'Fresh velvet ribbon.', start_sec: 0, end_sec: 3.0 }];
+  const wav = makeSegmentedSpeechWav(3.0);
+  const mockFetch = () =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          NBest: [
+            {
+              AccuracyScore: 70,
+              Words: [
+                {
+                  Word: 'Fresh',
+                  Offset: 1_000_000,
+                  Duration: 4_000_000,
+                  AccuracyScore: 45,
+                  ErrorType: 'Mispronunciation',
+                  Phonemes: [{ Phoneme: 'f', AccuracyScore: 20, NBestPhonemes: [{ Phoneme: 'p', Score: 88 }] }],
+                },
+                {
+                  Word: 'velvet',
+                  Offset: 5_000_000,
+                  Duration: 4_000_000,
+                  AccuracyScore: 55,
+                  ErrorType: 'Mispronunciation',
+                  Phonemes: [{ Phoneme: 'v', AccuracyScore: 22, NBestPhonemes: [{ Phoneme: 'b', Score: 90 }] }],
+                },
+                {
+                  Word: 'ribbon',
+                  Offset: 9_000_000,
+                  Duration: 4_000_000,
+                  AccuracyScore: 50,
+                  ErrorType: 'Mispronunciation',
+                  Phonemes: [{ Phoneme: 'ɹ', AccuracyScore: 15, NBestPhonemes: [{ Phoneme: 'l', Score: 91 }] }],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+  // 'Fresh' (0:0) suppressed by ref f=['f_to_p'], 'velvet' (0:1) excluded by misread_items -> ONLY 'ribbon' remains!
+  const res = await evaluateFinePronunciation(
+    {
+      key: 'k',
+      region: 'koreacentral',
+      userWav: wav,
+      segments: segs,
+      spokenIndices: [0],
+      rawTimings: new Map([[0, { start: 0, end: 3.0, fallback: false }]]),
+      misreadItems: [{ segment_index: 0, expected: 'velvet', heard: 'basket', kind: 'sub' }],
+      modelPronRef: { v: 1, src: 'm.wav', words: { '0:0': { a: 72, f: ['f_to_p'] } } },
+      retryDelayMs: 0,
+    },
+    mockFetch as typeof fetch,
+  );
+  assertExists(res);
+  assertEquals(res.findings.length, 1);
+  assertEquals(res.findings[0].word, 'ribbon');
+});
+
+Deno.test('fine_pron: merge caps (2/seg, 6 added, 12 total), Gemini dedup, integrated scoring, and clean Korean strings', () => {
+  const baseRubric = SAMPLE_RUBRIC_EN.criteria.map((c) => ({
+    key: c.key,
+    label: c.label,
+    grade: 'S' as const,
+    score: c.max_score,
+    max_score: c.max_score,
+    similarity_pct: 96,
+    summary: '또렷함',
+  }));
+  const baseEval = {
+    totalScore: 96,
+    rubric: baseRubric,
+    feedback: {
+      verdict: 'ok',
+      content: { acc: 1 },
+      sentence_alignments: [
+        { segment_index: 0, spoken: true, quality: 'good', user_start_sec: 0, user_end_sec: 4 },
+        { segment_index: 1, spoken: true, quality: 'good', user_start_sec: 4, user_end_sec: 8 },
+        { segment_index: 2, spoken: true, quality: 'good', user_start_sec: 8, user_end_sec: 12 },
+        { segment_index: 3, spoken: true, quality: 'good', user_start_sec: 12, user_end_sec: 16 },
+      ],
+      phrase_issues: [
+        // Gemini already commented on 'folder' in seg 0 -> must dedup!
+        { segment_index: 0, phrase: 'orange folder', category: 'pronunciation', severity: 'medium', issue: '발음 약함', tip: '또렷하게', user_start_sec: 1, user_end_sec: 2 },
+        { segment_index: 0, phrase: 'tone issue', category: 'tone', severity: 'low', issue: '톤 낮음', tip: '밝게', user_start_sec: 2, user_end_sec: 3 },
+      ],
+    },
+  };
+
+  // 1) Zero findings -> score untouched
+  const zeroOut = applyFinePron(baseEval, { findings: [], evaluatedContentWords: 10, chunks: 1, ms: 900, usedRef: true }, SAMPLE_RUBRIC_EN);
+  assertEquals(zeroOut.totalScore, 96);
+  assertEquals(zeroOut.rubric[0].similarity_pct, 96);
+
+  // 2) Multiple findings across 4 segments: seg 0 has 3 findings (1 dup 'folder' + 2 kept), seg 1 has 3 (cap 2), seg 2 has 2, seg 3 has 2 -> added capped at 6!
+  const findings = [
+    { segment_index: 0, pos: 0, word: 'folder', rule: 'f_to_p' as const, severity: 'high' as const, phonemeScore: 10, wordScore: 40, user_start_sec: 1.0, user_end_sec: 1.5 },
+    { segment_index: 0, pos: 1, word: 'velvet', rule: 'v_to_b' as const, severity: 'high' as const, phonemeScore: 15, wordScore: 55, user_start_sec: 1.6, user_end_sec: 2.0 },
+    { segment_index: 0, pos: 2, word: 'river', rule: 'r_to_l' as const, severity: 'high' as const, phonemeScore: 18, wordScore: 50, user_start_sec: 2.1, user_end_sec: 2.5 },
+    { segment_index: 0, pos: 3, word: 'lemon', rule: 'l_to_r' as const, severity: 'medium' as const, phonemeScore: 40, wordScore: 70, user_start_sec: 2.6, user_end_sec: 3.0 },
+    { segment_index: 1, pos: 0, word: 'think', rule: 'th_to_s' as const, severity: 'high' as const, phonemeScore: 20, wordScore: 50, user_start_sec: 4.5, user_end_sec: 5.0 },
+    { segment_index: 1, pos: 1, word: 'zebra', rule: 'z_to_dj' as const, severity: 'high' as const, phonemeScore: 22, wordScore: 55, user_start_sec: 5.1, user_end_sec: 5.5 },
+    { segment_index: 1, pos: 2, word: 'sugar', rule: 'sh_to_s' as const, severity: 'medium' as const, phonemeScore: 45, wordScore: 70, user_start_sec: 5.6, user_end_sec: 6.0 },
+    { segment_index: 2, pos: 0, word: 'the', rule: 'the_before_vowel' as const, severity: 'medium' as const, phonemeScore: 40, wordScore: 80, user_start_sec: 8.5, user_end_sec: 8.8 },
+    { segment_index: 2, pos: 1, word: 'garden', rule: 'er_to_l' as const, severity: 'medium' as const, phonemeScore: 42, wordScore: 68, user_start_sec: 9.0, user_end_sec: 9.5 },
+    { segment_index: 3, pos: 0, word: 'blanket', rule: 'mumble' as const, severity: 'medium' as const, phonemeScore: 30, wordScore: 30, user_start_sec: 12.5, user_end_sec: 13.0 },
+  ];
+  const merged = applyFinePron(baseEval, { findings, evaluatedContentWords: 10, chunks: 1, ms: 1200, usedRef: true }, SAMPLE_RUBRIC_EN);
+  const issues = merged.feedback.phrase_issues as Array<{ segment_index: number; phrase: string; issue: string; tip: string }>;
+  // 2 existing + max 6 added = 8 total (<= 12)
+  assertEquals(issues.length, 8);
+  // 'folder' was NOT duplicated
+  assertEquals(issues.filter((x) => x.phrase === 'folder').length, 0);
+  // Fine cap capped at 30 penalty -> pron_sim = 70, score = 14 (was 20), totalScore drops by 6 (from 100-ish delivery sum: 14+20+20+20+10+10 = 94)
+  assertEquals(merged.rubric[0].similarity_pct, 70);
+  assertEquals(merged.rubric[0].grade, 'B');
+  assertEquals(merged.totalScore, 94);
+
+  // Zero provider name or raw IPA in any user-facing string!
+  const forbiddenRe = /azure|[ɹðθʃʒŋəʌɪʊɝɚ]/i;
+  assertEquals(forbiddenRe.test(merged.rubric[0].summary), false);
+  for (const iss of issues) {
+    assertEquals(forbiddenRe.test(iss.issue), false);
+    assertEquals(forbiddenRe.test(iss.tip), false);
+  }
+});
+
+Deno.test('fine_pron: chunking (<=26s single, >26s silence-snap no padding, 0.15s boundary guard, fallback skip)', async () => {
+  // 1) <=26s -> single chunk without slicing
+  const shortWav = makeSegmentedSpeechWav(18.0);
+  const shortParsed = parsePcm16Mono16kWav(shortWav)!;
+  const shortSegs = [
+    { index: 0, text: 'Alpha beta.', start_sec: 0, end_sec: 8 },
+    { index: 1, text: 'Gamma delta.', start_sec: 8, end_sec: 18 },
+  ];
+  const shortPlans = planUserAudioChunks(shortWav, shortParsed, shortSegs, new Map());
+  assertEquals(shortPlans.length, 1);
+  assertEquals(shortPlans[0].isSlicedStart, false);
+  assertEquals(shortPlans[0].isSlicedEnd, false);
+
+  // 2) >26s (34s) with silence ONLY at 18.0-18.6s -> must cut inside [18.0, 18.6] with zero padding
+  const longWav = makeSegmentedSpeechWav(34.0, [[18.0, 18.6]]);
+  const longParsed = parsePcm16Mono16kWav(longWav)!;
+  const longSegs = [
+    { index: 0, text: 'First sentence.', start_sec: 0, end_sec: 18 },
+    { index: 1, text: 'Second sentence.', start_sec: 18.5, end_sec: 34 },
+  ];
+  const rawTimings = new Map([
+    [0, { start: 0.2, end: 18.1, fallback: false }],
+    [1, { start: 18.5, end: 33.8, fallback: false }],
+  ]);
+  const longPlans = planUserAudioChunks(longWav, longParsed, longSegs, rawTimings);
+  assertEquals(longPlans.length, 2);
+  assertEquals(longPlans[0].startSec, 0);
+  assertEquals(longPlans[0].endSec >= 18.0 && longPlans[0].endSec <= 18.6, true);
+  assertEquals(longPlans[1].startSec, longPlans[0].endSec); // zero padding overlap!
+  assertEquals(longPlans[1].endSec, 34);
+
+  // 3) Fallback timing present on >26s -> skip Azure completely
+  const fbPlans = planUserAudioChunks(
+    longWav,
+    longParsed,
+    longSegs,
+    new Map([
+      [0, { start: 0, end: 17, fallback: true }],
+      [1, { start: 17, end: 34, fallback: false }],
+    ]),
+  );
+  assertEquals(fbPlans.length, 0);
+
+  // 4) Boundary guard: word within 0.15s of internal cut is ignored; max concurrency === 1
+  let active = 0;
+  let maxConcurrent = 0;
+  const mockFetch = async () => {
+    active++;
+    if (active > maxConcurrent) maxConcurrent = active;
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    return new Response(
+      JSON.stringify({
+        NBest: [
+          {
+            AccuracyScore: 80,
+            Words: [
+              // 0.05s from start of chunk 2 -> must be ignored on sliced chunk 2!
+              {
+                Word: 'Second',
+                Offset: 500_000,
+                Duration: 1_500_000,
+                AccuracyScore: 40,
+                ErrorType: 'Mispronunciation',
+                Phonemes: [{ Phoneme: 'f', AccuracyScore: 10, NBestPhonemes: [{ Phoneme: 'p', Score: 90 }] }],
+              },
+              {
+                Word: 'First',
+                Offset: 5_000_000,
+                Duration: 3_000_000,
+                AccuracyScore: 50,
+                ErrorType: 'Mispronunciation',
+                Phonemes: [{ Phoneme: 'f', AccuracyScore: 12, NBestPhonemes: [{ Phoneme: 'p', Score: 92 }] }],
+              },
+            ],
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  };
+  const res = await evaluateFinePronunciation(
+    {
+      key: 'k',
+      region: 'koreacentral',
+      userWav: longWav,
+      segments: longSegs,
+      spokenIndices: [0, 1],
+      rawTimings,
+      misreadItems: [],
+      modelPronRef: null,
+      retryDelayMs: 0,
+    },
+    mockFetch as typeof fetch,
+  );
+  assertExists(res);
+  assertEquals(res.chunks, 2);
+  assertEquals(maxConcurrent, 1);
+  // Chunk 1 ('First' at 0.5s, non-sliced start) kept; Chunk 2 ('Second' at 0.05s from sliced start) guarded out!
+  assertEquals(res.findings.length, 1);
+  assertEquals(res.findings[0].word, 'First');
+});
+
+Deno.test('fine_pron: fail-open on missing key, ko, 48kHz WAV, double 429, timeout, 500 + strips _pron_ref', async () => {
+  const segs = [{ index: 0, text: 'Fresh apple.', start_sec: 0, end_sec: 2.0 }];
+  const wav16 = makeSegmentedSpeechWav(2.0, [], 16000);
+  const wav48 = makeSegmentedSpeechWav(2.0, [], 48000);
+  const timings = new Map([[0, { start: 0, end: 2.0, fallback: false }]]);
+
+  // Missing key -> null
+  assertEquals(
+    await evaluateFinePronunciation({ key: '', region: 'r', userWav: wav16, segments: segs, spokenIndices: [0], rawTimings: timings, misreadItems: [] }),
+    null,
+  );
+  // 48kHz WAV -> null
+  assertEquals(
+    await evaluateFinePronunciation({ key: 'k', region: 'r', userWav: wav48, segments: segs, spokenIndices: [0], rawTimings: timings, misreadItems: [] }),
+    null,
+  );
+  // Double 429 -> retries once then null
+  let calls429 = 0;
+  const res429 = await evaluateFinePronunciation(
+    { key: 'k', region: 'r', userWav: wav16, segments: segs, spokenIndices: [0], rawTimings: timings, misreadItems: [], retryDelayMs: 0 },
+    (() => {
+      calls429++;
+      return Promise.resolve(new Response('rate limited', { status: 429 }));
+    }) as typeof fetch,
+  );
+  assertEquals(calls429, 2);
+  assertEquals(res429, null);
+
+  // HTTP 500 -> null
+  const res500 = await evaluateFinePronunciation(
+    { key: 'k', region: 'r', userWav: wav16, segments: segs, spokenIndices: [0], rawTimings: timings, misreadItems: [], retryDelayMs: 0 },
+    (() => Promise.resolve(new Response('err', { status: 500 }))) as typeof fetch,
+  );
+  assertEquals(res500, null);
+
+  // Timeout -> null
+  const resTimeout = await evaluateFinePronunciation(
+    { key: 'k', region: 'r', userWav: wav16, segments: segs, spokenIndices: [0], rawTimings: timings, misreadItems: [], chunkTimeoutMs: 20, retryDelayMs: 0 },
+    ((_u: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      })) as typeof fetch,
+  );
+  assertEquals(resTimeout, null);
+
+  // buildModelPronRef builds compact ref & GET /scripts strips _pron_ref while PATCH preserves it
+  const built = await buildModelPronRef(
+    {
+      key: 'k',
+      region: 'r',
+      modelWav: wav16,
+      modelWavPath: 'models/m.wav',
+      segments: segs,
+      retryDelayMs: 0,
+    },
+    (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            NBest: [
+              {
+                Words: [
+                  { Word: 'Fresh', AccuracyScore: 95, ErrorType: 'None', Phonemes: [{ Phoneme: 'f', AccuracyScore: 95 }] },
+                  { Word: 'apple', AccuracyScore: 96, ErrorType: 'None', Phonemes: [{ Phoneme: 'æ', AccuracyScore: 96 }] },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )) as typeof fetch,
+  );
+  assertExists(built);
+  assertEquals(built.ref.v, 1);
+  assertEquals(built.ref.src, 'models/m.wav');
+  assertEquals(built.preSuppressionFlagCount, 0);
+
+  // Verify GET /scripts strips _pron_ref and PATCH /scripts/:id preserves _pron_ref
+  const { store } = createMemoryStore();
+  const sRow = await store.getScript('10000000-0000-4000-8000-000000000001');
+  await store.updateScript(sRow.id, { model_metrics: { durationSec: 3.2, _pron_ref: built.ref } });
+  const secret = 'test-secret-pron-ref';
+  const { token } = await signToken(secret, 30);
+  const handler = createHandler({
+    store,
+    env: { PA_ACCESS_PIN: 'AlphaBravo99', PA_TOKEN_SECRET: secret },
+  });
+  const listRes = await handler(new Request('https://fn.test/scripts', { headers: { Authorization: `Bearer ${token}` } }));
+  const listBody = await listRes.json();
+  assertEquals('_pron_ref' in (listBody.scripts[0].model_metrics ?? {}), false);
+
+  const patchRes = await handler(
+    new Request(`https://fn.test/scripts/${sRow.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model_metrics: { durationSec: 3.5 } }),
+    }),
+  );
+  assertEquals(patchRes.status, 200);
+  const savedAfterPatch = await store.getScript(sRow.id);
+  assertEquals(savedAfterPatch.model_metrics._pron_ref?.v, 1);
 });
