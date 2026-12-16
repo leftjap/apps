@@ -99,5 +99,10 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('script-play-hint'), false);
     assert.equal(content.includes('잠깐 끊기'), false);
     assert.equal(content.includes('100점 기준'), false);
+    assert.equal(content.includes('loading-cat.webp'), true);
+    assert.equal(content.includes('radar-svg'), true);
+    assert.equal(content.includes('pbtn--mini'), true);
+    assert.equal(content.includes('핵심 개선 TOP'), false);
+    assert.equal(existsSync(join(ROOT, 'dist', 'loading-cat.webp')), true, 'dist/loading-cat.webp must exist');
   });
 });

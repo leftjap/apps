@@ -710,8 +710,9 @@ export function detectSpeechIslands(env, winStartSec = 0, winEndSec = Infinity) 
   winSlice.sort((a, b) => a - b);
   const speechDb = percentileSorted(winSlice, 0.9);
   const snrDb = speechDb - floorDb;
-  const onThr = floorDb + Math.max(6, 0.3 * snrDb);
-  const offThr = onThr - 3;
+  // Clamp threshold to at least speechDb - 20dB so soft breaths/room hiss never glue sentences together
+  const onThr = Math.max(floorDb + Math.max(6, 0.3 * snrDb), speechDb - 20);
+  const offThr = onThr - 4;
 
   // Hysteresis segmentation
   const raw = [];
@@ -746,9 +747,9 @@ export function detectSpeechIslands(env, winStartSec = 0, winEndSec = Infinity) 
   const minFrames = hopSec >= 0.04 ? 2 : Math.max(1, Math.round(0.08 / hopSec));
   const kept = merged.filter((seg) => seg.e - seg.s >= minFrames);
 
-  // Pull onset back up to 150ms while db > floorDb + 4 (preserves soft fricatives)
+  // Pull onset back up to 150ms while db > pullThr (preserves soft fricatives without grabbing breath noise)
   const maxPull = Math.max(1, Math.round(0.15 / hopSec));
-  const pullThr = floorDb + 4;
+  const pullThr = Math.max(floorDb + 4, speechDb - 28);
   for (let k = 0; k < kept.length; k++) {
     const minStart = k > 0 ? kept[k - 1].e : i0;
     const targetMin = Math.max(minStart, kept[k].s - maxPull);
@@ -853,28 +854,41 @@ export function alignSentenceBounds(modelEnv, userEnv, segInputs) {
   const results = new Map();
   let prevRefOffset = 0;
 
-  // Model bounds (per segment)
+  // 1) Model bounds (per segment — skip ±0.15s overlap bleed from previous sentence!)
   for (const item of segInputs) {
     const mS = Math.max(0, Number(item.mStart) || 0);
     const mE = Math.max(mS + 0.1, Number(item.mEnd) || mS + 1);
-    let refOnset = mS;
+    const searchStart = prevRefOffset > 0 && prevRefOffset + 0.04 < mE - 0.15
+      ? Math.max(mS, prevRefOffset + 0.04)
+      : mS;
+    let refOnset = searchStart;
     let refOffset = mE;
     if (modelEnv && modelEnv.db?.length) {
-      const det = detectSpeechIslands(modelEnv, mS, mE);
+      const det = detectSpeechIslands(modelEnv, searchStart, mE);
       if (det.islands.length > 0 && det.snrDb >= 10) {
-        refOnset = det.islands[0].start;
+        let firstIdx = 0;
+        // Skip tiny trailing bleed from previous sentence when followed by a clear gap
+        if (
+          det.islands.length > 1 &&
+          det.islands[0].start <= searchStart + 0.04 &&
+          det.islands[0].end - det.islands[0].start < 0.28 &&
+          det.islands[1].start - det.islands[0].end >= 0.18
+        ) {
+          firstIdx = 1;
+        }
+        refOnset = det.islands[firstIdx].start;
         refOffset = det.islands[det.islands.length - 1].end;
       }
     }
     if (refOffset <= refOnset + 0.08) {
-      refOnset = mS;
+      refOnset = searchStart;
       refOffset = mE;
     }
     results.set(item.idx, {
       idx: item.idx,
-      refOnset,
-      refOffset,
-      refPrevOffset: prevRefOffset,
+      refOnset: Number(refOnset.toFixed(3)),
+      refOffset: Number(refOffset.toFixed(3)),
+      refPrevOffset: Number(prevRefOffset.toFixed(3)),
       refDur: Math.max(0.1, refOffset - refOnset),
       refPauses: extractInternalPauses(modelEnv, refOnset, refOffset, 0.25),
       userOnset: item.uStart ?? 0,
@@ -887,89 +901,145 @@ export function alignSentenceBounds(modelEnv, userEnv, segInputs) {
     prevRefOffset = refOffset;
   }
 
-  // User bounds (2-pass monotonic across spoken sentences)
+  // 2) User bounds (Global DP partition over speech islands when M >= K, with monotonic fallback)
   const spokenItems = segInputs.filter((s) => s.spoken);
   const hasUserEnv = Boolean(userEnv && userEnv.db?.length);
   const uMaxDur = hasUserEnv ? userEnv.durationSec : 0;
-  const userOnsets = [];
-  const lowSnrSet = new Set();
+  const globalUserDet = hasUserEnv ? detectSpeechIslands(userEnv, 0, uMaxDur) : null;
+  const allIslands = globalUserDet && globalUserDet.snrDb >= 8 ? globalUserDet.islands : [];
+  const globalOffThr = globalUserDet ? globalUserDet.offThr : -90;
 
-  // Pass 1: Onsets (strictly clamped to [minAllowed, maxAllowed] across all branches)
-  let prevOnset = -0.3;
-  const maxOnsetCap = hasUserEnv ? Math.max(0, uMaxDur - 0.2) : Infinity;
-  for (let k = 0; k < spokenItems.length; k++) {
-    const item = spokenItems[k];
-    const uS = Math.max(0, Number(item.uStart) || 0);
-    const minAllowed = Math.min(maxOnsetCap, Math.max(0, prevOnset + 0.3));
-    let onset = Math.max(minAllowed, Math.min(maxOnsetCap, uS));
-    if (hasUserEnv) {
-      const winL = Math.max(minAllowed, uS - 1.0);
-      const winR = Math.min(uMaxDur, Math.max(winL + 0.2, uS + 1.0));
-      const det = detectSpeechIslands(userEnv, Math.max(0, winL - 0.5), Math.min(uMaxDur, winR + 0.5));
-      if (det.snrDb < 10) {
-        lowSnrSet.add(item.idx);
-        onset = Math.max(minAllowed, Math.min(maxOnsetCap, uS));
-      } else {
-        const cands = det.islands.filter((is) => is.start >= winL && is.start <= winR);
-        if (cands.length > 0) {
-          let best = cands[0];
-          let bestScore = Infinity;
-          for (const c of cands) {
-            const sc = Math.abs(c.start - uS) - 0.6 * Math.min(c.gapBefore, 1.0);
-            if (sc < bestScore) {
-              bestScore = sc;
-              best = c;
+  const K = spokenItems.length;
+  const M = allIslands.length;
+  let dpAssigned = null;
+
+  if (K > 0 && M >= K && M <= 160) {
+    // dp[k][j] = min cost to cover sentences 0..k ending at island j (inclusive)
+    const INF = 1e12;
+    const dp = Array.from({ length: K }, () => new Float64Array(M).fill(INF));
+    const prevEnd = Array.from({ length: K }, () => new Int16Array(M).fill(-1));
+    const startIdx = Array.from({ length: K }, () => new Int16Array(M).fill(-1));
+
+    const spanCost = (k, i, j) => {
+      const item = spokenItems[k];
+      const entry = results.get(item.idx);
+      const refDur = entry ? entry.refDur : Math.max(0.5, (Number(item.uEnd) || 1) - (Number(item.uStart) || 0));
+      const uS = Math.max(0, Number(item.uStart) || 0);
+      const uE = Math.max(uS + 0.2, Number(item.uEnd) || uS + refDur);
+      const st = allIslands[i].start;
+      const en = allIslands[j].end;
+      const dur = en - st;
+
+      // For sentence 0, freely skip leading silence when actual speech starts after Gemini's uStart
+      const startErr = k === 0 && st > uS ? Math.max(0, st - uS - 2.5) : Math.abs(st - uS);
+      const endErr = Math.abs(en - uE);
+      const durErr = Math.abs(dur - refDur);
+      const shortPen = dur < refDur * 0.35 ? (refDur * 0.35 - dur) * 4.0 : 0;
+      const gapReward = 0.85 * Math.min(allIslands[i].gapBefore, 1.0) + 0.85 * Math.min(allIslands[j].gapAfter, 1.0);
+      return startErr * 1.15 + endErr * 1.15 + durErr * 0.65 + shortPen - gapReward;
+    };
+
+    // Base case k = 0: can start at any island i <= M - K (skipping leading non-speech/clicks if needed)
+    for (let j = 0; j <= M - K; j++) {
+      let bestCost = INF;
+      let bestI = 0;
+      for (let i = 0; i <= j; i++) {
+        // Penalize skipping early speech islands before sentence 0 only if they occur after uStart
+        const skipPen = i > 0 ? i * 0.35 : 0;
+        const c = spanCost(0, i, j) + skipPen;
+        if (c < bestCost) {
+          bestCost = c;
+          bestI = i;
+        }
+      }
+      dp[0][j] = bestCost;
+      startIdx[0][j] = bestI;
+    }
+
+    // Transitions k = 1..K-1
+    for (let k = 1; k < K; k++) {
+      for (let j = k; j <= M - (K - k); j++) {
+        let bestCost = INF;
+        let bestI = k;
+        let bestPrevJ = k - 1;
+        for (let i = k; i <= j; i++) {
+          // Allow skipping at most 1 stray click/breath island between sentence k-1 and k
+          for (let pj = Math.max(k - 1, i - 2); pj < i; pj++) {
+            if (dp[k - 1][pj] >= INF * 0.5) continue;
+            const skippedIslands = i - 1 - pj;
+            const skipCost = skippedIslands * 0.9;
+            const c = dp[k - 1][pj] + skipCost + spanCost(k, i, j);
+            if (c < bestCost) {
+              bestCost = c;
+              bestI = i;
+              bestPrevJ = pj;
             }
           }
-          onset = best.start;
-        } else {
-          const trough = findEnergyTroughSec(userEnv, Math.max(winL, uS - 0.6), Math.min(winR, uS + 0.3), det.offThr);
-          onset = trough !== null ? trough : Math.max(winL, uS - 0.1);
         }
-        onset = Math.max(minAllowed, Math.min(maxOnsetCap, onset));
+        dp[k][j] = bestCost;
+        startIdx[k][j] = bestI;
+        prevEnd[k][j] = bestPrevJ;
       }
     }
-    userOnsets.push(onset);
-    prevOnset = onset;
+
+    // Pick best ending island for final sentence K - 1
+    let bestFinalJ = -1;
+    let bestFinalCost = INF;
+    for (let j = K - 1; j < M; j++) {
+      const tailSkipCost = (M - 1 - j) * 0.4;
+      if (dp[K - 1][j] + tailSkipCost < bestFinalCost) {
+        bestFinalCost = dp[K - 1][j] + tailSkipCost;
+        bestFinalJ = j;
+      }
+    }
+
+    if (bestFinalJ >= 0 && bestFinalCost < INF * 0.5) {
+      dpAssigned = new Array(K);
+      let curJ = bestFinalJ;
+      for (let k = K - 1; k >= 0; k--) {
+        const curI = startIdx[k][curJ];
+        dpAssigned[k] = { onset: allIslands[curI].start, offset: allIslands[curJ].end };
+        curJ = prevEnd[k][curJ];
+      }
+    }
   }
 
-  // Pass 2: Offsets (bounded by next sentence onset - 0.05)
   let prevUserOffset = 0;
-  for (let k = 0; k < spokenItems.length; k++) {
-    const item = spokenItems[k];
-    const onset = userOnsets[k];
-    const nextOnset = k + 1 < spokenItems.length ? userOnsets[k + 1] : null;
-    const uE = Math.max(onset + 0.15, Number(item.uEnd) || onset + 1);
-    let offset = uE;
+  const maxOnsetCap = hasUserEnv ? Math.max(0, uMaxDur - 0.2) : Infinity;
 
-    if (hasUserEnv && !lowSnrSet.has(item.idx)) {
-      const ceiling = nextOnset !== null ? Math.max(onset + 0.2, nextOnset - 0.05) : uMaxDur;
-      const winL = Math.max(onset + 0.15, uE - 1.0);
-      const winR = Math.min(uMaxDur, uE + 1.0, ceiling);
-      const det = detectSpeechIslands(userEnv, onset, Math.min(uMaxDur, Math.max(winR, onset + 0.4) + 0.3));
-      const cands = det.islands.filter((is) => is.end >= winL && is.end <= winR);
-      if (cands.length > 0) {
-        let best = cands[0];
-        let bestScore = Infinity;
-        for (const c of cands) {
-          const sc = Math.abs(c.end - uE) - 0.6 * Math.min(c.gapAfter, 1.0);
-          if (sc < bestScore) {
-            bestScore = sc;
-            best = c;
-          }
+  for (let k = 0; k < K; k++) {
+    const item = spokenItems[k];
+    const nextItem = k + 1 < K ? spokenItems[k + 1] : null;
+    const uS = Math.max(0, Number(item.uStart) || 0);
+    const uE = Math.max(uS + 0.2, Number(item.uEnd) || uS + 1);
+    const minAllowed = k === 0 ? 0 : Math.min(maxOnsetCap, prevUserOffset + 0.05);
+
+    let onset;
+    let offset;
+    let lowSnr = false;
+
+    if (dpAssigned && dpAssigned[k]) {
+      onset = Math.max(minAllowed, Math.min(maxOnsetCap, dpAssigned[k].onset));
+      offset = Math.max(onset + 0.15, Math.min(uMaxDur, dpAssigned[k].offset));
+    } else {
+      onset = Math.max(minAllowed, Math.min(maxOnsetCap, uS));
+      if (hasUserEnv) {
+        if (allIslands.length === 0) {
+          lowSnr = true;
+        } else {
+          const trough = findEnergyTroughSec(userEnv, Math.max(minAllowed, uS - 0.8), Math.min(uMaxDur, uS + 0.8), globalOffThr);
+          onset = trough !== null ? trough : Math.max(minAllowed, uS);
+          onset = Math.max(minAllowed, Math.min(maxOnsetCap, onset));
         }
-        offset = best.end;
-      } else {
-        offset = Math.max(onset + 0.2, Math.min(ceiling, uE));
       }
-    } else if (nextOnset !== null) {
-      offset = Math.max(onset + 0.2, Math.min(nextOnset - 0.05, uE));
+      const nextHint = nextItem ? Math.max(onset + 0.3, Number(nextItem.uStart) || uE) : uMaxDur;
+      offset = nextItem ? Math.max(onset + 0.2, Math.min(nextHint - 0.05, uE)) : Math.max(onset + 0.2, Math.min(uMaxDur || uE, uE));
     }
 
     const entry = results.get(item.idx);
     const userDur = Math.max(0.1, offset - onset);
     const ratio = entry.refDur > 0 ? userDur / entry.refDur : 1;
-    const lowConf = lowSnrSet.has(item.idx) || ratio < 0.5 || ratio > 2.0;
+    const lowConf = lowSnr || ratio < 0.45 || ratio > 2.2;
 
     entry.userOnset = Number(onset.toFixed(3));
     entry.userOffset = Number(offset.toFixed(3));

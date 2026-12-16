@@ -27,5 +27,6 @@ mkdirSync(here('dist'), { recursive: true });
 writeFileSync(here('dist/index.html'), page);
 writeFileSync(here('dist/404.html'), page);
 copyFileSync(here('src/manifest.webmanifest'), here('dist/manifest.webmanifest'));
+copyFileSync(here('src/loading-cat.webp'), here('dist/loading-cat.webp'));
 
 console.log(`dist/index.html ${Buffer.byteLength(page)} bytes (syntax verified)`);

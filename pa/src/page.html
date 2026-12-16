@@ -174,23 +174,22 @@
       <div class="result-body">
         <!-- Loading & Upload Error Stage -->
         <div id="eval-loading-stage" class="card eval-loading" aria-busy="true">
-          <div class="scan-stage" aria-hidden="true">
-            <div class="scan-lane">
-              <span class="wave-label">기준</span>
-              <span id="scan-wave-model" class="v3-wave is-full is-model"></span>
+          <div class="cat-loader" aria-hidden="true">
+            <span class="cat-ring cat-ring-1"></span>
+            <span class="cat-ring cat-ring-2"></span>
+            <div class="cat-portrait-wrap">
+              <img class="cat-portrait" src="loading-cat.webp" alt="" width="132" height="132" decoding="async">
             </div>
-            <div class="scan-lane is-mine">
-              <span class="wave-label">내 녹음</span>
-              <span id="scan-wave-mine" class="v3-wave is-full is-mine"></span>
-            </div>
-            <i class="scan-beam"></i>
+            <span class="cat-eq-badge"><i></i><i></i><i></i></span>
           </div>
-          <p id="load-title" class="load-title" role="status">녹음한 구간을 기준 보이스와 비교하고 있어요</p>
-          <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 5~15초</p>
+          <div class="load-copy">
+            <p id="load-title" class="load-title" role="status">기준 보이스와 꼼꼼히 비교하고 있어요</p>
+            <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 6–12초</p>
+          </div>
           <ol id="load-steps" class="load-steps">
-            <li data-step="upload" class="is-active" aria-current="step">녹음 파일 정리 및 업로드</li>
-            <li data-step="acoustic" class="is-pending">속도·끊어읽기·성량 파형 비교</li>
-            <li data-step="ai" class="is-pending">AI 발음·억양·강세·톤 정밀 채점</li>
+            <li data-step="upload" class="is-active" aria-current="step">업로드</li>
+            <li data-step="acoustic" class="is-pending">파형 비교</li>
+            <li data-step="ai" class="is-pending">AI 정밀 채점</li>
           </ol>
 
           <!-- Upload/Eval Failure Recovery (only shown on error) -->
@@ -203,7 +202,7 @@
           </div>
 
           <section id="acoustic-preview" class="acoustic-preview" aria-labelledby="ap-title" hidden>
-            <h2 id="ap-title" class="ap-title">먼저 확인된 기본 비교</h2>
+            <h2 id="ap-title" class="sr-only">기본 비교 미리보기</h2>
             <dl id="ap-grid" class="ap-grid"></dl>
           </section>
         </div>

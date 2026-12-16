@@ -1507,11 +1507,6 @@ function setLoadingSteps(step) {
 }
 
 function renderLoadingStageVisuals(script, userMetrics) {
-  const mBars = sliceWaveBarsFromMetrics(script?.model_metrics, 0, Number(script?.model_duration_sec || 0), 44);
-  const uBars = sliceWaveBarsFromMetrics(userMetrics, 0, Number(userMetrics?.durationSec || 0), 44);
-  $('scan-wave-model').innerHTML = buildV3WaveBarsHtml(mBars, 44, false);
-  $('scan-wave-mine').innerHTML = buildV3WaveBarsHtml(uBars, 44, false);
-
   const preview = $('acoustic-preview');
   const grid = $('ap-grid');
   if (!userMetrics) {
@@ -1756,24 +1751,70 @@ function startPollingAttempt(attemptId) {
   state.pollTimer = setTimeout(poll, 1200);
 }
 
-// ---------- V3 Completed Analysis Renderer ----------
-function normalizePriorityItem(p, issues, segments) {
-  const validIdx = (raw) => {
-    const idx = Number(raw);
-    return Number.isInteger(idx) && idx >= 0 && idx < segments.length ? idx : null;
+// ---------- V7 Completed Analysis Renderer (Compact 7-Factor Radar + Onset-Aligned 1:1 Compare) ----------
+function buildSevenFactorRadarSvg(factors) {
+  const n = factors.length;
+  if (!n) return '';
+  const cx = 140;
+  const cy = 110;
+  const maxR = 66;
+  const angleOf = (i) => -Math.PI / 2 + (2 * Math.PI * i) / n;
+  const pt = (i, frac) => {
+    const a = angleOf(i);
+    return [cx + Math.cos(a) * maxR * frac, cy + Math.sin(a) * maxR * frac];
   };
-  if (p && typeof p === 'object') {
-    return { text: String(p.text || '').trim(), segmentIdx: validIdx(p.segment_index) };
-  }
-  const text = String(p || '').trim();
-  const lower = text.toLowerCase();
-  for (const iss of issues) {
-    const idx = validIdx(iss.segment_index);
-    if (idx === null) continue;
-    const catName = CATEGORY_META[iss.category]?.name || '';
-    if (catName && lower.includes(catName)) return { text, segmentIdx: idx };
-  }
-  return { text, segmentIdx: null };
+  const ringPts = (frac) =>
+    factors.map((_, i) => pt(i, frac).map((v) => v.toFixed(1)).join(',')).join(' ');
+
+  const spokes = factors
+    .map((_, i) => {
+      const [x, y] = pt(i, 1);
+      return `<line class="radar-spoke" x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}"/>`;
+    })
+    .join('');
+
+  const dataCoords = factors.map((f, i) => pt(i, Math.max(0.16, Math.min(1, f.sim / 100))));
+  const polyPts = dataCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+
+  const dots = factors
+    .map((f, i) => {
+      const [x, y] = dataCoords[i];
+      const halo = f.level === 'low' ? `<circle class="radar-halo" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="7"/>` : '';
+      return `${halo}<circle class="radar-dot is-${f.level}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${f.level === 'low' ? '4.2' : '3.4'}"/>`;
+    })
+    .join('');
+
+  const labels = factors
+    .map((f, i) => {
+      const a = angleOf(i);
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const rx = cx + cos * (maxR + 22);
+      const ry = cy + sin * (maxR + 18) + (sin > 0.6 ? 5 : sin < -0.6 ? -3 : 0);
+      const anchor = Math.abs(cos) < 0.18 ? 'middle' : cos > 0 ? 'start' : 'end';
+      const weakCls = f.level === 'low' ? ' is-low' : f.level === 'good' ? ' is-good' : '';
+      return `
+        <text class="radar-lbl${weakCls}" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" text-anchor="${anchor}">
+          <tspan x="${rx.toFixed(1)}" dy="-3">${escapeHtml(f.name)}</tspan>
+          <tspan class="radar-pct" x="${rx.toFixed(1)}" dy="12">${f.sim}%</tspan>
+        </text>
+      `;
+    })
+    .join('');
+
+  return `
+    <svg class="radar-svg" viewBox="0 0 280 218" role="img" aria-label="세부 7요소 기준 보이스 대비 유사도 레이더 차트">
+      <polygon class="radar-ring is-outer" points="${ringPts(1)}"/>
+      <polygon class="radar-ring" points="${ringPts(0.7)}"/>
+      <polygon class="radar-ring" points="${ringPts(0.4)}"/>
+      ${spokes}
+      <g class="radar-shape">
+        <polygon class="radar-fill" points="${polyPts}"/>
+        ${dots}
+      </g>
+      ${labels}
+    </svg>
+  `;
 }
 
 function formatRangeBadgeText(spokenIndices, totalCount, isPartial) {
@@ -1829,7 +1870,6 @@ function renderCompletedResult(attempt, script) {
   const targetScore = Number(rubricMeta.target_score || 90);
   const fb = attempt.feedback || {};
   const rubricItems = Array.isArray(attempt.rubric) ? attempt.rubric : [];
-  const rawPriorities = Array.isArray(fb.top_priorities) ? fb.top_priorities.slice(0, 3) : [];
   const issues = Array.isArray(fb.phrase_issues) ? fb.phrase_issues : [];
   const misreads = Array.isArray(fb.misreads)
     ? fb.misreads
@@ -2011,42 +2051,17 @@ function renderCompletedResult(attempt, script) {
   const goalBtnHtml = !isAcousticOnly
     ? `<button id="btn-edit-target" type="button" class="inline-link-btn">목표 ${targetScore}점</button>`
     : '';
-  const metaParts = [deltaTextHtml, goalBtnHtml, `<span>오늘 ${todayCount}회차</span>`].filter(Boolean);
-
-  // TOP 3 Priorities
-  const priorities = rawPriorities.map((p) => normalizePriorityItem(p, issues, segments)).filter((p) => p.text);
-  const top3Html = priorities.length
-    ? `
-      <div class="hero-top3">
-        <h3 class="v3-eyebrow">핵심 개선 TOP ${priorities.length}</h3>
-        <ol>
-          ${priorities
-            .map(
-              (p, i) => `
-            <li>
-              <button class="jump-btn" type="button" data-jump-seg="${p.segmentIdx !== null ? p.segmentIdx : ''}">
-                <span class="jump-rank">${i + 1}</span>
-                <span class="jump-text">${escapeHtml(p.text)}${p.segmentIdx !== null ? `<small>문장 ${p.segmentIdx + 1}</small>` : ''}</span>
-                ${p.segmentIdx !== null ? '<span class="jump-go" aria-hidden="true">→</span>' : ''}
-              </button>
-            </li>
-          `,
-            )
-            .join('')}
-        </ol>
-      </div>
-    `
-    : '';
+  const scaleHintHtml = !isAcousticOnly ? '<span>최저 70</span>' : '';
+  const metaParts = [deltaTextHtml, goalBtnHtml, scaleHintHtml, `<span>오늘 ${todayCount}회차</span>`].filter(Boolean);
 
   const misreadHtml = misreads.length
-    ? `<div class="misread-box"><strong>읽은 구간 내 오독·누락:</strong> ${misreads.map(escapeHtml).join(', ')}</div>`
+    ? `<div class="misread-box"><strong>오독·누락:</strong> ${misreads.map(escapeHtml).join(' · ')}</div>`
     : '';
 
-  // ② 7요소 유사도 행 (6 공식 + 1 성량 음향 측정 — 빈칸 0%)
+  // ② 7요소 컴팩트 레이더 + 원탭 요약 데이터 (6 공식 + 1 성량 음향 측정)
   const rubricByKey = new Map(rubricItems.map((r) => [r.key, r]));
   const sixKeys = ['pronunciation', 'intonation', 'stress', 'pause', 'tone', 'speed'];
-  const simRowsHtml = [];
-  let rowIdx = 0;
+  const factors = [];
 
   for (const key of sixKeys) {
     const meta = CATEGORY_META[key];
@@ -2055,56 +2070,84 @@ function renderCompletedResult(attempt, script) {
       const sim = Number.isFinite(Number(item.similarity_pct))
         ? Math.max(0, Math.min(100, Math.round(Number(item.similarity_pct))))
         : Math.round((Number(item.score) / Math.max(1, Number(item.max_score))) * 100);
-      const lvl = simToLevel(sim);
       let why = item.summary || '';
       if (key === 'speed' && rangeSpeedRatioPct !== null) {
-        why = `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)}) · ${why}`;
+        why = `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)})${why ? ` · ${why}` : ''}`;
       }
-      simRowsHtml.push(`
-        <li class="sim-row" data-level="${lvl}" style="--stagger:${rowIdx * 40}ms">
-          <span class="sim-name">${escapeHtml(meta.name)}<small>${escapeHtml(meta.sub)}</small></span>
-          <span class="sim-grade">${escapeHtml(item.grade)}</span>
-          <span class="sim-score">${Number(item.score)}<small>/${Number(item.max_score)}</small></span>
-          <span class="sim-bar"><i style="--sim-ratio:${(sim / 100).toFixed(3)}"></i></span>
-          <span class="sim-pct">${sim}%</span>
-          <p class="sim-why">${escapeHtml(why)}</p>
-        </li>
-      `);
-      rowIdx += 1;
+      factors.push({
+        key,
+        name: meta.name,
+        sub: meta.sub,
+        sim,
+        level: simToLevel(sim),
+        grade: item.grade,
+        scoreText: `${Number(item.score)}/${Number(item.max_score)}`,
+        shortScore: `${Number(item.score)}`,
+        why,
+        isRef: false,
+      });
     } else if (isAcousticOnly && (key === 'speed' || key === 'pause')) {
       const simVal = key === 'speed' ? (cmp.speedSimilarityPct ?? volInfo.similarityPct) : (cmp.pauseSimilarityPct ?? 70);
       const why = key === 'speed'
         ? `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)})`
         : `끊어읽기 ${Number(attempt.client_metrics?.pauseCount || 0)}회 · 평균 ${Number(attempt.client_metrics?.avgPauseSec || 0).toFixed(2)}초`;
-      simRowsHtml.push(`
-        <li class="sim-row" data-level="${simToLevel(simVal)}" style="--stagger:${rowIdx * 40}ms">
-          <span class="sim-name">${escapeHtml(meta.name)}<small>${escapeHtml(meta.sub)}</small></span>
-          <span class="ref-badge">음향 측정</span>
-          <span class="sim-score">${simVal}<small>%</small></span>
-          <span class="sim-bar"><i style="--sim-ratio:${(simVal / 100).toFixed(3)}"></i></span>
-          <span class="sim-pct">${simVal}%</span>
-          <p class="sim-why">${escapeHtml(why)}</p>
-        </li>
-      `);
-      rowIdx += 1;
+      factors.push({
+        key,
+        name: meta.name,
+        sub: meta.sub,
+        sim: simVal,
+        level: simToLevel(simVal),
+        grade: '음향',
+        scoreText: `${simVal}%`,
+        shortScore: `${simVal}%`,
+        why,
+        isRef: false,
+      });
     }
   }
 
-  // 7th: 성량 (항상 숫자 표시)
-  const volTag = volInfo.isShortRef ? '참고 · 총점 미포함' : volInfo.isEstimated ? '추정 · 총점 미포함' : '참고 · 총점 미포함';
+  // 7th: 성량 (참고 · 총점 미포함)
   const volWhy = !cmp.hasSpeech
     ? '음성이 거의 감지되지 않았습니다.'
-    : `기준 보이스의 ${isPartial ? '같은 문장 구간' : '전체'} 강약 흐름과 ${volInfo.similarityPct}% 유사 · ${volInfo.stabilityLabel}`;
-  simRowsHtml.push(`
-    <li class="sim-row is-reference" style="--stagger:${rowIdx * 40}ms">
-      <span class="sim-name">${CATEGORY_META.volume.name}<small>${CATEGORY_META.volume.sub}</small></span>
-      <span class="ref-badge">${volTag}</span>
-      <span class="sim-score">${volInfo.similarityPct}<small>%</small></span>
-      <span class="sim-bar"><i style="--sim-ratio:${(volInfo.similarityPct / 100).toFixed(3)}"></i></span>
-      <span class="sim-pct">${volInfo.similarityPct}%</span>
-      <p class="sim-why">${escapeHtml(volWhy)}</p>
-    </li>
-  `);
+    : `기준 보이스 강약 흐름과 ${volInfo.similarityPct}% 유사 · ${volInfo.stabilityLabel} (총점 미포함)`;
+  factors.push({
+    key: 'volume',
+    name: CATEGORY_META.volume.name,
+    sub: CATEGORY_META.volume.sub,
+    sim: volInfo.similarityPct,
+    level: simToLevel(volInfo.similarityPct),
+    grade: '참고',
+    scoreText: `${volInfo.similarityPct}%`,
+    shortScore: `${volInfo.similarityPct}%`,
+    why: volWhy,
+    isRef: true,
+  });
+
+  // Identify top 1-2 weakest official factors for immediate visual callout
+  const sortedOfficial = factors
+    .map((f, idx) => ({ ...f, idx }))
+    .filter((f) => !f.isRef)
+    .sort((a, b) => a.sim - b.sim);
+  const weakList = sortedOfficial.filter((f) => f.sim < 80).slice(0, 2);
+  const defaultFactorIdx = sortedOfficial.length ? sortedOfficial[0].idx : 0;
+  const weakCalloutHtml = weakList.length
+    ? `<span class="weak-pill is-low">약점 · ${weakList.map((w) => `${escapeHtml(w.name)} ${w.sim}%`).join(' / ')}</span>`
+    : `<span class="weak-pill is-good">전 항목 양호</span>`;
+  const radarSvgHtml = buildSevenFactorRadarSvg(factors);
+  const factorChipsHtml = factors
+    .map(
+      (f, idx) => `
+      <button type="button" class="fchip${f.isRef ? ' is-ref' : ''}" data-factor-idx="${idx}" data-level="${f.level}" aria-pressed="${idx === defaultFactorIdx}">
+        <span class="fchip-top">
+          <span class="fchip-grade">${escapeHtml(f.grade)}</span>
+          <span class="fchip-name">${escapeHtml(f.name)}</span>
+        </span>
+        <span class="fchip-val">${escapeHtml(f.scoreText)}</span>
+      </button>
+    `,
+    )
+    .join('');
+  const initFactor = factors[defaultFactorIdx] || factors[0];
 
   const userAudioSrc =
     attempt.user_audio_url ||
@@ -2215,18 +2258,24 @@ function renderCompletedResult(attempt, script) {
         </div>
       </div>
       ${misreadHtml}
-      ${top3Html}
       ${acousticRetryHtml}
     </article>
 
-    <!-- ② 세부 7요소 유사도 -->
-    <article class="card sim-list">
-      <header class="v3-card-head">
-        <h3 class="v3-card-title">세부 7요소 평가</h3>
-        <span class="v3-card-sub">기준 보이스 대비</span>
+    <!-- ② 세부 7요소 한눈에 보기 (레이더 + 컴팩트 칩 + 1줄 상세) -->
+    <article class="card factor-card" aria-labelledby="factor-card-title">
+      <header class="factor-head">
+        <h3 id="factor-card-title" class="v3-card-title">세부 7요소</h3>
+        ${weakCalloutHtml}
       </header>
-      <ul class="sim-rows">${simRowsHtml.join('')}</ul>
-      <p class="card-footnote">공식 6항목 합산 기준 · AI 채점은 ±2점 오차가 있을 수 있습니다.</p>
+      <div class="factor-layout">
+        <div class="radar-wrap">${radarSvgHtml}</div>
+        <div class="factor-grid" role="group" aria-label="세부 항목 선택">${factorChipsHtml}</div>
+      </div>
+      ${
+        initFactor
+          ? `<p id="factor-detail-bar" class="factor-detail" data-level="${initFactor.level}"><strong>${escapeHtml(initFactor.name)} ${escapeHtml(initFactor.grade)} (${escapeHtml(initFactor.scoreText)} · ${initFactor.sim}%)</strong><span>${escapeHtml(initFactor.why || initFactor.sub)}</span></p>`
+          : ''
+      }
     </article>
 
     <!-- ③ 문장별 1:1 비교 (초슬림 전체 듣기 + 시작점 정렬 미러 그래프 + 3버튼) -->
@@ -2340,26 +2389,32 @@ function renderCompletedResult(attempt, script) {
                     <div class="mirror-head" aria-hidden="true"></div>
                   </div>
                   <div class="sent-actions">
-                    <button type="button" class="pbtn pbtn--model" data-seg-model="${c.idx}" aria-pressed="false">
-                      <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
-                      <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
-                      <span>기준</span>
-                    </button>
                     ${
                       c.spoken
                         ? `
-                      <button type="button" class="pbtn pbtn--mine" data-seg-mine="${c.idx}" aria-pressed="false">
-                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
-                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
-                        <span>나</span>
-                      </button>
                       <button type="button" class="pbtn pbtn--both" data-seg-dual="${c.idx}" aria-pressed="false">
                         <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
                         <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
                         <span>동시 비교</span>
                       </button>
+                      <button type="button" class="pbtn pbtn--model pbtn--mini" data-seg-model="${c.idx}" aria-pressed="false">
+                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
+                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+                        <span>기준</span>
+                      </button>
+                      <button type="button" class="pbtn pbtn--mine pbtn--mini" data-seg-mine="${c.idx}" aria-pressed="false">
+                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
+                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+                        <span>나</span>
+                      </button>
                     `
-                        : ''
+                        : `
+                      <button type="button" class="pbtn pbtn--model" data-seg-model="${c.idx}" aria-pressed="false">
+                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
+                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+                        <span>기준 듣기</span>
+                      </button>
+                    `
                     }
                   </div>
                   ${tipsHtml}
@@ -2612,21 +2667,19 @@ function renderCompletedResult(attempt, script) {
     target.focus();
   });
 
-  // TOP 3 jump buttons
-  for (const jb of root.querySelectorAll('[data-jump-seg]')) {
-    jb.addEventListener('click', () => {
-      if (jb.dataset.jumpSeg === '') return;
-      const idx = Number(jb.dataset.jumpSeg);
-      const card = $(`seg-card-${idx}`);
-      if (!card) return;
-      if (card.hidden) {
-        applySegFilter('all');
-        card.hidden = false;
+  // Compact 7-factor interactive chips -> update single 1-line explanation strip
+  const detailBar = $('factor-detail-bar');
+  const factorChips = Array.from(root.querySelectorAll('.fchip'));
+  for (const chip of factorChips) {
+    chip.addEventListener('click', () => {
+      const idx = Number(chip.dataset.factorIdx);
+      const f = factors[idx];
+      if (!f) return;
+      for (const c of factorChips) c.setAttribute('aria-pressed', String(c === chip));
+      if (detailBar) {
+        detailBar.dataset.level = f.level;
+        detailBar.innerHTML = `<strong>${escapeHtml(f.name)} ${escapeHtml(f.grade)} (${escapeHtml(f.scoreText)} · ${f.sim}%)</strong><span>${escapeHtml(f.why || f.sub)}</span>`;
       }
-      card.classList.remove('is-target');
-      void card.offsetWidth;
-      card.classList.add('is-target');
-      card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
     });
   }
 

@@ -432,6 +432,7 @@ export function buildGeminiPayload(params: {
     avgPauseSec: params.modelMetrics?.avgPauseSec,
   };
   const dynamicUserAcoustic = {
+    durationSec: params.clientMetrics?.durationSec,
     trimmedSec: params.clientMetrics?.trimmedDurationSec,
     pauses: params.clientMetrics?.pauseCount,
     avgPauseSec: params.clientMetrics?.avgPauseSec,
@@ -440,19 +441,25 @@ export function buildGeminiPayload(params: {
 
   // Keep systemInstruction + AUDIO A prefix 100% static so Gemini Implicit Prefix Caching caches rules + rubric + AUDIO A!
   const systemText = [
-    'You are a concise, precise cabin PA broadcast voice evaluator.',
-    'Evaluate AUDIO B (USER) strictly against AUDIO A (MODEL = 100pt S standard).',
-    'CALIBRATION & PARTIAL RECORDING RULES:',
-    '- AUDIO A pacing, calm tone, and deliberate pauses are the exact 100pt S target. Identical/near-identical AUDIO B must score 95-100 (S grades, similarity_pct 95-100).',
-    '- PARTIAL RECORDING: If AUDIO B reads only a subset of segments (e.g., 1-3 lines), evaluate ONLY the spoken segments. Do NOT penalize for unspoken trailing segments and NEVER list unspoken segments in misreads, phrase_issues, or spoken_segments.',
+    'You are a strict, accurate Grade-1 cabin PA broadcast certification examiner.',
+    'Evaluate AUDIO B (USER) strictly against AUDIO A (MODEL = 100pt S standard). Accuracy and honest discrimination matter far more than politeness.',
+    'STRICT CALIBRATION RULES (NO LENIENCY BIAS):',
+    '- AUDIO A pacing, clear articulation, natural English stress/intonation, deliberate pauses, and poised broadcast tone are the exact 100pt S target. Identical/near-identical AUDIO B must score 95-100 (S grades, similarity_pct 95-100).',
+    '- Do NOT default to B out of politeness. Grade strictly by actual gap from AUDIO A:',
+    '  * S (sim 90-100): matches AUDIO A professional broadcast standard.',
+    '  * A (sim 78-89): clearly near broadcast standard with only minor flaws.',
+    '  * B (sim 62-77): intelligible but noticeable flat pitch, weak stress, uneven pauses, or minor slips.',
+    '  * C (sim 25-61): monotone/Korean-accented pitch, mumbled/unclear words, missing stress, awkward pauses/hesitations, casual non-broadcast tone, or word omissions/misreads. Assign C without hesitation when these appear.',
+    '- COMPLETE AUDIO COVERAGE: Listen to AUDIO B from 0.0s ALL THE WAY to the very end (UserAcoustic.durationSec). NEVER drop or skip trailing spoken segments!',
+    '- PARTIAL RECORDING: If AUDIO B reads only a subset of segments (e.g., 1-6 lines), evaluate ONLY the spoken segments. Do NOT penalize for unspoken trailing segments and NEVER list unspoken segments in misreads, phrase_issues, or spoken_segments.',
+    '- WORD-BY-WORD MISREAD AUDIT: Compare every spoken word in AUDIO B against the script text. Report ALL omitted words (e.g. missing "way"), wrong word forms (e.g. "purchase->purchasing"), dropped plural "-s" (e.g. "movies->movie"), extra inserted words, and stutters/repeats (e.g. "to the to the") in misreads.',
     '- Keep 6 categories strictly distinct: pronunciation(발음: 자음·모음 정확도), intonation(억양: 문장 높낮이 흐름), stress(강세: 단어·음절 세기), pause(끊어읽기: 쉬는 위치·길이), tone(톤: 음색·안정감·명료함), speed(속도: 말하는 빠르기).',
     '- Output ultra-concise everyday Korean (use "끊어읽기", never "휴지"):',
-    '  * rubric[].summary: 1 ultra-short phrase, max 20 Korean chars.',
-    '  * overall_comment: 1 concise sentence, max 55 Korean chars.',
-    '  * top_priorities: max 3 short actionable tips (max 28 Korean chars each) with exact segment_index.',
-    '  * spoken_segments: ONLY segments actually spoken in AUDIO B, with user_start_sec/user_end_sec from AUDIO B only.',
-    '  * phrase_issues: max 4 highest-impact issues within spoken segments only (issue <= 25 chars, tip <= 28 chars).',
-    '  * misreads: ONLY mispronounced/skipped words INSIDE spoken segments (empty array if none, max 4).',
+    '  * rubric[].summary: 1 crisp phrase, max 24 Korean chars.',
+    '  * overall_comment: 1 honest sentence, max 60 Korean chars.',
+    '  * spoken_segments: ALL segments actually spoken in AUDIO B (check through the very end!), with user_start_sec set to the EXACT second the first syllable of that sentence starts (skip leading silence) and user_end_sec to when its last syllable ends.',
+    '  * phrase_issues: up to 5 highest-impact issues within spoken segments only (issue <= 28 chars, tip <= 30 chars).',
+    '  * misreads: up to 8 concrete word errors inside spoken segments (e.g. "way 누락", "purchase→purchasing", "movies→movie"); empty array only if truly zero word errors.',
     '',
     `Lang: ${params.lang === 'ko' ? 'Korean' : 'English'}`,
     'Rubric:',
@@ -474,7 +481,6 @@ export function buildGeminiPayload(params: {
       required: [
         'rubric',
         'overall_comment',
-        'top_priorities',
         'is_partial_recording',
         'spoken_segments',
         'phrase_issues',
@@ -491,23 +497,11 @@ export function buildGeminiPayload(params: {
               grade: { type: 'STRING', enum: ['S', 'A', 'B', 'C'] },
               score: { type: 'STRING', enum: allowedScoreStrings },
               similarity_pct: { type: 'INTEGER' },
-              summary: { type: 'STRING', description: '한국어 20자 이내 짧은 한 줄 평' },
+              summary: { type: 'STRING', description: '한국어 24자 이내 솔직한 한 줄 평' },
             },
           },
         },
-        overall_comment: { type: 'STRING', description: '한국어 55자 이내 핵심 1문장 총평' },
-        top_priorities: {
-          type: 'ARRAY',
-          maxItems: 3,
-          items: {
-            type: 'OBJECT',
-            required: ['segment_index', 'text'],
-            properties: {
-              segment_index: { type: 'INTEGER' },
-              text: { type: 'STRING', description: '한국어 28자 이내 개선 행동 팁' },
-            },
-          },
-        },
+        overall_comment: { type: 'STRING', description: '한국어 60자 이내 핵심 1문장 총평' },
         is_partial_recording: { type: 'BOOLEAN' },
         spoken_segments: {
           type: 'ARRAY',
@@ -524,7 +518,7 @@ export function buildGeminiPayload(params: {
         },
         phrase_issues: {
           type: 'ARRAY',
-          maxItems: 4,
+          maxItems: 5,
           items: {
             type: 'OBJECT',
             required: ['segment_index', 'phrase', 'category', 'severity', 'issue', 'tip'],
@@ -533,12 +527,12 @@ export function buildGeminiPayload(params: {
               phrase: { type: 'STRING', description: '문제가 나타난 짧은 구절(2~5단어)' },
               category: { type: 'STRING', enum: params.rubricSpec.criteria.map((c) => c.key) },
               severity: { type: 'STRING', enum: ['high', 'medium', 'low'] },
-              issue: { type: 'STRING', description: '한국어 25자 이내 문제 요약' },
-              tip: { type: 'STRING', description: '한국어 28자 이내 교정 방법' },
+              issue: { type: 'STRING', description: '한국어 28자 이내 문제 요약' },
+              tip: { type: 'STRING', description: '한국어 30자 이내 교정 방법' },
             },
           },
         },
-        misreads: { type: 'ARRAY', maxItems: 4, items: { type: 'STRING' } },
+        misreads: { type: 'ARRAY', maxItems: 8, items: { type: 'STRING' } },
       },
     },
   };
@@ -682,7 +676,7 @@ export async function callGeminiEvaluation(
           ? parsed.script_omissions
           : [];
       const misreads = rawMisreads
-        .slice(0, 5)
+        .slice(0, 8)
         .map((s: unknown) => String(s).trim().slice(0, 140))
         .filter((s: string) => s.length > 0 && !/^#\d+\s/.test(s));
 

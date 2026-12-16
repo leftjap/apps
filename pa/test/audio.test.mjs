@@ -237,4 +237,27 @@ describe('audio.js: V5 onset alignment DSP & Fritsch-Butland mirror SVG', () => 
     assert.ok(a1.userOnset > a0.userOffset, `expected ${a1.userOnset} > ${a0.userOffset}`);
     assert.ok(Math.abs(a1.userOnset - 1.9) < 0.08, `seg1 onset=${a1.userOnset}`);
   });
+
+  it('skips long >2s leading silence and separates sentences despite inaccurate Gemini timestamps', () => {
+    const sr = 16000;
+    const pcm = concat(
+      new Float32Array(sr * 2.6), // 2.6s leading silence
+      makeTone(sr, 1.5, 0.3), // seg 0: 2.6..4.1
+      new Float32Array(sr * 0.7), // pause
+      makeTone(sr, 2.2, 0.3), // seg 1: 4.8..7.0
+      new Float32Array(sr * 0.4),
+    );
+    const env = extract10msEnvelope(pcm, sr);
+    // Gemini starts seg 0 at 0.0 (2.6s too early) and seg 1 at 3.8 (1.0s too early)
+    const aligned = alignSentenceBounds(null, env, [
+      { idx: 0, mStart: 0.0, mEnd: 1.6, spoken: true, uStart: 0.0, uEnd: 3.6 },
+      { idx: 1, mStart: 1.6, mEnd: 3.9, spoken: true, uStart: 3.8, uEnd: 7.0 },
+    ]);
+    const a0 = aligned.get(0);
+    const a1 = aligned.get(1);
+    assert.ok(Math.abs(a0.userOnset - 2.6) < 0.1, `seg0 onset=${a0.userOnset}`);
+    assert.ok(Math.abs(a0.userOffset - 4.1) < 0.1, `seg0 offset=${a0.userOffset}`);
+    assert.ok(Math.abs(a1.userOnset - 4.8) < 0.1, `seg1 onset=${a1.userOnset}`);
+    assert.ok(Math.abs(a1.userOffset - 7.0) < 0.1, `seg1 offset=${a1.userOffset}`);
+  });
 });
