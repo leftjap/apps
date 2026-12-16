@@ -108,23 +108,14 @@
       </header>
 
       <main class="container practice-body">
-        <!-- Model Player Card -->
-        <section class="card model-card" aria-labelledby="model-card-title">
-          <div class="card-head">
-            <div class="model-head-text">
-              <span id="model-card-title" class="eyebrow">기준 보이스 · 100점 기준</span>
-              <div id="model-meta" class="muted small"></div>
-            </div>
-            <div class="model-head-tools">
-              <span class="model-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-              <button id="btn-model-speed" type="button" class="speed-toggle" aria-label="재생 속도 전환">1.0x</button>
-            </div>
-          </div>
+        <!-- Compact 1-Line Model Player Card -->
+        <section class="card model-card" data-playing="false" aria-label="기준 보이스 재생">
           <div id="model-player" class="duet-player">
             <button id="btn-model-play" type="button" class="dp-play" aria-label="기준 보이스 재생">
               <svg class="dp-ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>
               <svg class="dp-ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/><rect x="13.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/></svg>
             </button>
+            <span class="mp-badge">기준<span class="model-eq" aria-hidden="true"><i></i><i></i><i></i></span></span>
             <div class="dp-track">
               <div class="dp-rail"><div id="model-progress" class="dp-fill"></div></div>
               <input id="model-seek" class="dp-range" type="range" min="0" max="1000" value="0" aria-label="기준 보이스 재생 위치">
@@ -138,9 +129,7 @@
         <section class="card script-card" aria-labelledby="script-card-title">
           <div class="card-head">
             <span id="script-card-title" class="eyebrow">방송문 대본</span>
-            <span class="legend"><code>/</code> 잠깐 끊기 · <code>//</code> 길게 끊기 · <strong>굵게</strong> 강세</span>
           </div>
-          <p id="script-play-hint" class="script-play-hint">문장을 탭하면 기준 보이스의 해당 구간만 바로 들을 수 있어요.</p>
           <div id="script-segments" class="segments-list"></div>
         </section>
 
@@ -154,12 +143,12 @@
         </section>
       </main>
 
-      <!-- Scroll-Independent Bottom Recording Dock (aligned with .result-actions) -->
+      <!-- Scroll-Independent Floating Capsule Recording Dock -->
       <div id="rec-dock" class="rec-dock" data-state="idle" role="region" aria-label="녹음 컨트롤">
         <button id="btn-record" type="button" class="btn btn-record" data-state="idle">녹음 시작</button>
         <label id="file-upload-label" class="dock-file-btn" aria-label="녹음파일 올리기">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17.5v-6M9.5 14 12 11.5l2.5 2.5"/></svg>
-          <span class="dock-file-label">파일 올리기</span>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg>
+          <span class="dock-file-label">파일</span>
           <input id="file-upload-input" type="file" accept="audio/*">
         </label>
         <div id="rec-live-status" class="rec-live-status">
@@ -197,7 +186,7 @@
             <i class="scan-beam"></i>
           </div>
           <p id="load-title" class="load-title" role="status">녹음한 구간을 기준 보이스와 비교하고 있어요</p>
-          <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 10~25초</p>
+          <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 5~15초</p>
           <ol id="load-steps" class="load-steps">
             <li data-step="upload" class="is-active" aria-current="step">녹음 파일 정리 및 업로드</li>
             <li data-step="acoustic" class="is-pending">속도·끊어읽기·성량 파형 비교</li>

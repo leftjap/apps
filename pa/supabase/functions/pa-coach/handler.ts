@@ -57,6 +57,7 @@ export interface PaStore {
   downloadObject(path: string): Promise<Uint8Array | null>;
   removeObjects(paths: string[]): Promise<void>;
   signObjectUrl(path: string, expiresInSec?: number): Promise<string>;
+  signObjectUrls?(paths: string[], expiresInSec?: number): Promise<Map<string, string>>;
 }
 
 const ALLOWED_ORIGIN_RE = /^(https:\/\/leftjap\.github\.io|http:\/\/localhost:\d+|http:\/\/127\.0\.0\.1:\d+)$/;
@@ -341,6 +342,38 @@ export function createSupabaseStore(supabaseUrl: string, serviceKey: string): Pa
       const signedPath = String(data.signedURL ?? '');
       if (!signedPath) return '';
       return signedPath.startsWith('http') ? signedPath : `${supabaseUrl}/storage/v1${signedPath}`;
+    },
+    async signObjectUrls(paths, expiresInSec = 3600) {
+      const unique = Array.from(new Set(paths.filter(Boolean)));
+      const map = new Map<string, string>();
+      if (!unique.length) return map;
+      try {
+        const res = await rest('/storage/v1/object/sign/pa-coach', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expiresIn: expiresInSec, paths: unique }),
+        });
+        const items = await res.json();
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            const p = String(it?.path ?? '');
+            const sp = String(it?.signedURL ?? '');
+            if (p && sp) {
+              map.set(p, sp.startsWith('http') ? sp : `${supabaseUrl}/storage/v1${sp}`);
+            }
+          }
+          return map;
+        }
+      } catch {
+        // fallback to individual sign calls below
+      }
+      await Promise.all(
+        unique.map(async (p) => {
+          const u = await this.signObjectUrl(p, expiresInSec).catch(() => '');
+          if (u) map.set(p, u);
+        }),
+      );
+      return map;
     },
   };
 }
@@ -656,6 +689,16 @@ export function createHandler(deps: {
     return job;
   }
 
+  async function batchSignUrls(paths: string[], expiresInSec = 3600): Promise<Map<string, string>> {
+    const unique = Array.from(new Set(paths.filter(Boolean)));
+    if (!unique.length) return new Map();
+    if (typeof store.signObjectUrls === 'function') {
+      return await store.signObjectUrls(unique, expiresInSec);
+    }
+    const entries = await Promise.all(unique.map(async (p) => [p, await store.signObjectUrl(p, expiresInSec)] as const));
+    return new Map(entries);
+  }
+
   return async function handle(req: Request): Promise<Response> {
     if (req.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders(req) });
@@ -724,25 +767,24 @@ export function createHandler(deps: {
         const statByScript = new Map<string, ScriptAttemptStat>();
         for (const st of stats) statByScript.set(st.script_id, st);
 
-        const enriched = await Promise.all(
-          scripts.map(async (s) => {
-            const st = statByScript.get(s.id);
-            return {
-              ...s,
-              model_metrics: stripInternalMetrics(s.model_metrics),
-              model_audio_url: await store.signObjectUrl(s.model_audio_path),
-              attempt_count: st ? Number(st.attempt_count) : 0,
-              latest_attempt: st
-                ? {
-                    id: st.latest_attempt_id,
-                    status: st.latest_status,
-                    total_score: st.latest_total_score,
-                    created_at: st.latest_created_at,
-                  }
-                : null,
-            };
-          }),
-        );
+        const signedMap = await batchSignUrls(scripts.map((s) => s.model_audio_path));
+        const enriched = scripts.map((s) => {
+          const st = statByScript.get(s.id);
+          return {
+            ...s,
+            model_metrics: stripInternalMetrics(s.model_metrics),
+            model_audio_url: signedMap.get(s.model_audio_path) ?? '',
+            attempt_count: st ? Number(st.attempt_count) : 0,
+            latest_attempt: st
+              ? {
+                  id: st.latest_attempt_id,
+                  status: st.latest_status,
+                  total_score: st.latest_total_score,
+                  created_at: st.latest_created_at,
+                }
+              : null,
+          };
+        });
         return jsonRes(req, 200, { scripts: enriched, rubrics, aiEnabled });
       }
 
@@ -884,8 +926,8 @@ export function createHandler(deps: {
         const durationSec = wavDur > 0 ? wavDur : Number(clientMetrics?.durationSec ?? 0);
         const status = aiEnabled ? 'pending' : 'acoustic_only';
 
-        // Persist user WAV + insert attempt row (runs IN PARALLEL with Gemini when aiEnabled!)
-        const persistAttempt = async (): Promise<{ attempt: any; userWavPath: string }> => {
+        // Persist user WAV + insert attempt row + pre-sign URL (runs IN PARALLEL with Gemini when aiEnabled!)
+        const persistAttempt = async (): Promise<{ attempt: any; userWavPath: string; userAudioUrl: string }> => {
           let attemptId = UUID_RE.test(rawAttemptId) ? rawAttemptId : crypto.randomUUID();
           if (UUID_RE.test(rawAttemptId)) {
             const dup = await store.getAttempt(attemptId);
@@ -894,20 +936,23 @@ export function createHandler(deps: {
           const userWavPath = `attempts/${scriptId}/${attemptId}.wav`;
           await store.uploadObject(userWavPath, userWav, 'audio/wav');
           try {
-            const attempt = await store.insertAttempt({
-              id: attemptId,
-              script_id: scriptId,
-              status,
-              error_message: null,
-              user_wav_path: userWavPath,
-              duration_sec: Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0,
-              client_metrics: clientMetrics,
-              total_score: null,
-              rubric: null,
-              feedback: null,
-              ai_model: aiEnabled ? resolveModelId(mode) : null,
-            });
-            return { attempt, userWavPath };
+            const [attempt, userAudioUrl] = await Promise.all([
+              store.insertAttempt({
+                id: attemptId,
+                script_id: scriptId,
+                status,
+                error_message: null,
+                user_wav_path: userWavPath,
+                duration_sec: Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0,
+                client_metrics: clientMetrics,
+                total_score: null,
+                rubric: null,
+                feedback: null,
+                ai_model: aiEnabled ? resolveModelId(mode) : null,
+              }),
+              store.signObjectUrl(userWavPath).catch(() => ''),
+            ]);
+            return { attempt, userWavPath, userAudioUrl };
           } catch (insertErr) {
             await store.removeObjects([userWavPath]).catch(() => {});
             throw insertErr;
@@ -915,17 +960,17 @@ export function createHandler(deps: {
         };
 
         if (!aiEnabled) {
-          const { attempt, userWavPath } = await persistAttempt();
-          const userAudioUrl = await store.signObjectUrl(userWavPath);
+          const { attempt, userWavPath, userAudioUrl } = await persistAttempt();
+          const finalUrl = userAudioUrl || (await store.signObjectUrl(userWavPath));
           return jsonRes(req, 200, {
             attempt_id: attempt.id,
             status: attempt.status,
             aiEnabled: false,
-            attempt: { ...attempt, user_audio_url: userAudioUrl },
+            attempt: { ...attempt, user_audio_url: finalUrl },
           });
         }
 
-        // Launch Storage upload + DB insert AND Gemini inference at the exact same millisecond!
+        // Launch Storage upload + DB insert + URL sign AND Gemini inference at the exact same millisecond!
         const evalAbort = new AbortController();
         const persistJob = persistAttempt();
         // Attach immediate rejection handler so persist failure never causes an unhandled rejection
@@ -945,8 +990,9 @@ export function createHandler(deps: {
 
         let attempt: any;
         let userWavPath: string;
+        let userAudioUrl: string;
         try {
-          ({ attempt, userWavPath } = await persistJob);
+          ({ attempt, userWavPath, userAudioUrl } = await persistJob);
         } catch (persistErr) {
           evalAbort.abort();
           throw persistErr;
@@ -969,12 +1015,12 @@ export function createHandler(deps: {
           }
         }
 
-        const userAudioUrl = await store.signObjectUrl(userWavPath);
+        const finalAudioUrl = userAudioUrl || (await store.signObjectUrl(userWavPath));
         return jsonRes(req, 200, {
           attempt_id: finalAttempt.id,
           status: finalAttempt.status,
           aiEnabled,
-          attempt: { ...finalAttempt, user_audio_url: userAudioUrl },
+          attempt: { ...finalAttempt, user_audio_url: finalAudioUrl },
         });
       }
 
@@ -1038,12 +1084,14 @@ export function createHandler(deps: {
           return jsonRes(req, 400, { error: '유효한 script_id가 아닙니다.' });
         }
         const rows = await store.listAttempts(scriptId);
-        const withUrls = await Promise.all(
-          rows.map(async (raw) => {
-            const a = await normalizeStaleAttempt(raw);
-            return { ...a, user_audio_url: await store.signObjectUrl(a.user_wav_path) };
-          }),
-        );
+        const [normalized, signedMap] = await Promise.all([
+          Promise.all(rows.map((raw) => normalizeStaleAttempt(raw))),
+          batchSignUrls(rows.map((r) => r.user_wav_path)),
+        ]);
+        const withUrls = normalized.map((a) => ({
+          ...a,
+          user_audio_url: signedMap.get(a.user_wav_path) ?? '',
+        }));
         return jsonRes(req, 200, { attempts: withUrls, aiEnabled });
       }
 

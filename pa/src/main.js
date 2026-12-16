@@ -37,6 +37,7 @@ const state = {
   pollTimer: 0,
   pollGen: 0,
   evalGen: 0,
+  attemptsFetchGen: 0,
   loadTimerId: 0,
   loadStartedAt: 0,
   scoreAnimRaf: 0,
@@ -44,7 +45,6 @@ const state = {
   recTapHintShown: false,
   segmentStopAt: null,
   programmaticSeek: false,
-  playbackRate: 1.0,
   returnToResultAfterUnlock: false,
   stoppingRecord: false,
   recordDoneTimer: 0,
@@ -1177,21 +1177,8 @@ function getIssuesBySegment(attempt) {
   return map;
 }
 
-function hasSeenSegPlayHint() {
-  try { return localStorage.getItem('pa:seen-seg-hint') === '1'; } catch { return false; }
-}
-
-function markSeenSegPlayHint() {
-  try { localStorage.setItem('pa:seen-seg-hint', '1'); } catch { /* ignore */ }
-  const hint = $('script-play-hint');
-  if (hint) hint.hidden = true;
-}
-
 function renderSegments(script) {
   const segs = getScriptSegments(script);
-  const hint = $('script-play-hint');
-  if (hint) hint.hidden = hasSeenSegPlayHint();
-
   const el = $('script-segments');
   el.innerHTML = segs
     .map((s, i) => {
@@ -1231,7 +1218,6 @@ function renderSegments(script) {
         return;
       }
 
-      markSeenSegPlayHint();
       const start = Number(btn.dataset.start);
       const end = Number(btn.dataset.end);
       for (const b of el.querySelectorAll('.seg-btn')) {
@@ -1259,9 +1245,8 @@ function playAudioSlice(audioEl, startSec, endSec) {
   const end = Math.max(start + 0.5, Number(endSec) || start + 2);
   state.segmentStopAt = { el: audioEl, endSec: end };
 
-  const rate = audioEl === $('model-audio') ? state.playbackRate : 1.0;
-  audioEl.defaultPlaybackRate = rate;
-  audioEl.playbackRate = rate;
+  audioEl.defaultPlaybackRate = 1.0;
+  audioEl.playbackRate = 1.0;
 
   if (audioEl.readyState >= 1) {
     state.programmaticSeek = true;
@@ -1275,7 +1260,7 @@ function playAudioSlice(audioEl, startSec, endSec) {
       state.programmaticSeek = true;
       try { audioEl.currentTime = start; } catch { /* ignore */ }
       setTimeout(() => { state.programmaticSeek = false; }, 150);
-      audioEl.playbackRate = rate;
+      audioEl.playbackRate = 1.0;
     };
     audioEl.addEventListener('loadedmetadata', seekOnMeta, { once: true });
     audioEl.play().catch(() => {
@@ -1296,12 +1281,9 @@ async function openPractice(script) {
     state.activeAttempt = null;
   }
   state.activeScript = script;
-  state.playbackRate = 1.0;
 
   $('practice-title').textContent = script.title;
   const m = script.model_metrics || {};
-  $('model-meta').textContent = `길이 ${formatTime(script.model_duration_sec)} · 끊어읽기 ${Number(m.pauseCount || 0)}회 (평균 ${Number(m.avgPauseSec || 0).toFixed(2)}초)`;
-  $('btn-model-speed').textContent = '1.0x';
 
   const modelAudio = $('model-audio');
   modelAudio.pause();
@@ -1332,9 +1314,18 @@ async function openPractice(script) {
 async function loadAttemptsForActiveScript() {
   if (!state.activeScript) return;
   const scriptId = state.activeScript.id;
+  const reqGen = ++state.attemptsFetchGen;
   const data = await api.getAttempts(scriptId);
-  if (state.activeScript?.id !== scriptId) return;
-  state.attempts = data.attempts || [];
+  if (reqGen !== state.attemptsFetchGen || state.activeScript?.id !== scriptId) return;
+  const rank = { pending: 0, acoustic_only: 1, error: 2, done: 3 };
+  const prevById = new Map(state.attempts.map((a) => [a.id, a]));
+  state.attempts = (data.attempts || []).map((incoming) => {
+    const local = prevById.get(incoming.id);
+    if (local && (rank[local.status] ?? 0) > (rank[incoming.status] ?? 0)) {
+      return local;
+    }
+    return incoming;
+  });
   state.aiEnabled = Boolean(data.aiEnabled);
   renderHistory();
 }
@@ -1629,8 +1620,8 @@ async function startAutoEvaluation(draft) {
     state.lastUploadedDraft = { ...draft, attemptId: res.attempt.id };
     state.errorSaveDraft = null;
     state.activeAttempt = res.attempt;
-    await loadAttemptsForActiveScript().catch(() => {});
-    if (gen !== state.evalGen || state.activeScript?.id !== scriptId) return;
+    state.attempts = [res.attempt, ...state.attempts.filter((a) => a.id !== res.attempt.id)];
+    renderHistory();
 
     if (res.attempt?.status === 'pending') {
       setLoadingSteps('ai');
@@ -1638,6 +1629,7 @@ async function startAutoEvaluation(draft) {
     } else {
       openResultViewForAttempt(res.attempt);
     }
+    loadAttemptsForActiveScript().catch(() => {});
   } catch (err) {
     if (err?.status === 401) return;
     if (gen !== state.evalGen || state.activeScript?.id !== scriptId) {
@@ -2155,7 +2147,7 @@ function renderCompletedResult(attempt, script) {
       .map((p) => {
         const x = ((p.startRel / maxAxis) * 1000).toFixed(1);
         const w = Math.max(2, (p.dur / maxAxis) * 1000).toFixed(1);
-        return `<rect class="pause" x="${x}" y="1" width="${w}" height="38"/>`;
+        return `<rect class="pause" x="${x}" y="4" width="${w}" height="40"/>`;
       })
       .join('');
     const uPauseRects = c.spoken
@@ -2163,7 +2155,7 @@ function renderCompletedResult(attempt, script) {
           .map((p) => {
             const x = ((p.startRel / maxAxis) * 1000).toFixed(1);
             const w = Math.max(2, (p.dur / maxAxis) * 1000).toFixed(1);
-            return `<rect class="pause" x="${x}" y="41" width="${w}" height="38"/>`;
+            return `<rect class="pause" x="${x}" y="52" width="${w}" height="40"/>`;
           })
           .join('')
       : '';
@@ -2173,7 +2165,7 @@ function renderCompletedResult(attempt, script) {
         <path class="area" d="${mPath.area}"/>
         <path class="edge" d="${mPath.edge}"/>
       </g>
-      <line class="axis" x1="0" y1="40" x2="1000" y2="40"/>
+      <line class="axis" x1="0" y1="48" x2="1000" y2="48"/>
       <g class="lane lane--mine">
         ${uPauseRects}
         <path class="area" d="${uPath.area}"/>
@@ -2337,7 +2329,7 @@ function renderCompletedResult(attempt, script) {
                        aria-label="${c.idx + 1}번 문장 비교 재생 위치"
                        aria-valuemin="0" aria-valuemax="${c.maxDur.toFixed(1)}" aria-valuenow="0" aria-valuetext="0초"
                        style="--pos:0; --end:${meta.endFrac.toFixed(4)}">
-                    <svg class="mirror-svg" viewBox="0 0 1000 80" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                    <svg class="mirror-svg" viewBox="0 0 1000 96" preserveAspectRatio="none" aria-hidden="true" focusable="false">
                       ${buildMirrorSvgMarkup(c, initModelEnv, initUserEnv)}
                     </svg>
                     <span class="mirror-tag mirror-tag--model">기준</span>
@@ -2799,8 +2791,8 @@ function wireEvents() {
       if (state.segmentStopAt && state.segmentStopAt.el === modelAudioEl) {
         state.segmentStopAt = null;
       }
-      modelAudioEl.defaultPlaybackRate = state.playbackRate;
-      modelAudioEl.playbackRate = state.playbackRate;
+      modelAudioEl.defaultPlaybackRate = 1.0;
+      modelAudioEl.playbackRate = 1.0;
     },
   });
 
@@ -2868,15 +2860,6 @@ function wireEvents() {
     }
   });
 
-  // Model speed toggle
-  $('btn-model-speed').addEventListener('click', () => {
-    state.playbackRate = state.playbackRate === 1.0 ? 0.8 : 1.0;
-    const audio = $('model-audio');
-    audio.defaultPlaybackRate = state.playbackRate;
-    audio.playbackRate = state.playbackRate;
-    $('btn-model-speed').textContent = `${state.playbackRate.toFixed(1)}x`;
-  });
-
   // Result view navigation
   const returnToPractice = () => {
     state.evalGen += 1;
@@ -2885,8 +2868,8 @@ function wireEvents() {
     disposeCompareAudio();
     if (state.activeScript) {
       const modelAudio = $('model-audio');
-      modelAudio.defaultPlaybackRate = state.playbackRate;
-      modelAudio.playbackRate = state.playbackRate;
+      modelAudio.defaultPlaybackRate = 1.0;
+      modelAudio.playbackRate = 1.0;
       renderSegments(state.activeScript);
       showView('practice');
     } else {

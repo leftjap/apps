@@ -438,8 +438,8 @@ export function buildGeminiPayload(params: {
     endingDropDb: params.clientMetrics?.endingDropDb,
   };
 
-  // Keep prefix 100% static per script so Gemini Implicit Prefix Caching caches rubric + script + AUDIO A!
-  const staticPrompt = [
+  // Keep systemInstruction + AUDIO A prefix 100% static so Gemini Implicit Prefix Caching caches rules + rubric + AUDIO A!
+  const systemText = [
     'You are a concise, precise cabin PA broadcast voice evaluator.',
     'Evaluate AUDIO B (USER) strictly against AUDIO A (MODEL = 100pt S standard).',
     'CALIBRATION & PARTIAL RECORDING RULES:',
@@ -447,16 +447,19 @@ export function buildGeminiPayload(params: {
     '- PARTIAL RECORDING: If AUDIO B reads only a subset of segments (e.g., 1-3 lines), evaluate ONLY the spoken segments. Do NOT penalize for unspoken trailing segments and NEVER list unspoken segments in misreads, phrase_issues, or spoken_segments.',
     '- Keep 6 categories strictly distinct: pronunciation(발음: 자음·모음 정확도), intonation(억양: 문장 높낮이 흐름), stress(강세: 단어·음절 세기), pause(끊어읽기: 쉬는 위치·길이), tone(톤: 음색·안정감·명료함), speed(속도: 말하는 빠르기).',
     '- Output ultra-concise everyday Korean (use "끊어읽기", never "휴지"):',
-    '  * rubric[].summary: 1 short sentence, max 30 Korean chars.',
-    '  * overall_comment: max 2 short sentences (under 80 Korean chars).',
-    '  * top_priorities: max 3 concise tips (under 40 Korean chars each) with exact segment_index.',
+    '  * rubric[].summary: 1 ultra-short phrase, max 20 Korean chars.',
+    '  * overall_comment: 1 concise sentence, max 55 Korean chars.',
+    '  * top_priorities: max 3 short actionable tips (max 28 Korean chars each) with exact segment_index.',
     '  * spoken_segments: ONLY segments actually spoken in AUDIO B, with user_start_sec/user_end_sec from AUDIO B only.',
-    '  * phrase_issues: max 4 most impactful issues within spoken segments only (issue <= 40 chars, tip <= 40 chars).',
-    '  * misreads: ONLY mispronounced/skipped words INSIDE spoken segments (empty array if none, max 5).',
+    '  * phrase_issues: max 4 highest-impact issues within spoken segments only (issue <= 25 chars, tip <= 28 chars).',
+    '  * misreads: ONLY mispronounced/skipped words INSIDE spoken segments (empty array if none, max 4).',
     '',
     `Lang: ${params.lang === 'ko' ? 'Korean' : 'English'}`,
     'Rubric:',
     rubricText,
+  ].join('\n');
+
+  const scriptStaticText = [
     'Segments (index & AUDIO A time):',
     segmentLines || stripMarkup(params.scriptText),
     `ModelAcoustic: ${JSON.stringify(staticModelAcoustic)}`,
@@ -464,7 +467,7 @@ export function buildGeminiPayload(params: {
 
   const genConfig: Record<string, unknown> = {
     temperature: 1.0,
-    maxOutputTokens: 8192,
+    maxOutputTokens: 4096,
     responseMimeType: 'application/json',
     responseSchema: {
       type: 'OBJECT',
@@ -488,11 +491,11 @@ export function buildGeminiPayload(params: {
               grade: { type: 'STRING', enum: ['S', 'A', 'B', 'C'] },
               score: { type: 'STRING', enum: allowedScoreStrings },
               similarity_pct: { type: 'INTEGER' },
-              summary: { type: 'STRING' },
+              summary: { type: 'STRING', description: '한국어 20자 이내 짧은 한 줄 평' },
             },
           },
         },
-        overall_comment: { type: 'STRING' },
+        overall_comment: { type: 'STRING', description: '한국어 55자 이내 핵심 1문장 총평' },
         top_priorities: {
           type: 'ARRAY',
           maxItems: 3,
@@ -501,7 +504,7 @@ export function buildGeminiPayload(params: {
             required: ['segment_index', 'text'],
             properties: {
               segment_index: { type: 'INTEGER' },
-              text: { type: 'STRING' },
+              text: { type: 'STRING', description: '한국어 28자 이내 개선 행동 팁' },
             },
           },
         },
@@ -524,20 +527,18 @@ export function buildGeminiPayload(params: {
           maxItems: 4,
           items: {
             type: 'OBJECT',
-            required: ['segment_index', 'phrase', 'category', 'severity', 'issue', 'tip', 'user_start_sec', 'user_end_sec'],
+            required: ['segment_index', 'phrase', 'category', 'severity', 'issue', 'tip'],
             properties: {
               segment_index: { type: 'INTEGER' },
-              phrase: { type: 'STRING' },
+              phrase: { type: 'STRING', description: '문제가 나타난 짧은 구절(2~5단어)' },
               category: { type: 'STRING', enum: params.rubricSpec.criteria.map((c) => c.key) },
               severity: { type: 'STRING', enum: ['high', 'medium', 'low'] },
-              issue: { type: 'STRING' },
-              tip: { type: 'STRING' },
-              user_start_sec: { type: 'NUMBER' },
-              user_end_sec: { type: 'NUMBER' },
+              issue: { type: 'STRING', description: '한국어 25자 이내 문제 요약' },
+              tip: { type: 'STRING', description: '한국어 28자 이내 교정 방법' },
             },
           },
         },
-        misreads: { type: 'ARRAY', maxItems: 5, items: { type: 'STRING' } },
+        misreads: { type: 'ARRAY', maxItems: 4, items: { type: 'STRING' } },
       },
     },
   };
@@ -553,11 +554,14 @@ export function buildGeminiPayload(params: {
     : { inlineData: { mimeType: params.modelMime || 'audio/wav', data: encodeBase64(params.modelWav ?? new Uint8Array(0)) } };
 
   return {
+    systemInstruction: {
+      parts: [{ text: systemText }],
+    },
     contents: [
       {
         role: 'user',
         parts: [
-          { text: staticPrompt },
+          { text: scriptStaticText },
           { text: 'AUDIO A = MODEL (100-point S baseline reference voice)' },
           modelPart,
           { text: `AUDIO B = USER (recording to evaluate against AUDIO A)\nUserAcoustic: ${JSON.stringify(dynamicUserAcoustic)}` },

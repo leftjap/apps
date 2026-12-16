@@ -93,5 +93,11 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('id="rec-dock"'), true);
     assert.equal(content.includes('rec-floating-bar'), false);
     assert.equal(content.includes('seg-idx'), false);
+    assert.equal(content.includes('mp-badge'), true);
+    assert.equal(content.includes('viewBox="0 0 1000 96"'), true);
+    assert.equal(content.includes('btn-model-speed'), false);
+    assert.equal(content.includes('script-play-hint'), false);
+    assert.equal(content.includes('잠깐 끊기'), false);
+    assert.equal(content.includes('100점 기준'), false);
   });
 });

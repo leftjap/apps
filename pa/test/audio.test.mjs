@@ -211,11 +211,11 @@ describe('audio.js: V5 onset alignment DSP & Fritsch-Butland mirror SVG', () => 
     assert.ok(a0.refPauses.length >= 1, 'should detect >=250ms internal pause in model');
     assert.ok(a0.userPauses.length >= 1, 'should detect >=250ms internal pause in user');
 
-    // Mirror SVG path must be finite, non-empty, and never overshoot axis (y=40)
+    // Twin upright lane SVG paths must be finite, non-empty, and rise upward from each lane's own floor (y=44 & y=92)
     const mPath = buildMirrorLaneData(mEnv, a0.refOnset, a0.refOffset, a0.maxDur, 'model');
     const uPath = buildMirrorLaneData(uEnv, a0.userOnset, a0.userOffset, a0.maxDur, 'mine');
-    assert.ok(mPath.area.startsWith('M0,39') && !mPath.area.includes('NaN'));
-    assert.ok(uPath.area.startsWith('M0,41') && !uPath.area.includes('NaN'));
+    assert.ok(mPath.area.startsWith('M0,44') && !mPath.area.includes('NaN'));
+    assert.ok(uPath.area.startsWith('M0,92') && !uPath.area.includes('NaN'));
   });
 
   it('keeps multi-sentence user onsets strictly monotonic without crossing into previous sentence', () => {

@@ -994,8 +994,8 @@ export function alignSentenceBounds(modelEnv, userEnv, segInputs) {
 const MIRROR_VB_W = 1000;
 const MIRROR_AMP = 34;
 const MIRROR_LANE = {
-  model: { base: 39, dir: -1 },
-  mine: { base: 41, dir: 1 },
+  model: { base: 44, dir: -1 },
+  mine: { base: 92, dir: -1 },
 };
 
 export function buildMirrorLaneData(env, onset, offset, maxDur, lane) {

@@ -300,10 +300,14 @@ Deno.test('gemini: payload uses STRING enum for score and labels AUDIO A / AUDIO
   assertEquals(scoreSchema.type, 'STRING');
   assertEquals(scoreSchema.enum.includes('20'), true);
 
+  const sysText = (payload.systemInstruction as any)?.parts?.[0]?.text ?? '';
+  assertEquals(sysText.includes('Rubric:'), true);
   const parts = payload.contents[0].parts;
   const textJoined = parts.filter((p: any) => p.text).map((p: any) => p.text).join('\n');
   assertEquals(textJoined.includes('AUDIO A = MODEL'), true);
   assertEquals(textJoined.includes('AUDIO B = USER'), true);
+  const issueRequired = (payload.generationConfig as any).responseSchema.properties.phrase_issues.items.required;
+  assertEquals(issueRequired.includes('user_start_sec'), false);
   const inlineParts = parts.filter((p: any) => p.inlineData) as any[];
   assertEquals(inlineParts.length, 2);
   assertEquals(inlineParts[0].inlineData?.mimeType, 'audio/wav');
@@ -545,8 +549,10 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
     }
     geminiCalls += 1;
     const reqBody = JSON.parse(String(init?.body || '{}'));
+    const sysText = reqBody.systemInstruction?.parts?.[0]?.text ?? '';
     const parts = reqBody.contents[0].parts;
-    // Static prefix check: ModelAcoustic is in part[0], model uses fileData.fileUri, UserAcoustic is AFTER AUDIO A
+    // Static prefix check: Rubric in systemInstruction, ModelAcoustic in part[0], model uses fileData.fileUri, UserAcoustic is AFTER AUDIO A
+    assertEquals(sysText.includes('Rubric:'), true);
     assertEquals(parts[0].text.includes('ModelAcoustic'), true);
     assertEquals(parts[0].text.includes('UserAcoustic'), false);
     assertEquals(parts[2].fileData.fileUri, 'https://generativelanguage.googleapis.com/v1beta/files/mock-1');
