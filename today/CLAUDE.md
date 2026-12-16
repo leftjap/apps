@@ -20,6 +20,7 @@
 - 실행: `scripts/navi-realtime-daemon.mjs`, 맥 launchd `com.gio.navi-realtime-daemon` (맥 실행·로그인·네트워크 필요).
 - 지오 `navi`·소연 `soyoun_navi` 공유 글: 마지막 수정 후 1시간. Realtime + 5분 재검색, 최근 3일 미답 글 재포착. 사람 대댓글에는 정착 대기 없음.
 - 초안·대댓글·팩트 검증·톤 검토·재작성은 ChatGPT로 로그인한 Codex CLI의 `gpt-6.2-sol`(`xhigh`)이 맡는다. 팩트 실패 시 미게시, 톤은 권고.
+- Codex 호출이 실패하면(2026-12-14~ ChatGPT 계정의 모델 목록에서 Sol 이 빠져 "model is not supported") 같은 지시를 `claude -p --model opus`(토큰 `~/.config/navi-daemon/oauth-token`, 도구 Read·팩트 검증만 WebSearch/WebFetch)로 다시 실행한다. 로그 `PROVIDER-FALLBACK`.
 - 기존 봇 author UUID는 알림·UI 호환을 위해 유지. 댓글은 모델 접두사 없이 본문만 저장하며, 기존 Sol 댓글의 접두사도 화면에서 숨긴다. 작성자 헤더는 기존 `클로드`로 표시된다.
 - 생성 전·등록 직전에 글/댓글 상태 재확인, 삭제한 봇 댓글은 복구하지 않음. 동일 글/대댓글 대상은 결정적 댓글 ID로 데몬 간 중복 등록 방지.
 - 운영 Supabase의 Claude 클라우드 루틴 호출 예약(`ai-navi-comment-debounce`)은 비활성화했다.

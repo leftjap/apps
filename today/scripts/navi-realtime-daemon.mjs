@@ -28,6 +28,10 @@ const STATE_DIR = path.join(HOME, '.local/state/navi-daemon');
 const CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const CODEX_MODEL = 'gpt-6.2-sol';
 const CODEX_EFFORT = 'xhigh';
+// Codex가 실패하면(모델 미지원·한도 등) 같은 지시로 Claude가 대신 쓴다.
+const CLAUDE = '/opt/homebrew/bin/claude';
+const CLAUDE_MODEL = 'opus';
+const CLAUDE_TOKEN_FILE = path.join(HOME, '.config/navi-daemon/oauth-token');
 const SETTLE_MS = Number(process.env.NAVI_SETTLE_MS) || 60 * 60 * 1000;
 const NAVI_KINDS = ['navi', 'soyoun_navi'];
 // 기존 자동 댓글과 같은 author UUID (Supabase·UI 호환).
@@ -114,7 +118,19 @@ function failReason(e) {
   return String(e.stderr?.trim() || e.stdout?.trim() || e.message).replace(/\s*\n\s*/g, ' | ').slice(-400);
 }
 
+function runFile(file, args, options) {
+  const task = execFileP(file, args, options);
+  task.child.stdin.end();
+  return task;
+}
+
+function claudeToken() {
+  const raw = readMaybe(CLAUDE_TOKEN_FILE);
+  return raw.replace(/^CLAUDE_CODE_OAUTH_TOKEN=/, '').trim();
+}
+
 // ChatGPT 로그인 사용. 모델은 읽기·웹 검색만 하고 최종 응답을 CLI가 파일에 저장한다.
+// Codex가 실패하면 Claude(구독 토큰)로 같은 지시를 한 번 더 실행하고 응답을 같은 파일에 저장한다.
 async function codexPass(prompt, work, outputFile, { webSearch = false } = {}) {
   const outputPath = path.join(work, outputFile);
   fs.rmSync(outputPath, { force: true });
@@ -123,20 +139,35 @@ async function codexPass(prompt, work, outputFile, { webSearch = false } = {}) {
     prompt,
     '설명이나 코드 펜스 없이 요청한 결과만 반환한다.',
   ].join('\n');
-  const task = execFileP(CODEX, [
-    'exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
-    '--model', CODEX_MODEL, '--sandbox', 'read-only',
-    '-c', `model_reasoning_effort="${CODEX_EFFORT}"`, '-c', 'project_doc_max_bytes=0',
-    '-c', `web_search="${webSearch ? 'live' : 'disabled'}"`,
-    '--output-last-message', outputPath, instructions,
+  try {
+    const { stdout } = await runFile(CODEX, [
+      'exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
+      '--model', CODEX_MODEL, '--sandbox', 'read-only',
+      '-c', `model_reasoning_effort="${CODEX_EFFORT}"`, '-c', 'project_doc_max_bytes=0',
+      '-c', `web_search="${webSearch ? 'live' : 'disabled'}"`,
+      '--output-last-message', outputPath, instructions,
+    ], {
+      cwd: work,
+      env: { HOME, PATH: '/opt/homebrew/bin:/usr/bin:/bin', TMPDIR: os.tmpdir() },
+      timeout: 300000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    return stdout;
+  } catch (e) {
+    log(`PROVIDER-FALLBACK ${outputFile}: ${CODEX_MODEL} 실패 → Claude ${CLAUDE_MODEL} (원인: ${failReason(e)})`);
+  }
+  const token = claudeToken();
+  const { stdout } = await runFile(CLAUDE, [
+    '-p', instructions, '--no-session-persistence', '--model', CLAUDE_MODEL,
+    '--allowedTools', webSearch ? 'Read,WebSearch,WebFetch' : 'Read',
+    '--permission-mode', 'dontAsk',
   ], {
     cwd: work,
-    env: { HOME, PATH: '/opt/homebrew/bin:/usr/bin:/bin', TMPDIR: os.tmpdir() },
-    timeout: 300000,
+    env: { HOME, PATH: '/opt/homebrew/bin:/usr/bin:/bin', TMPDIR: os.tmpdir(), ...(token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {}) },
+    timeout: 600000,
     maxBuffer: 10 * 1024 * 1024,
   });
-  task.child.stdin.end();
-  const { stdout } = await task;
+  fs.writeFileSync(outputPath, stdout.trim());
   return stdout;
 }
 
@@ -359,4 +390,4 @@ process.on('SIGTERM', () => { log('SIGTERM'); process.exit(0); });
 process.on('SIGINT', () => { log('SIGINT'); process.exit(0); });
 // 연결이 유지되는 동안에도 실패·누락 글을 다시 확인한다.
 setInterval(() => catchUp().catch(e => log(`catchup err: ${e.message}`)), 5 * 60 * 1000);
-log(`navi-daemon started; model=${CODEX_MODEL} effort=${CODEX_EFFORT}`);
+log(`navi-daemon started; model=${CODEX_MODEL} effort=${CODEX_EFFORT} fallback=claude ${CLAUDE_MODEL}`);

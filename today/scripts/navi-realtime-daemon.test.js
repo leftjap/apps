@@ -131,6 +131,31 @@ function expectSolCalls(calls) {
 }
 
 describe('automatic comments with Sol and submission guards', () => {
+  it('falls back to Claude for every pass when Codex rejects the model', async () => {
+    state.behavior = async (file, args, options) => {
+      state.calls.push({ file, args, options });
+      if (file.endsWith('/codex')) {
+        const e = new Error('codex failed');
+        e.stderr = "ERROR: The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.";
+        throw e;
+      }
+      expect(file).toBe('/opt/homebrew/bin/claude');
+      expect(options.env).not.toHaveProperty('SUPABASE_SERVICE_ROLE_KEY');
+      const prompt = args[args.indexOf('-p') + 1];
+      const text = /팩트체커|톤 검토자/.test(prompt)
+        ? JSON.stringify({ ok: true, problems: [], fix: '' })
+        : '산책 한 번에 오늘의 기분도 한 바퀴 돌았네요.';
+      return { stdout: `${text}\n`, stderr: '' };
+    };
+    await run();
+    expect(state.comments).toHaveLength(1);
+    expect(state.comments[0].body).toBe('산책 한 번에 오늘의 기분도 한 바퀴 돌았네요.');
+    const claudeCalls = state.calls.filter(c => c.file.endsWith('/claude'));
+    expect(claudeCalls).toHaveLength(3);
+    expect(claudeCalls[1].args[claudeCalls[1].args.indexOf('--allowedTools') + 1]).toBe('Read,WebSearch,WebFetch');
+    expect(claudeCalls[0].args[claudeCalls[0].args.indexOf('--allowedTools') + 1]).toBe('Read');
+  });
+
   it.each(['navi', 'soyoun_navi'])('uses GPT-6.2 Sol xhigh for all passes on %s', async kind => {
     state.entries[0].kind = kind;
     await run();
@@ -142,17 +167,19 @@ describe('automatic comments with Sol and submission guards', () => {
       'web_search="disabled"', 'web_search="live"', 'web_search="disabled"',
     ]);
   });
-  it('holds the comment and logs the CLI error when Sol is unavailable', async () => {
+  it('holds the comment and logs both CLI errors when Sol and Claude are unavailable', async () => {
     state.behavior = async (file, args, options) => {
       state.calls.push({ file, args, options });
-      throw Object.assign(new Error('Command failed'), { stdout: 'Codex usage limit reached\n', stderr: '' });
+      const out = file.endsWith('/codex') ? 'Codex usage limit reached\n' : "You've hit your weekly limit\n";
+      throw Object.assign(new Error('Command failed'), { stdout: out, stderr: '' });
     };
     await run();
     const lines = logSpy.mock.calls.map(c => c.join(' '));
-    expect(lines.find(l => l.includes('generation failed'))).toContain('Codex usage limit reached');
+    expect(lines.find(l => l.includes('PROVIDER-FALLBACK'))).toContain('Codex usage limit reached');
+    expect(lines.find(l => l.includes('generation failed'))).toContain("You've hit your weekly limit");
     expect(state.comments).toHaveLength(0);
-    expect(state.calls).toHaveLength(1);
-    expectSolCalls(state.calls);
+    expect(state.calls.map(c => path.basename(c.file))).toEqual(['codex', 'claude']);
+    expectSolCalls(state.calls.slice(0, 1));
   });
   it.each([null, '2026-01-01T04:00:00Z'])('does not recreate an existing or deleted AI comment (%s)', async deleted_at => {
     state.comments = [aiComment({ deleted_at })];
