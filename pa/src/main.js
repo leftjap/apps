@@ -1993,8 +1993,6 @@ function renderCompletedResult(attempt, script) {
   applyAlignmentToCards(initModelEnv, initUserEnv);
 
   const spokenCards = segCardsData.filter((c) => c.spoken);
-  const weakCards = spokenCards.filter((c) => c.hasIssue);
-  const unspokenCards = segCardsData.filter((c) => !c.spoken);
   const spokenIndices = spokenCards.map((c) => c.idx);
   const isPartial =
     Boolean(fb.is_partial_recording) ||
@@ -2153,12 +2151,6 @@ function renderCompletedResult(attempt, script) {
     attempt.user_audio_url ||
     (state.lastUploadedDraft?.attemptId === attempt.id ? state.lastUploadedDraft.playbackUrl : '');
 
-  // ③ 문장별 필터 (왼쪽 0: 전체/녹음한 문장 | 오른쪽 1: 다시 연습할 문장)
-  const leftTabLabel = isPartial ? '녹음한 문장' : '전체 문장';
-  const leftTabCount = isPartial ? spokenCards.length : segments.length;
-  const retryCount = weakCards.length;
-  const defaultSegFilter = retryCount > 0 ? 'retry' : 'all';
-
   const formatSpeedMeta = (c) => {
     const durText = c.spoken
       ? `기준 ${c.refDur.toFixed(1)}초 · 나 ${c.userDur.toFixed(1)}초`
@@ -2217,22 +2209,6 @@ function renderCompletedResult(attempt, script) {
     `;
   };
 
-  // 미녹음 문장 한 줄 접기
-  let unspokenSummaryHtml = '';
-  if (unspokenCards.length > 0) {
-    const firstU = unspokenCards[0].idx + 1;
-    const lastU = unspokenCards[unspokenCards.length - 1].idx + 1;
-    const rangeLbl = firstU === lastU ? `문장 ${firstU}` : `문장 ${firstU}–${lastU}`;
-    unspokenSummaryHtml = `
-      <details id="unspoken-summary" class="unspoken-summary">
-        <summary><b>${rangeLbl}</b> 미녹음 · ${unspokenCards.length}문장</summary>
-        <ol class="unspoken-list">
-          ${unspokenCards.map((c) => `<li><span>${c.idx + 1}</span><span>${escapeHtml(c.seg.text)}</span></li>`).join('')}
-        </ol>
-      </details>
-    `;
-  }
-
   const acousticRetryHtml = isAcousticOnly
     ? `<div class="inline-action-wrap"><button id="btn-reeval-inline" type="button" class="btn btn-primary btn-block">AI 정밀 채점 실행</button><p id="reeval-inline-msg" class="error-text"></p></div>`
     : '';
@@ -2282,7 +2258,7 @@ function renderCompletedResult(attempt, script) {
     <article class="card cmp" aria-labelledby="cmp-title">
       <header class="cmp-head">
         <h3 id="cmp-title" class="cmp-title">문장별 1:1 비교</h3>
-        <span class="v3-card-sub">총 ${segments.length}문장</span>
+        <span class="v3-card-sub">${spokenCards.length && spokenCards.length < segments.length ? `${spokenCards.length}/${segments.length}문장` : `총 ${spokenCards.length || segments.length}문장`}</span>
       </header>
 
       <div id="fullplay-box" class="fullplay" style="--p:0"${userAudioSrc ? '' : ' hidden'}>
@@ -2303,16 +2279,6 @@ function renderCompletedResult(attempt, script) {
         <audio id="attempt-audio" preload="metadata" src="${escapeHtml(userAudioSrc)}" data-fallback-duration="${fullUserDur}" hidden></audio>
       </div>
 
-      <div id="seg-filter-bar" class="seg" role="tablist" aria-label="문장 필터" data-active="${defaultSegFilter === 'retry' ? '1' : '0'}">
-        <button id="tab-all" class="seg-tab" type="button" role="tab" data-seg-filter="all"
-                aria-selected="${defaultSegFilter === 'all'}" aria-controls="sent-panel"
-                tabindex="${defaultSegFilter === 'all' ? '0' : '-1'}">${leftTabLabel}<span class="seg-n">${leftTabCount}</span></button>
-        <button id="tab-retry" class="seg-tab" type="button" role="tab" data-seg-filter="retry"
-                aria-selected="${defaultSegFilter === 'retry'}" aria-controls="sent-panel"
-                tabindex="${defaultSegFilter === 'retry' ? '0' : '-1'}"${retryCount === 0 ? ' disabled aria-disabled="true"' : ''}>다시 연습할 문장<span class="seg-n">${retryCount}</span></button>
-      </div>
-      ${isPartial && unspokenCards.length > 0 ? `<p class="cmp-note">녹음하지 않은 ${unspokenCards.length}문장은 제외했습니다</p>` : ''}
-
       <div class="cmp-tools">
         <button id="btn-auto-next" type="button" class="switch" role="switch" aria-checked="${state.autoNextSentence}">
           <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
@@ -2322,48 +2288,39 @@ function renderCompletedResult(attempt, script) {
       </div>
       <p id="wp-status" class="wp-status-note" aria-live="polite"></p>
 
-      <div id="sent-panel" role="tabpanel" aria-labelledby="${defaultSegFilter === 'retry' ? 'tab-retry' : 'tab-all'}">
-        <ol id="seg-compare-list" class="sent-list">
-          ${segCardsData
-            .map((c) => {
-              const meta = formatSpeedMeta(c);
-              const flagHtml = c.quality === 'improve'
-                ? '<span class="seg-flag is-warn">교정 추천</span>'
-                : c.quality === 'good'
-                  ? '<span class="seg-flag is-good">양호</span>'
-                  : c.quality === 'skipped'
-                    ? '<span class="seg-flag is-warn">건너뜀</span>'
-                    : '<span class="seg-flag is-muted">미녹음</span>';
-              const catTags = Array.from(new Set(c.segIssues.map((x) => CATEGORY_META[x.category]?.name || x.category)))
-                .map((t) => `<span class="seg-cat-tag">${escapeHtml(t)}</span>`)
-                .join('');
-              const tipsHtml = c.segIssues.length
-                ? c.segIssues
-                    .map(
-                      (iss) => `
+      <ol id="seg-compare-list" class="sent-list">
+        ${
+          spokenCards.length
+            ? spokenCards
+                .map((c) => {
+                  const meta = formatSpeedMeta(c);
+                  const flagHtml = c.quality === 'improve'
+                    ? '<span class="seg-flag is-warn">교정 추천</span>'
+                    : '<span class="seg-flag is-good">양호</span>';
+                  const catTags = Array.from(new Set(c.segIssues.map((x) => CATEGORY_META[x.category]?.name || x.category)))
+                    .map((t) => `<span class="seg-cat-tag">${escapeHtml(t)}</span>`)
+                    .join('');
+                  const tipsHtml = c.segIssues.length
+                    ? c.segIssues
+                        .map(
+                          (iss) => `
                   <p class="seg-tip">
                     <strong>${escapeHtml(CATEGORY_META[iss.category]?.name || iss.category)} · "${escapeHtml(iss.phrase)}"</strong>
                     ${escapeHtml(iss.issue)}${iss.tip ? ` — ${escapeHtml(iss.tip)}` : ''}
                   </p>
                 `,
-                    )
-                    .join('')
-                : c.quality === 'good'
-                  ? '<p class="seg-tip is-good"><strong>양호</strong>기준 보이스와 발성·흐름이 잘 맞습니다.</p>'
-                  : '';
+                        )
+                        .join('')
+                    : '<p class="seg-tip is-good"><strong>양호</strong>기준 보이스와 발성·흐름이 잘 맞습니다.</p>';
 
-              const hiddenByDefault =
-                (defaultSegFilter === 'retry' && !c.hasIssue) ||
-                (defaultSegFilter === 'all' && isPartial && !c.spoken);
-              const noStr = String(c.idx + 1).padStart(2, '0');
+                  const noStr = String(c.idx + 1).padStart(2, '0');
 
-              return `
+                  return `
                 <li id="seg-card-${c.idx}" class="sent"
                     data-idx="${c.idx}"
-                    data-state="${c.hasIssue ? 'weak' : c.spoken ? 'good' : 'missed'}"
-                    data-spoken="${c.spoken}"
-                    data-weak="${c.hasIssue}"
-                    ${hiddenByDefault ? 'hidden' : ''}>
+                    data-state="${c.hasIssue ? 'weak' : 'good'}"
+                    data-spoken="true"
+                    data-weak="${c.hasIssue}">
                   <div class="sent-top">
                     <span class="sent-no">${noStr}</span>
                     <div class="seg-tags">${catTags}</div>
@@ -2389,42 +2346,30 @@ function renderCompletedResult(attempt, script) {
                     <div class="mirror-head" aria-hidden="true"></div>
                   </div>
                   <div class="sent-actions">
-                    ${
-                      c.spoken
-                        ? `
-                      <button type="button" class="pbtn pbtn--both" data-seg-dual="${c.idx}" aria-pressed="false">
-                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
-                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
-                        <span>동시 비교</span>
-                      </button>
-                      <button type="button" class="pbtn pbtn--model pbtn--mini" data-seg-model="${c.idx}" aria-pressed="false">
-                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
-                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
-                        <span>기준</span>
-                      </button>
-                      <button type="button" class="pbtn pbtn--mine pbtn--mini" data-seg-mine="${c.idx}" aria-pressed="false">
-                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
-                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
-                        <span>나</span>
-                      </button>
-                    `
-                        : `
-                      <button type="button" class="pbtn pbtn--model" data-seg-model="${c.idx}" aria-pressed="false">
-                        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
-                        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
-                        <span>기준 듣기</span>
-                      </button>
-                    `
-                    }
+                    <button type="button" class="pbtn pbtn--both" data-seg-dual="${c.idx}" aria-pressed="false">
+                      <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
+                      <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+                      <span>동시 비교</span>
+                    </button>
+                    <button type="button" class="pbtn pbtn--model pbtn--mini" data-seg-model="${c.idx}" aria-pressed="false">
+                      <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
+                      <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+                      <span>기준</span>
+                    </button>
+                    <button type="button" class="pbtn pbtn--mine pbtn--mini" data-seg-mine="${c.idx}" aria-pressed="false">
+                      <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
+                      <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+                      <span>나</span>
+                    </button>
                   </div>
                   ${tipsHtml}
                 </li>
               `;
-            })
-            .join('')}
-        </ol>
-      </div>
-      ${unspokenSummaryHtml}
+                })
+                .join('')
+            : '<li class="sent-empty">녹음된 문장이 감지되지 않았습니다.</li>'
+        }
+      </ol>
     </article>
   `;
 
@@ -2627,44 +2572,6 @@ function renderCompletedResult(attempt, script) {
       playCtrl.autoNextTimer = 0;
     }
     try { localStorage.setItem('pa:auto-next', state.autoNextSentence ? 'true' : 'false'); } catch { /* ignore */ }
-  });
-
-  // Sentence filter tabs (0: all/spoken | 1: retry) with full roving-tabindex keyboard support
-  const segFilterBar = $('seg-filter-bar');
-  const sentPanel = $('sent-panel');
-  const applySegFilter = (mode) => {
-    if (mode === 'retry' && retryCount === 0) return;
-    if (segFilterBar) segFilterBar.dataset.active = mode === 'retry' ? '1' : '0';
-    if (sentPanel) sentPanel.setAttribute('aria-labelledby', mode === 'retry' ? 'tab-retry' : 'tab-all');
-    for (const b of root.querySelectorAll('[data-seg-filter]')) {
-      const active = b.dataset.segFilter === mode;
-      b.setAttribute('aria-selected', String(active));
-      b.setAttribute('tabindex', active ? '0' : '-1');
-    }
-    for (const li of root.querySelectorAll('#seg-compare-list > .sent')) {
-      if (mode === 'retry') li.hidden = li.dataset.weak !== 'true';
-      else li.hidden = isPartial ? li.dataset.spoken !== 'true' : false;
-    }
-  };
-  const segTabButtons = Array.from(root.querySelectorAll('[data-seg-filter]'));
-  for (const fbBtn of segTabButtons) {
-    fbBtn.addEventListener('click', () => applySegFilter(fbBtn.dataset.segFilter));
-  }
-  segFilterBar?.addEventListener('keydown', (ev) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
-    const enabledTabs = segTabButtons.filter((b) => !b.disabled);
-    if (enabledTabs.length < 2) return;
-    const cur = enabledTabs.indexOf(document.activeElement);
-    if (cur < 0) return;
-    ev.preventDefault();
-    let nextIdx = cur;
-    if (ev.key === 'ArrowRight') nextIdx = (cur + 1) % enabledTabs.length;
-    else if (ev.key === 'ArrowLeft') nextIdx = (cur - 1 + enabledTabs.length) % enabledTabs.length;
-    else if (ev.key === 'Home') nextIdx = 0;
-    else if (ev.key === 'End') nextIdx = enabledTabs.length - 1;
-    const target = enabledTabs[nextIdx];
-    applySegFilter(target.dataset.segFilter);
-    target.focus();
   });
 
   // Compact 7-factor interactive chips -> update single 1-line explanation strip

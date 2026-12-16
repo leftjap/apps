@@ -77,7 +77,8 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('성량'), true);
     assert.equal(content.includes('내 녹음 전체 듣기'), true);
     assert.equal(content.includes('동시 비교'), true);
-    assert.equal(content.includes('다시 연습할 문장'), true);
+    assert.equal(content.includes('다시 연습할 문장'), false);
+    assert.equal(content.includes('seg-filter-bar'), false);
     assert.equal(content.includes('다음 문장 이어서'), true);
     assert.equal(content.includes('mirror-svg'), true);
     assert.equal(content.includes('pbtn--both'), true);
