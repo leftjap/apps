@@ -1806,8 +1806,8 @@ html {
   position: relative;
   display: grid;
   place-items: center;
-  inline-size: 148px;
-  block-size: 148px;
+  inline-size: 152px;
+  block-size: 152px;
 }
 
 .cat-ring {
@@ -1819,16 +1819,40 @@ html {
   pointer-events: none;
 }
 
+.cat-spinner {
+  position: absolute;
+  inset: 4px;
+  inline-size: 144px;
+  block-size: 144px;
+  pointer-events: none;
+}
+
+.cat-spinner circle {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.cat-spinner-track {
+  stroke: color-mix(in srgb, var(--line-strong) 55%, transparent);
+}
+
+.cat-spinner-arc {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-dasharray: 105 320;
+}
+
 .cat-portrait-wrap {
   position: relative;
   z-index: 1;
   inline-size: 124px;
   block-size: 124px;
   padding: 4px;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  border: 1.5px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   border-radius: 50%;
   background: var(--bg);
   box-shadow: 0 10px 28px -12px rgb(70 45 20 / 0.22);
+  overflow: hidden;
 }
 
 .cat-portrait {
@@ -1837,6 +1861,7 @@ html {
   block-size: 100%;
   border-radius: 50%;
   object-fit: cover;
+  transform-origin: 50% 62%;
 }
 
 .cat-eq-badge {
@@ -1872,8 +1897,29 @@ html {
 .cat-eq-badge i:nth-child(3) { transform: scaleY(0.6); }
 
 .eval-loading.has-error .cat-ring,
-.eval-loading.has-error .cat-eq-badge {
+.eval-loading.has-error .cat-spinner,
+.eval-loading.has-error .cat-eq-badge,
+.eval-loading.has-error .load-bar {
   display: none;
+}
+
+.load-bar {
+  position: relative;
+  inline-size: 100%;
+  max-inline-size: 210px;
+  block-size: 4px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.load-bar i {
+  display: block;
+  inline-size: 42%;
+  block-size: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 35%, transparent), var(--accent), color-mix(in srgb, var(--accent) 35%, transparent));
+  transform: translateX(-100%);
 }
 
 .load-copy {
@@ -3555,9 +3601,18 @@ html {
     animation: pa-pop 420ms var(--ease-spring) backwards;
   }
 
-  /* 고양이 로딩 캐릭터 모션 */
+  /* 고양이 로딩 캐릭터 모션 & 로딩 애니 */
   .cat-portrait-wrap {
     animation: pa-cat-float 2.8s ease-in-out infinite;
+  }
+  .cat-portrait {
+    animation: pa-cat-tilt 3.4s ease-in-out infinite;
+  }
+  .cat-spinner {
+    animation: pa-spin 1.45s linear infinite;
+  }
+  .load-bar i {
+    animation: pa-load-glide 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
   .cat-ring-1 {
     animation: pa-cat-sonar 2.4s var(--ease-out) infinite;
@@ -3764,7 +3819,17 @@ html {
 
 @keyframes pa-cat-float {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-5px); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes pa-cat-tilt {
+  0%, 100% { transform: rotate(-3deg) scale(1.01); }
+  50% { transform: rotate(3deg) scale(1.035); }
+}
+
+@keyframes pa-load-glide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
 }
 
 @keyframes pa-cat-sonar {

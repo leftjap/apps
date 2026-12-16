@@ -177,8 +177,12 @@
           <div class="cat-loader" aria-hidden="true">
             <span class="cat-ring cat-ring-1"></span>
             <span class="cat-ring cat-ring-2"></span>
+            <svg class="cat-spinner" viewBox="0 0 144 144" focusable="false">
+              <circle class="cat-spinner-track" cx="72" cy="72" r="66"/>
+              <circle class="cat-spinner-arc" cx="72" cy="72" r="66"/>
+            </svg>
             <div class="cat-portrait-wrap">
-              <img class="cat-portrait" src="loading-cat.webp?v=2" alt="" width="132" height="132" decoding="async">
+              <img class="cat-portrait" src="loading-cat.webp?v=3" alt="" width="132" height="132" decoding="async">
             </div>
             <span class="cat-eq-badge"><i></i><i></i><i></i></span>
           </div>
@@ -186,6 +190,7 @@
             <p id="load-title" class="load-title" role="status">기준 보이스와 꼼꼼히 비교하고 있어요</p>
             <p id="load-elapsed" class="load-elapsed">경과 <span id="load-timer" role="timer">0:00</span> · 보통 6–12초</p>
           </div>
+          <div class="load-bar" aria-hidden="true"><i></i></div>
           <ol id="load-steps" class="load-steps">
             <li data-step="upload" class="is-active" aria-current="step">업로드</li>
             <li data-step="acoustic" class="is-pending">파형 비교</li>
