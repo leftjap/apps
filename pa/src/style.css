@@ -2131,7 +2131,160 @@ html {
   margin-block-end: 0;
 }
 
-/* 1) 히어로 */
+/* 0) 상단 대본 불일치·오독 카드 */
+.mis-card {
+  gap: 8px;
+  padding: 14px 16px;
+  border-color: color-mix(in srgb, var(--low) 34%, var(--line));
+  background: color-mix(in srgb, var(--low-tint) 55%, var(--surface));
+}
+
+.mis-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mis-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--low);
+}
+
+.mis-count {
+  min-inline-size: 20px;
+  block-size: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--low);
+  color: var(--surface);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.mis-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mis-list li + li .mis-row {
+  border-block-start: 1px solid color-mix(in srgb, var(--low) 16%, var(--line));
+}
+
+.mis-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding: 7px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mis-no {
+  flex: none;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.mis-pair {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  font-size: 14.5px;
+  line-height: 1.45;
+}
+
+.mis-exp {
+  color: var(--ink-3);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--low) 62%, transparent);
+}
+
+.mis-arrow {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.mis-heard {
+  font-weight: 650;
+  color: var(--low);
+  text-decoration: underline wavy color-mix(in srgb, var(--low) 55%, transparent);
+  text-underline-offset: 4px;
+}
+
+.mis-kind {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--low-tint);
+  color: var(--low);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.mis-more {
+  border-block-start: 1px solid color-mix(in srgb, var(--low) 16%, var(--line));
+  padding-block-start: 6px;
+}
+
+.mis-more summary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--low);
+  cursor: pointer;
+  list-style: none;
+}
+
+.mis-more summary::-webkit-details-marker {
+  display: none;
+}
+
+.mis-heard-quote {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--low) 20%, var(--line));
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.mis-quote-lbl {
+  display: inline-block;
+  margin-inline-end: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--low);
+}
+
+/* 1) 히어로 (점수·판정별 data-tone 적용) */
+.result-hero {
+  --hero-tone: var(--accent-strong);
+  --hero-tint: var(--accent-tint);
+}
+
+.result-hero[data-tone="good"]     { --hero-tone: var(--good);  --hero-tint: var(--good-tint); }
+.result-hero[data-tone="low"]      { --hero-tone: var(--fair);  --hero-tint: var(--fair-tint); }
+.result-hero[data-tone="mismatch"] { --hero-tone: var(--low);   --hero-tint: var(--low-tint); }
+.result-hero[data-tone="acoustic"] { --hero-tone: var(--ink-2); --hero-tint: var(--surface-2); }
+
 .hero-top {
   display: grid;
   grid-template-columns: 124px minmax(0, 1fr);
@@ -2161,10 +2314,18 @@ html {
 
 .gauge-value {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--hero-tone);
   stroke-width: 8;
   stroke-linecap: round;
   stroke-dasharray: var(--score, 0) 100;
+}
+
+.gauge-target {
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 13;
+  stroke-dasharray: 0.8 99.2;
+  opacity: 0.52;
 }
 
 .gauge-center {
@@ -2199,18 +2360,27 @@ html {
   translate: -50% 0;
   padding: 3px 10px;
   border-radius: 999px;
-  background: var(--accent-tint);
-  color: var(--accent-text);
+  background: var(--hero-tint);
+  color: var(--hero-tone);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
   white-space: nowrap;
 }
 
 .hero-info {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   min-inline-size: 0;
+}
+
+.hero-verdict {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--hero-tone);
 }
 
 .hero-meta-line {
@@ -2218,7 +2388,7 @@ html {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 6px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -2245,74 +2415,21 @@ html {
 }
 
 .hero-summary {
-  font-size: 15px;
-  font-weight: 500;
-  line-height: 1.6;
-  color: var(--ink);
-}
-
-.misread-box {
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: var(--radius-md);
-  background: var(--accent-tint);
-  color: var(--ink);
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.misread-box:empty {
-  display: none;
-}
-
-.misread-box strong {
-  font-weight: 600;
-  color: var(--accent-text);
-}
-
-.hero-top3 {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-block-start: 14px;
-  border-block-start: 1px solid var(--line);
-}
-
-.hero-top3 ol {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.jump-btn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  inline-size: 100%;
-  min-block-size: var(--target-size);
-  padding: 8px 12px 8px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
+  font-size: 14.5px;
+  font-weight: 450;
+  line-height: 1.55;
   color: var(--ink);
-  font-size: 14px;
-  text-align: start;
 }
 
-.jump-rank {
-  flex: none;
-  display: grid;
-  place-items: center;
-  inline-size: 24px;
-  block-size: 24px;
-  border-radius: 8px;
-  background: var(--accent-tint);
-  color: var(--accent-text);
-  font-size: 12px;
-  font-weight: 650;
+.hero-warn {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--fair-tint);
+  color: var(--fair);
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .hero-meta-line .meta-up {
@@ -2333,36 +2450,6 @@ html {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.jump-text {
-  flex: 1;
-  min-inline-size: 0;
-  font-weight: 500;
-  line-height: 1.45;
-}
-
-.jump-text small {
-  display: block;
-  margin-block-start: 2px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--ink-3);
-}
-
-.jump-go {
-  flex: none;
-  color: var(--ink-3);
-}
-
-@media (hover: hover) {
-  .jump-btn:hover {
-    border-color: var(--line-strong);
-    background: var(--surface-2);
-  }
-  .jump-btn:hover .jump-go {
-    color: var(--accent-text);
-  }
 }
 
 @media (max-width: 359px) {
@@ -2458,6 +2545,11 @@ html {
 .radar-dot.is-fair { fill: var(--fair); }
 .radar-dot.is-low  { fill: var(--low); }
 
+.radar-dot.is-active {
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
 .radar-halo {
   fill: var(--low);
   fill-opacity: 0.18;
@@ -2465,7 +2557,7 @@ html {
 
 .radar-lbl {
   fill: var(--ink-2);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -2477,71 +2569,123 @@ html {
   fill: var(--good);
 }
 
-.radar-pct {
-  font-size: 9.5px;
-  font-weight: 500;
-  opacity: 0.85;
+.radar-lbl.is-active {
+  fill: var(--ink);
+  font-weight: 700;
+}
+
+.factor-side {
+  inline-size: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .factor-grid {
   inline-size: 100%;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
 .fchip {
   --fc-color: var(--ink-2);
   --fc-tint: var(--surface-2);
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  min-block-size: 46px;
-  padding: 5px 4px;
+  gap: 1px;
+  min-block-size: 58px;
+  padding: 6px 4px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
   text-align: center;
+  cursor: pointer;
 }
 
 .fchip[data-level="good"] { --fc-color: var(--good); --fc-tint: var(--good-tint); }
 .fchip[data-level="fair"] { --fc-color: var(--fair); --fc-tint: var(--fair-tint); }
-.fchip[data-level="low"]  { --fc-color: var(--low);  --fc-tint: var(--low-tint);  border-color: color-mix(in srgb, var(--low) 36%, var(--line)); background: color-mix(in srgb, var(--low-tint) 45%, var(--surface)); }
+.fchip[data-level="low"]  { --fc-color: var(--low);  --fc-tint: var(--low-tint); }
 
-.fchip.is-ref {
-  border-style: dashed;
+.fchip[data-level="low"]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-start: 6px;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: var(--low);
 }
 
 .fchip[aria-pressed="true"] {
-  border-style: solid;
   border-color: var(--fc-color);
   background: var(--fc-tint);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--fc-color) 28%, transparent);
 }
 
-.fchip-top {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 11.5px;
+.fchip-name {
+  font-size: 12px;
   font-weight: 600;
+  color: var(--ink-2);
   line-height: 1.2;
 }
 
 .fchip-grade {
-  font-size: 10.5px;
+  font-size: 17px;
   font-weight: 700;
+  line-height: 1.15;
   color: var(--fc-color);
 }
 
 .fchip-val {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
+}
+
+.factor-ref {
+  --fc-color: var(--ink-2);
+  --fc-tint: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 6px 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.factor-ref[data-level="good"] { --fc-color: var(--good); --fc-tint: var(--good-tint); }
+.factor-ref[data-level="fair"] { --fc-color: var(--fair); --fc-tint: var(--fair-tint); }
+.factor-ref[data-level="low"]  { --fc-color: var(--low);  --fc-tint: var(--low-tint); }
+
+.factor-ref[aria-pressed="true"] {
+  border-style: solid;
+  border-color: var(--fc-color);
+  background: var(--fc-tint);
+}
+
+.factor-ref b {
+  color: var(--ink);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.factor-ref small {
+  font-size: 11px;
+  color: var(--ink-3);
 }
 
 .factor-detail {
@@ -2584,8 +2728,17 @@ html {
   .fchip {
     flex-direction: row;
     justify-content: space-between;
-    min-block-size: 38px;
-    padding: 6px 10px;
+    gap: 6px;
+    min-block-size: 40px;
+    padding: 6px 10px 6px 14px;
+  }
+  .fchip-grade {
+    order: 2;
+    font-size: 15px;
+    margin-inline-start: auto;
+  }
+  .fchip-val {
+    order: 3;
   }
 }
 
@@ -2619,9 +2772,21 @@ html {
 
 .cmp-head {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmp-head-main {
+  display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+}
+
+.cmp-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
 .cmp-title {
@@ -2630,6 +2795,16 @@ html {
   font-weight: 650;
   line-height: 1.35;
   letter-spacing: -0.01em;
+}
+
+.switch--compact {
+  flex: none;
+  gap: 6px;
+  min-block-size: 36px;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-2);
 }
 
 /* 내 녹음 전체 듣기 (초슬림 1줄 미니 플레이어) */
@@ -2864,9 +3039,15 @@ html {
   border-color: var(--accent);
 }
 
-.sent[data-state="weak"] {
+.sent[data-state="mismatch"] {
   --state-color: var(--low);
   --state-tint: var(--low-tint);
+  border-inline-start: 3px solid var(--low);
+}
+
+.sent[data-state="weak"] {
+  --state-color: var(--fair);
+  --state-tint: var(--fair-tint);
 }
 
 .sent[data-state="good"] {
@@ -2881,8 +3062,34 @@ html {
   border-color: var(--line-strong);
 }
 
+.sent[data-playing="true"],
 .sent.is-target {
   border-color: var(--accent);
+}
+
+.mis-mark {
+  background: transparent;
+  color: inherit;
+  text-decoration: underline wavy var(--low);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  border-radius: 3px;
+}
+
+.sent-mis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  margin: -2px 0 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.sent-mis-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
 }
 
 .sent.is-target::after {
@@ -2978,7 +3185,7 @@ html {
 /* 상향 2단 Area Path 그래프 (기준·나 모두 바닥선에서 위로 채움 + t=0 시작점 정렬) */
 .mirror {
   position: relative;
-  block-size: 96px;
+  block-size: 84px;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -3047,8 +3254,9 @@ html {
   font-size: 10.5px;
   font-weight: 600;
   line-height: 16px;
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
-  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
 }
 
 .mirror-tag--model {
@@ -3057,7 +3265,7 @@ html {
 }
 
 .mirror-tag--mine {
-  inset-block-start: 52px;
+  inset-block-start: calc(50% + 4px);
   color: var(--accent-text);
 }
 
@@ -3215,30 +3423,35 @@ html {
   }
 }
 
-.seg-tip {
+.seg-tips {
   padding: 10px 12px 10px 14px;
-  border-inline-start: 2px solid var(--accent);
+  border-inline-start: 2px solid var(--state-color);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--surface-2);
-  color: var(--ink-2);
-  font-size: 13.5px;
-  line-height: 1.6;
 }
 
-.seg-tip strong {
+.seg-tips .seg-tip {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.seg-tips .seg-tip + .seg-tip {
+  margin-block-start: 8px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--line);
+}
+
+.seg-tips .seg-tip strong {
   display: block;
   margin-block-end: 2px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--accent-text);
-}
-
-.seg-tip.is-good {
-  border-inline-start-color: var(--good);
-}
-
-.seg-tip.is-good strong {
-  color: var(--good);
 }
 
 @media (min-width: 480px) {
@@ -3628,25 +3841,36 @@ html {
 
   /* 7요소 레이더 등장 & 칩 피드백 */
   .radar-shape {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: pa-radar-pop 460ms var(--ease-out) backwards;
+    transform-box: view-box;
+    transform-origin: 140px 110px;
+    animation: pa-radar-pop 420ms var(--ease-out) 140ms backwards;
   }
-  .fchip {
+  .fchip,
+  .factor-ref {
     transition: background-color 150ms ease, border-color 150ms ease, scale 120ms var(--ease-out);
   }
-  .fchip:active {
+  .fchip:active,
+  .factor-ref:active {
     scale: 0.96;
   }
 
   /* 결과·연습 카드 등장 (backwards만 사용해 transform 잔류 차단) */
   .practice-body > *,
   .result-stack > * {
-    animation: pa-rise 360ms var(--ease-out) backwards;
+    animation: pa-rise 260ms var(--ease-out) backwards;
+    animation-delay: calc(var(--i, 0) * 50ms);
   }
-  :is(.practice-body, .result-stack) > :nth-child(2) { animation-delay: 45ms; }
-  :is(.practice-body, .result-stack) > :nth-child(3) { animation-delay: 90ms; }
-  :is(.practice-body, .result-stack) > :nth-child(4) { animation-delay: 135ms; }
+  .practice-body > :nth-child(2) { animation-delay: 45ms; }
+  .practice-body > :nth-child(3) { animation-delay: 90ms; }
+  .practice-body > :nth-child(4) { animation-delay: 135ms; }
+
+  .sent {
+    transition: border-color 160ms var(--ease-out);
+  }
+
+  .sent.is-target .mis-mark {
+    animation: pa-mis-flash 900ms var(--ease-out);
+  }
 
   /* CRITICAL: .view-panel은 position:fixed 자손(#rec-dock, .result-actions)을 포함하므로
      절대 translate/transform/forwards를 쓰지 않고 opacity-only fade만 적용 */
@@ -3848,4 +4072,9 @@ html {
 @keyframes pa-flash {
   0%, 35% { opacity: 1; }
   100% { opacity: 0; }
+}
+
+@keyframes pa-mis-flash {
+  0%, 30% { background: var(--low-tint); }
+  100% { background: transparent; }
 }

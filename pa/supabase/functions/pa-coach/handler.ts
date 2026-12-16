@@ -1,5 +1,6 @@
 import { constantTimeEqual, signToken, verifyToken } from './auth.ts';
 import {
+  analyzeSpeechPresence,
   buildGeminiPayload,
   callGeminiEvaluation,
   GeminiFileUriError,
@@ -532,6 +533,7 @@ export function createHandler(deps: {
       rubricSpec?: RubricSpec | null;
       clientMetrics?: Record<string, unknown>;
       durationSec?: number;
+      lowVolume?: boolean;
       signal?: AbortSignal;
     },
   ): Promise<any | null> {
@@ -562,6 +564,17 @@ export function createHandler(deps: {
         if (!userWav) throw new Error('녹음 WAV 파일을 불러올 수 없습니다.');
         if (!rubricSpec) throw new Error(`채점표를 찾을 수 없습니다: ${script.lang}`);
 
+        // Speech presence gate on re-evaluate path too
+        const speechGate = analyzeSpeechPresence(userWav);
+        if (!speechGate.ok) {
+          throw new Error(
+            speechGate.reason === 'too_short'
+              ? '녹음이 너무 짧아 평가할 수 없습니다. 한 문장 이상 읽어 주세요.'
+              : '목소리가 거의 들리지 않습니다. 마이크를 확인하고 다시 녹음해 주세요.',
+          );
+        }
+        const lowVolume = preloaded?.lowVolume ?? speechGate.lowVolume;
+
         const segments = sanitizeSegments(script.segments);
         const wavDur = getWavDurationSec(userWav);
         const clientMetrics = preloaded?.clientMetrics ?? attemptForPath?.client_metrics ?? {};
@@ -583,6 +596,7 @@ export function createHandler(deps: {
             rubricSpec,
             modelMetrics: script.model_metrics ?? {},
             clientMetrics,
+            lowVolume,
             ...thinking,
           });
           return await callGeminiEvaluation(
@@ -591,8 +605,11 @@ export function createHandler(deps: {
               modelId,
               payload,
               rubricSpec,
+              segments,
               segmentCount: segments.length,
+              lang: script.lang,
               userDurationSec,
+              lowVolume,
               retryDelayMs: deps.retryDelayMs,
               usedFileUri: Boolean(audio.modelFileUri),
               signal: preloaded?.signal,
@@ -663,7 +680,7 @@ export function createHandler(deps: {
             ? 'AI 분석 시간이 초과되었습니다. 다시 시도해 주세요.'
             : /Gemini HTTP 40[0134]/i.test(rawMsg)
               ? 'AI 모델 또는 API 키 설정 오류가 발생했습니다. 설정을 확인해 주세요.'
-              : /크기는 6MB|합산 크기가 12MB/.test(rawMsg)
+              : /크기는 6MB|합산 크기가 12MB|목소리가 거의 들리지|녹음이 너무 짧아/.test(rawMsg)
                 ? rawMsg
                 : 'AI 분석 중 일시적인 오류가 발생했습니다. 다시 시도해 주세요.';
         if (!resolvedAttempt?.id) return null;
@@ -918,6 +935,19 @@ export function createHandler(deps: {
           return jsonRes(req, 400, { error: 'PCM WAV 파일만 평가할 수 있습니다.' });
         }
 
+        // Server-side PCM speech presence gate BEFORE Storage upload / DB insert / Gemini call!
+        const speechGate = analyzeSpeechPresence(userWav);
+        if (!speechGate.ok) {
+          return jsonRes(req, 422, {
+            error_code: speechGate.reason ?? 'no_speech',
+            error:
+              speechGate.reason === 'too_short'
+                ? '녹음이 너무 짧아 평가할 수 없습니다. 한 문장 이상 읽어 주세요.'
+                : '목소리가 거의 들리지 않습니다. 마이크를 확인하고 다시 녹음해 주세요.',
+            gate: { peakDbfs: speechGate.peakDbfs, activeSec: speechGate.activeSec },
+          });
+        }
+
         const script = await store.getScript(scriptId);
         if (!script) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
 
@@ -985,6 +1015,7 @@ export function createHandler(deps: {
           userWav,
           clientMetrics,
           durationSec,
+          lowVolume: speechGate.lowVolume,
           signal: evalAbort.signal,
         });
 

@@ -79,7 +79,13 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('동시 비교'), true);
     assert.equal(content.includes('다시 연습할 문장'), false);
     assert.equal(content.includes('seg-filter-bar'), false);
-    assert.equal(content.includes('다음 문장 이어서'), true);
+    assert.equal(content.includes('btn-auto-next'), true);
+    assert.equal(content.includes('mis-card'), true);
+    assert.equal(content.includes('factor-ref'), true);
+    assert.equal(content.includes('gauge-target'), true);
+    assert.equal(content.includes('hero-verdict'), true);
+    assert.equal(content.includes('최저 70'), false);
+    assert.equal(content.includes('hero-top3'), false);
     assert.equal(content.includes('mirror-svg'), true);
     assert.equal(content.includes('pbtn--both'), true);
     assert.equal(content.includes('연속 비교'), false);

@@ -176,16 +176,18 @@ function scoreToGradeLabel(score) {
   const n = Number(score) || 0;
   if (n >= 95) return 'S';
   if (n >= 88) return 'A+';
-  if (n >= 80) return 'A';
-  if (n >= 72) return 'B';
-  return 'C';
+  if (n >= 78) return 'A';
+  if (n >= 62) return 'B';
+  if (n >= 45) return 'C';
+  if (n >= 25) return 'D';
+  return 'F';
 }
 
 function simToLevel(sim) {
   const n = Number(sim);
   if (!Number.isFinite(n)) return 'fair';
   if (n >= 85) return 'good';
-  if (n >= 70) return 'fair';
+  if (n >= 65) return 'fair';
   return 'low';
 }
 
@@ -1647,6 +1649,15 @@ async function startAutoEvaluation(draft) {
         // fall through to retry error UI
       }
     }
+    if (err?.status === 422) {
+      if (state.pendingDraft === draft) state.pendingDraft = null;
+      revokeDraft(draft);
+      showLoadingError(
+        err?.message || '목소리가 거의 들리지 않습니다. 마이크를 확인하고 다시 녹음해 주세요.',
+        { canRetryUpload: false, saveDraft: null },
+      );
+      return;
+    }
     showLoadingError(
       `${err?.message || '업로드 중 오류가 발생했습니다.'} 녹음은 안전하게 보관 중입니다.`,
       { canRetryUpload: true, saveDraft: draft },
@@ -1751,8 +1762,97 @@ function startPollingAttempt(attemptId) {
   state.pollTimer = setTimeout(poll, 1200);
 }
 
-// ---------- V7 Completed Analysis Renderer (Compact 7-Factor Radar + Onset-Aligned 1:1 Compare) ----------
-function buildSevenFactorRadarSvg(factors) {
+// ---------- V8 Completed Analysis Renderer (Claude Duet Redesign + Fable v2 Honest Scoring) ----------
+function normalizeMisreads(fb, spokenCards) {
+  const findSeg = (expected) => {
+    if (!expected) return null;
+    const needle = String(expected).toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!needle) return null;
+    const hit = spokenCards.find((c) => String(c.seg.text).toLowerCase().replace(/\s*\/\/?\s*/g, ' ').includes(needle));
+    return hit ? hit.idx : null;
+  };
+  if (Array.isArray(fb?.misread_items) && fb.misread_items.length) {
+    return fb.misread_items.map((m) => ({
+      seg: Number.isInteger(m?.segment_index) ? m.segment_index : findSeg(m?.expected),
+      expected: String(m?.expected || '').trim(),
+      heard: String(m?.heard || '').trim(),
+      kind: ['sub', 'omit', 'insert', 'repeat', 'note'].includes(m?.kind) ? m.kind : 'sub',
+    })).filter((m) => m.expected || m.heard);
+  }
+  const rawList = Array.isArray(fb?.misreads)
+    ? fb.misreads
+    : Array.isArray(fb?.script_omissions)
+      ? fb.script_omissions.filter((s) => !/^#\d+\s/.test(String(s)))
+      : [];
+  return rawList.map((m) => {
+    const s = String(m || '').trim();
+    if (!s) return null;
+    const pair = s.split(/\s*(?:→|->)\s*/);
+    if (pair.length === 2 && pair[0].trim() && pair[1].trim()) {
+      return { seg: findSeg(pair[0]), expected: pair[0].trim(), heard: pair[1].trim(), kind: 'sub' };
+    }
+    const omit = s.match(/^(.+?)\s*누락$/);
+    if (omit && omit[1].trim()) {
+      return { seg: findSeg(omit[1]), expected: omit[1].trim(), heard: '', kind: 'omit' };
+    }
+    const ins = s.match(/^\+\s*(.+?)(?:\s*추가)?$/);
+    if (ins && ins[1].trim()) {
+      return { seg: null, expected: '', heard: ins[1].trim(), kind: 'insert' };
+    }
+    const rep = s.match(/^(.+?)\s*(?:반복|중복\s*발화)$/);
+    if (rep && rep[1].trim()) {
+      return { seg: findSeg(rep[1]), expected: '', heard: rep[1].trim(), kind: 'repeat' };
+    }
+    return { seg: null, expected: '', heard: s, kind: 'note' };
+  }).filter(Boolean);
+}
+
+function renderMisreadPairHtml(m) {
+  if (m.kind === 'sub' && m.expected && m.heard) {
+    return `<s class="mis-exp">${escapeHtml(m.expected)}</s><span class="mis-arrow" aria-label="대신">→</span><span class="mis-heard">${escapeHtml(m.heard)}</span>`;
+  }
+  if (m.kind === 'omit' && m.expected) {
+    return `<s class="mis-exp">${escapeHtml(m.expected)}</s><span class="mis-kind">빠뜨림</span>`;
+  }
+  if (m.kind === 'insert' && m.heard) {
+    return `<span class="mis-heard">+ ${escapeHtml(m.heard)}</span><span class="mis-kind">덧붙임</span>`;
+  }
+  if (m.kind === 'repeat' && m.heard) {
+    return `<span class="mis-heard">${escapeHtml(m.heard)}</span><span class="mis-kind">반복</span>`;
+  }
+  return `<span class="mis-heard">${escapeHtml(m.heard || m.expected)}</span>`;
+}
+
+function highlightMisreadsInScriptHtml(rawText, segMisreads) {
+  let html = renderScriptHtml(rawText);
+  const targets = Array.from(
+    new Set(
+      (segMisreads || [])
+        .filter((m) => (m.kind === 'sub' || m.kind === 'omit') && m.expected && m.expected.length >= 2)
+        .map((m) => m.expected.trim()),
+    ),
+  ).sort((a, b) => b.length - a.length);
+  if (!targets.length) return html;
+  for (const phrase of targets) {
+    const escaped = phrase
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\s+/g, '(?:\\s|<[^>]+>)+');
+    const re = new RegExp(`(${escaped})`, 'i');
+    // Match only within non-tag text segments first; fallback safely if phrase spans slash tag
+    const parts = html.split(/(<[^>]+>)/g);
+    let matched = false;
+    for (let i = 0; i < parts.length; i += 2) {
+      if (!matched && re.test(parts[i])) {
+        parts[i] = parts[i].replace(re, '<mark class="mis-mark">$1</mark>');
+        matched = true;
+      }
+    }
+    if (matched) html = parts.join('');
+  }
+  return html;
+}
+
+function buildSevenFactorRadarSvg(factors, activeIdx = 0) {
   const n = factors.length;
   if (!n) return '';
   const cx = 140;
@@ -1773,14 +1873,15 @@ function buildSevenFactorRadarSvg(factors) {
     })
     .join('');
 
-  const dataCoords = factors.map((f, i) => pt(i, Math.max(0.16, Math.min(1, f.sim / 100))));
+  const dataCoords = factors.map((f, i) => pt(i, Math.max(0.14, Math.min(1, f.sim / 100))));
   const polyPts = dataCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
 
   const dots = factors
     .map((f, i) => {
       const [x, y] = dataCoords[i];
+      const isAct = i === activeIdx;
       const halo = f.level === 'low' ? `<circle class="radar-halo" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="7"/>` : '';
-      return `${halo}<circle class="radar-dot is-${f.level}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${f.level === 'low' ? '4.2' : '3.4'}"/>`;
+      return `${halo}<circle class="radar-dot is-${f.level}${isAct ? ' is-active' : ''}" data-i="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isAct ? '5.2' : f.level === 'low' ? '4.2' : '3.4'}"/>`;
     })
     .join('');
 
@@ -1789,16 +1890,15 @@ function buildSevenFactorRadarSvg(factors) {
       const a = angleOf(i);
       const cos = Math.cos(a);
       const sin = Math.sin(a);
-      const rx = cx + cos * (maxR + 22);
-      const ry = cy + sin * (maxR + 18) + (sin > 0.6 ? 5 : sin < -0.6 ? -3 : 0);
+      const rx = cx + cos * (maxR + 20);
+      const ry = cy + sin * (maxR + 18) + (sin > 0.6 ? 5 : sin < -0.6 ? -2 : 4);
       const anchor = Math.abs(cos) < 0.18 ? 'middle' : cos > 0 ? 'start' : 'end';
-      const weakCls = f.level === 'low' ? ' is-low' : f.level === 'good' ? ' is-good' : '';
-      return `
-        <text class="radar-lbl${weakCls}" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" text-anchor="${anchor}">
-          <tspan x="${rx.toFixed(1)}" dy="-3">${escapeHtml(f.name)}</tspan>
-          <tspan class="radar-pct" x="${rx.toFixed(1)}" dy="12">${f.sim}%</tspan>
-        </text>
-      `;
+      const cls = [
+        'radar-lbl',
+        f.level === 'low' ? 'is-low' : f.level === 'good' ? 'is-good' : '',
+        i === activeIdx ? 'is-active' : '',
+      ].filter(Boolean).join(' ');
+      return `<text class="${cls}" data-i="${i}" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" text-anchor="${anchor}">${escapeHtml(f.name)}</text>`;
     })
     .join('');
 
@@ -2023,13 +2123,64 @@ function renderCompletedResult(attempt, script) {
     alignments,
   );
 
-  // Total score & same-scope previous comparison
+  // Total score & same-scope + same-version previous comparison
+  const verdict = String(fb.verdict || 'ok');
+  const heardTranscript = String(fb.content?.heard_transcript || '').trim();
+  const warnings = Array.isArray(fb.warnings) ? fb.warnings.filter(Boolean) : [];
+  const myScoreVersion = Number(fb.score_version || 1);
   const totalNum = isAcousticOnly ? null : Number(attempt.total_score || 0);
   const displayScore = isAcousticOnly ? volInfo.similarityPct : Math.max(0, Math.min(100, totalNum));
-  const scopeText = formatRangeBadgeText(spokenIndices, segments.length, isPartial);
+  const scopeText =
+    verdict === 'script_mismatch'
+      ? '대본 불일치'
+      : verdict === 'no_speech'
+        ? '음성 없음'
+        : formatRangeBadgeText(spokenIndices, segments.length, isPartial);
+
+  const misreadItems = normalizeMisreads(fb, spokenCards);
+  const misreadsBySeg = new Map();
+  for (const m of misreadItems) {
+    if (Number.isInteger(m.seg)) {
+      if (!misreadsBySeg.has(m.seg)) misreadsBySeg.set(m.seg, []);
+      misreadsBySeg.get(m.seg).push(m);
+    }
+  }
+  const hasMajorMismatch =
+    verdict === 'script_mismatch' ||
+    verdict === 'no_speech' ||
+    misreadItems.length >= 3 ||
+    misreadItems.some((m) => m.kind === 'sub' && m.heard.split(/\s+/).filter(Boolean).length >= 2);
+
+  let heroTone = 'mid';
+  let heroVerdict = '조금만 다듬으면 돼요';
+  let gradeBadgeText = isAcousticOnly ? '음향' : scoreToGradeLabel(totalNum);
+  if (isAcousticOnly) {
+    heroTone = 'acoustic';
+    heroVerdict = '음향 비교 결과예요';
+  } else if (verdict === 'no_speech') {
+    heroTone = 'mismatch';
+    heroVerdict = '녹음된 음성이 들리지 않아요';
+    gradeBadgeText = '음성 없음';
+  } else if (verdict === 'script_mismatch') {
+    heroTone = 'mismatch';
+    heroVerdict = '대본과 다른 내용으로 읽었어요';
+    gradeBadgeText = '대본 확인';
+  } else if (hasMajorMismatch) {
+    heroTone = 'mismatch';
+    heroVerdict = '대본과 다르게 읽은 곳이 있어요';
+    gradeBadgeText = '대본 확인';
+  } else if (totalNum >= 88) {
+    heroTone = 'good';
+    heroVerdict = '방송 기준에 가까워요';
+  } else if (totalNum < 72) {
+    heroTone = 'low';
+    heroVerdict = '기본기를 다시 맞춰 봐요';
+  }
+
   const myScopeKey = isPartial ? `partial:${spokenIndices.join(',')}` : 'full';
   const sameScopeDone = state.attempts.filter((a) => {
     if (a.status !== 'done' || a.total_score === null) return false;
+    if (Number(a.feedback?.score_version || 1) !== myScoreVersion) return false;
     const al = Array.isArray(a.feedback?.sentence_alignments) ? a.feedback.sentence_alignments.filter((x) => x.spoken) : [];
     const k = a.feedback?.is_partial_recording && al.length ? `partial:${al.map((x) => x.segment_index).join(',')}` : 'full';
     return k === myScopeKey;
@@ -2039,6 +2190,8 @@ function renderCompletedResult(attempt, script) {
   let deltaTextHtml = '<span>첫 평가</span>';
   if (isAcousticOnly) {
     deltaTextHtml = '<span>음향 비교</span>';
+  } else if (verdict === 'script_mismatch' || verdict === 'no_speech') {
+    deltaTextHtml = '';
   } else if (prev) {
     const d = totalNum - Number(prev.total_score);
     if (d > 0) deltaTextHtml = `<span class="meta-up">직전 대비 ▲${d}</span>`;
@@ -2049,14 +2202,45 @@ function renderCompletedResult(attempt, script) {
   const goalBtnHtml = !isAcousticOnly
     ? `<button id="btn-edit-target" type="button" class="inline-link-btn">목표 ${targetScore}점</button>`
     : '';
-  const scaleHintHtml = !isAcousticOnly ? '<span>최저 70</span>' : '';
-  const metaParts = [deltaTextHtml, goalBtnHtml, scaleHintHtml, `<span>오늘 ${todayCount}회차</span>`].filter(Boolean);
+  const metaParts = [deltaTextHtml, goalBtnHtml, `<span>오늘 ${todayCount}회차</span>`].filter(Boolean);
 
-  const misreadHtml = misreads.length
-    ? `<div class="misread-box"><strong>오독·누락:</strong> ${misreads.map(escapeHtml).join(' · ')}</div>`
-    : '';
+  // ① 상단 대본 불일치·오독 카드 (오독이나 대본 불일치가 있을 때만 히어로 위에 배치)
+  let cardOrder = 0;
+  let misCardHtml = '';
+  if (verdict === 'script_mismatch') {
+    misCardHtml = `
+      <section class="card mis-card" style="--i:${cardOrder++}" aria-labelledby="mis-title">
+        <header class="mis-head">
+          <h3 id="mis-title" class="mis-title">대본과 다른 내용으로 읽었어요</h3>
+          <span class="mis-count">불일치</span>
+        </header>
+        ${heardTranscript ? `<p class="mis-heard-quote"><span class="mis-quote-lbl">들린 말</span>"${escapeHtml(heardTranscript)}"</p>` : ''}
+      </section>
+    `;
+  } else if (misreadItems.length > 0) {
+    const renderMisRow = (m) => {
+      const noHtml = Number.isInteger(m.seg) ? `<span class="mis-no">${String(m.seg + 1).padStart(2, '0')}</span>` : '';
+      const jumpAttr = Number.isInteger(m.seg) ? ` data-jump-seg="${m.seg}"` : '';
+      return `<li><button type="button" class="mis-row"${jumpAttr} data-kind="${m.kind}">${noHtml}<span class="mis-pair">${renderMisreadPairHtml(m)}</span></button></li>`;
+    };
+    const visibleRows = misreadItems.slice(0, 3).map(renderMisRow).join('');
+    const restItems = misreadItems.slice(3);
+    const moreHtml = restItems.length
+      ? `<details class="mis-more"><summary>외 ${restItems.length}건 더 보기</summary><ol class="mis-list">${restItems.map(renderMisRow).join('')}</ol></details>`
+      : '';
+    misCardHtml = `
+      <section class="card mis-card" style="--i:${cardOrder++}" aria-labelledby="mis-title">
+        <header class="mis-head">
+          <h3 id="mis-title" class="mis-title">대본과 다르게 읽은 곳</h3>
+          <span class="mis-count">${misreadItems.length}</span>
+        </header>
+        <ol class="mis-list">${visibleRows}</ol>
+        ${moreHtml}
+      </section>
+    `;
+  }
 
-  // ② 7요소 컴팩트 레이더 + 원탭 요약 데이터 (6 공식 + 1 성량 음향 측정)
+  // ② 7요소 컴팩트 레이더 + 3x2 공식 6항목 + 성량 1줄 참고 행
   const rubricByKey = new Map(rubricItems.map((r) => [r.key, r]));
   const sixKeys = ['pronunciation', 'intonation', 'stress', 'pause', 'tone', 'speed'];
   const factors = [];
@@ -2069,9 +2253,11 @@ function renderCompletedResult(attempt, script) {
         ? Math.max(0, Math.min(100, Math.round(Number(item.similarity_pct))))
         : Math.round((Number(item.score) / Math.max(1, Number(item.max_score))) * 100);
       let why = item.summary || '';
-      if (key === 'speed' && rangeSpeedRatioPct !== null) {
+      if (key === 'speed' && rangeSpeedRatioPct !== null && verdict === 'ok') {
         why = `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)})${why ? ` · ${why}` : ''}`;
       }
+      const scoreVal = Number(item.score);
+      const scoreFmt = Number.isInteger(scoreVal) ? String(scoreVal) : scoreVal.toFixed(1);
       factors.push({
         key,
         name: meta.name,
@@ -2079,8 +2265,7 @@ function renderCompletedResult(attempt, script) {
         sim,
         level: simToLevel(sim),
         grade: item.grade,
-        scoreText: `${Number(item.score)}/${Number(item.max_score)}`,
-        shortScore: `${Number(item.score)}`,
+        scoreText: `${scoreFmt}/${Number(item.max_score)}`,
         why,
         isRef: false,
       });
@@ -2097,7 +2282,6 @@ function renderCompletedResult(attempt, script) {
         level: simToLevel(simVal),
         grade: '음향',
         scoreText: `${simVal}%`,
-        shortScore: `${simVal}%`,
         why,
         isRef: false,
       });
@@ -2108,6 +2292,7 @@ function renderCompletedResult(attempt, script) {
   const volWhy = !cmp.hasSpeech
     ? '음성이 거의 감지되지 않았습니다.'
     : `기준 보이스 강약 흐름과 ${volInfo.similarityPct}% 유사 · ${volInfo.stabilityLabel} (총점 미포함)`;
+  const volIdx = factors.length;
   factors.push({
     key: 'volume',
     name: CATEGORY_META.volume.name,
@@ -2116,35 +2301,41 @@ function renderCompletedResult(attempt, script) {
     level: simToLevel(volInfo.similarityPct),
     grade: '참고',
     scoreText: `${volInfo.similarityPct}%`,
-    shortScore: `${volInfo.similarityPct}%`,
     why: volWhy,
     isRef: true,
   });
 
-  // Identify top 1-2 weakest official factors for immediate visual callout
   const sortedOfficial = factors
     .map((f, idx) => ({ ...f, idx }))
     .filter((f) => !f.isRef)
     .sort((a, b) => a.sim - b.sim);
-  const weakList = sortedOfficial.filter((f) => f.sim < 80).slice(0, 2);
+  const weakList = sortedOfficial.filter((f) => f.sim < 78).slice(0, 2);
   const defaultFactorIdx = sortedOfficial.length ? sortedOfficial[0].idx : 0;
   const weakCalloutHtml = weakList.length
     ? `<span class="weak-pill is-low">약점 · ${weakList.map((w) => `${escapeHtml(w.name)} ${w.sim}%`).join(' / ')}</span>`
     : `<span class="weak-pill is-good">전 항목 양호</span>`;
-  const radarSvgHtml = buildSevenFactorRadarSvg(factors);
-  const factorChipsHtml = factors
-    .map(
-      (f, idx) => `
-      <button type="button" class="fchip${f.isRef ? ' is-ref' : ''}" data-factor-idx="${idx}" data-level="${f.level}" aria-pressed="${idx === defaultFactorIdx}">
-        <span class="fchip-top">
-          <span class="fchip-grade">${escapeHtml(f.grade)}</span>
+  const radarSvgHtml = buildSevenFactorRadarSvg(factors, defaultFactorIdx);
+  const officialChipsHtml = factors
+    .map((f, idx) => {
+      if (f.isRef) return '';
+      return `
+        <button type="button" class="fchip" data-factor-idx="${idx}" data-level="${f.level}" aria-pressed="${idx === defaultFactorIdx}">
           <span class="fchip-name">${escapeHtml(f.name)}</span>
-        </span>
-        <span class="fchip-val">${escapeHtml(f.scoreText)}</span>
-      </button>
-    `,
-    )
+          <span class="fchip-grade">${escapeHtml(f.grade)}</span>
+          <span class="fchip-val">${escapeHtml(f.scoreText)}</span>
+        </button>
+      `;
+    })
     .join('');
+  const volFactor = factors[volIdx];
+  const factorRefHtml = volFactor
+    ? `
+      <button type="button" class="factor-ref" data-factor-idx="${volIdx}" data-level="${volFactor.level}" aria-pressed="${volIdx === defaultFactorIdx}">
+        <span class="factor-ref-main">성량 · 참고 <b>${volFactor.sim}%</b></span>
+        <small>총점 미포함</small>
+      </button>
+    `
+    : '';
   const initFactor = factors[defaultFactorIdx] || factors[0];
 
   const userAudioSrc =
@@ -2152,26 +2343,18 @@ function renderCompletedResult(attempt, script) {
     (state.lastUploadedDraft?.attemptId === attempt.id ? state.lastUploadedDraft.playbackUrl : '');
 
   const formatSpeedMeta = (c) => {
-    const durText = c.spoken
-      ? `기준 ${c.refDur.toFixed(1)}초 · 나 ${c.userDur.toFixed(1)}초`
-      : `기준 ${c.refDur.toFixed(1)}초`;
+    const modelTag = `기준 ${c.refDur.toFixed(1)}초`;
+    const mineTag = c.spoken ? `나 ${c.userDur.toFixed(1)}초` : '나';
     if (!c.spoken || c.confidence === 'low') {
-      return { durText, badgeText: '', badgeDiff: false, showBadge: false, showDiff: false, shortSide: 'model', endFrac: 1, diffLabel: '' };
+      return { modelTag, mineTag, showDiff: false, shortSide: 'model', endFrac: 1, diffLabel: '' };
     }
     const diff = c.deltaSec;
     const absDiff = Math.abs(diff);
-    const pct = absDiff / Math.max(0.1, c.refDur);
-    let badgeText = '속도 비슷';
-    let badgeDiff = false;
-    if (absDiff >= 0.15 && pct >= 0.03) {
-      badgeDiff = true;
-      badgeText = diff > 0 ? `+${absDiff.toFixed(1)}초 느림` : `${absDiff.toFixed(1)}초 빠름`;
-    }
-    const showDiff = absDiff >= 0.1;
+    const showDiff = absDiff >= 0.12;
     const shortSide = diff >= 0 ? 'model' : 'mine';
     const endFrac = Math.max(0.05, Math.min(1, Math.min(c.refDur, c.userDur) / Math.max(0.1, c.maxDur)));
     const diffLabel = `${diff > 0 ? '+' : '-'}${absDiff.toFixed(1)}초`;
-    return { durText, badgeText, badgeDiff, showBadge: true, showDiff, shortSide, endFrac, diffLabel };
+    return { modelTag, mineTag, showDiff, shortSide, endFrac, diffLabel };
   };
 
   const buildMirrorSvgMarkup = (c, mEnv, uEnv) => {
@@ -2212,40 +2395,51 @@ function renderCompletedResult(attempt, script) {
   const acousticRetryHtml = isAcousticOnly
     ? `<div class="inline-action-wrap"><button id="btn-reeval-inline" type="button" class="btn btn-primary btn-block">AI 정밀 채점 실행</button><p id="reeval-inline-msg" class="error-text"></p></div>`
     : '';
+  const warnHtml = warnings.length
+    ? `<p class="hero-warn">${escapeHtml(warnings[0])}</p>`
+    : '';
+  const targetOffset = (-(Math.max(50, Math.min(99, targetScore)) - 0.4)).toFixed(1);
 
   root.innerHTML = `
+    ${misCardHtml}
+
     <!-- ① 총점 히어로 -->
-    <article class="card result-hero">
+    <article class="card result-hero" data-tone="${heroTone}" style="--i:${cardOrder++}">
       <div class="hero-top">
-        <div id="hero-gauge" class="hero-gauge" style="--score:${displayScore}" role="img" aria-label="총점 ${displayScore}점">
+        <div id="hero-gauge" class="hero-gauge" style="--score:${displayScore}" role="img" aria-label="총점 ${displayScore}점, 목표 ${targetScore}점">
           <svg viewBox="0 0 120 120" width="124" height="124" aria-hidden="true">
             <path class="gauge-track" pathLength="100" d="M24.64 95.36A50 50 0 1 1 95.36 95.36"/>
             <path class="gauge-value" pathLength="100" d="M24.64 95.36A50 50 0 1 1 95.36 95.36"/>
+            ${!isAcousticOnly ? `<path class="gauge-target" pathLength="100" d="M24.64 95.36A50 50 0 1 1 95.36 95.36" style="stroke-dashoffset:${targetOffset}"/>` : ''}
           </svg>
           <div class="gauge-center">
             <span id="hero-gauge-score" class="gauge-score">${displayScore}</span>
             <span class="gauge-scope${isPartial ? ' is-partial' : ''}">${escapeHtml(scopeText)}</span>
           </div>
-          <span class="gauge-grade">${isAcousticOnly ? '음향' : scoreToGradeLabel(totalNum)}</span>
+          <span class="gauge-grade">${escapeHtml(gradeBadgeText)}</span>
         </div>
         <div class="hero-info">
+          <p class="hero-verdict">${escapeHtml(heroVerdict)}</p>
           <p class="hero-summary">${escapeHtml(fb.overall_comment || '녹음 분석이 완료되었습니다.')}</p>
           <div class="hero-meta-line">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div>
         </div>
       </div>
-      ${misreadHtml}
+      ${warnHtml}
       ${acousticRetryHtml}
     </article>
 
-    <!-- ② 세부 7요소 한눈에 보기 (레이더 + 컴팩트 칩 + 1줄 상세) -->
-    <article class="card factor-card" aria-labelledby="factor-card-title">
+    <!-- ② 세부 7요소 (7각형 레이더 + 3×2 공식 칩 + 성량 1줄 참고) -->
+    <article class="card factor-card" style="--i:${cardOrder++}" aria-labelledby="factor-card-title">
       <header class="factor-head">
         <h3 id="factor-card-title" class="v3-card-title">세부 7요소</h3>
         ${weakCalloutHtml}
       </header>
       <div class="factor-layout">
         <div class="radar-wrap">${radarSvgHtml}</div>
-        <div class="factor-grid" role="group" aria-label="세부 항목 선택">${factorChipsHtml}</div>
+        <div class="factor-side">
+          <div class="factor-grid" role="group" aria-label="세부 항목 선택">${officialChipsHtml}</div>
+          ${factorRefHtml}
+        </div>
       </div>
       ${
         initFactor
@@ -2254,11 +2448,14 @@ function renderCompletedResult(attempt, script) {
       }
     </article>
 
-    <!-- ③ 문장별 1:1 비교 (초슬림 전체 듣기 + 시작점 정렬 미러 그래프 + 3버튼) -->
-    <article class="card cmp" aria-labelledby="cmp-title">
+    <!-- ③ 문장별 1:1 비교 (초슬림 전체 듣기 + 시작점 정렬 2단 파형 + 3버튼) -->
+    <article class="card cmp" style="--i:${cardOrder++}" aria-labelledby="cmp-title">
       <header class="cmp-head">
-        <h3 id="cmp-title" class="cmp-title">문장별 1:1 비교</h3>
-        <span class="v3-card-sub">${spokenCards.length && spokenCards.length < segments.length ? `${spokenCards.length}/${segments.length}문장` : `총 ${spokenCards.length || segments.length}문장`}</span>
+        <div class="cmp-head-main">
+          <h3 id="cmp-title" class="cmp-title">문장별 1:1 비교</h3>
+          <span class="v3-card-sub">${spokenCards.length && spokenCards.length < segments.length ? `${spokenCards.length}/${segments.length}문장` : `총 ${spokenCards.length || segments.length}문장`}</span>
+        </div>
+        <p class="cmp-sub">이어폰: 왼쪽 기준 · 오른쪽 나</p>
       </header>
 
       <div id="fullplay-box" class="fullplay" style="--p:0"${userAudioSrc ? '' : ' hidden'}>
@@ -2271,20 +2468,16 @@ function renderCompletedResult(attempt, script) {
             <span class="fullplay-title">내 녹음 전체 듣기</span>
           </button>
           <span id="fullplay-time" class="fullplay-time"><b>0:00</b> / ${formatShortTime(fullUserDur)}</span>
+          <button id="btn-auto-next" type="button" class="switch switch--compact" role="switch" aria-checked="${state.autoNextSentence}" aria-label="다음 문장 이어서 재생">
+            <span class="switch-label">이어서</span>
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </button>
         </div>
         <div class="fullplay-seek">
           <span class="fullplay-fill" aria-hidden="true"></span>
           <input id="fullplay-seek" type="range" min="0" max="1000" step="1" value="0" aria-label="내 녹음 전체 재생 위치">
         </div>
         <audio id="attempt-audio" preload="metadata" src="${escapeHtml(userAudioSrc)}" data-fallback-duration="${fullUserDur}" hidden></audio>
-      </div>
-
-      <div class="cmp-tools">
-        <button id="btn-auto-next" type="button" class="switch" role="switch" aria-checked="${state.autoNextSentence}">
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="switch-label">다음 문장 이어서</span>
-        </button>
-        <p class="cmp-hint">이어폰 시 L 기준 · R 나</p>
       </div>
       <p id="wp-status" class="wp-status-note" aria-live="polite"></p>
 
@@ -2294,43 +2487,44 @@ function renderCompletedResult(attempt, script) {
             ? spokenCards
                 .map((c) => {
                   const meta = formatSpeedMeta(c);
-                  const flagHtml = c.quality === 'improve'
-                    ? '<span class="seg-flag is-warn">교정 추천</span>'
-                    : '<span class="seg-flag is-good">양호</span>';
-                  const catTags = Array.from(new Set(c.segIssues.map((x) => CATEGORY_META[x.category]?.name || x.category)))
-                    .map((t) => `<span class="seg-cat-tag">${escapeHtml(t)}</span>`)
-                    .join('');
+                  const segMis = misreadsBySeg.get(c.idx) || [];
+                  const hasMis = segMis.length > 0;
+                  const cardState = hasMis ? 'mismatch' : c.hasIssue ? 'weak' : 'good';
+                  const flagHtml = hasMis
+                    ? '<span class="seg-flag is-mis">대본 다름</span>'
+                    : c.quality === 'improve'
+                      ? '<span class="seg-flag is-warn">교정 추천</span>'
+                      : '<span class="seg-flag is-good">양호</span>';
+                  const sentMisHtml = hasMis
+                    ? `<p class="sent-mis"><span class="sent-mis-lbl">들린 말</span>${segMis.map(renderMisreadPairHtml).join('<span class="meta-sep" aria-hidden="true">·</span>')}</p>`
+                    : '';
                   const tipsHtml = c.segIssues.length
-                    ? c.segIssues
+                    ? `<div class="seg-tips">${c.segIssues
                         .map(
                           (iss) => `
-                  <p class="seg-tip">
-                    <strong>${escapeHtml(CATEGORY_META[iss.category]?.name || iss.category)} · "${escapeHtml(iss.phrase)}"</strong>
-                    ${escapeHtml(iss.issue)}${iss.tip ? ` — ${escapeHtml(iss.tip)}` : ''}
-                  </p>
-                `,
+                      <p class="seg-tip">
+                        <strong>${escapeHtml(CATEGORY_META[iss.category]?.name || iss.category)} · "${escapeHtml(iss.phrase)}"</strong>
+                        <span>${escapeHtml(iss.issue)}${iss.tip ? ` → ${escapeHtml(iss.tip)}` : ''}</span>
+                      </p>
+                    `,
                         )
-                        .join('')
-                    : '<p class="seg-tip is-good"><strong>양호</strong>기준 보이스와 발성·흐름이 잘 맞습니다.</p>';
+                        .join('')}</div>`
+                    : '';
 
                   const noStr = String(c.idx + 1).padStart(2, '0');
 
                   return `
                 <li id="seg-card-${c.idx}" class="sent"
                     data-idx="${c.idx}"
-                    data-state="${c.hasIssue ? 'weak' : 'good'}"
+                    data-state="${cardState}"
                     data-spoken="true"
-                    data-weak="${c.hasIssue}">
+                    data-weak="${c.hasIssue || hasMis}">
                   <div class="sent-top">
                     <span class="sent-no">${noStr}</span>
-                    <div class="seg-tags">${catTags}</div>
                     ${flagHtml}
                   </div>
-                  <p class="sent-text">${renderScriptHtml(c.seg.text)}</p>
-                  <div class="sent-meta">
-                    <span class="sent-dur">${escapeHtml(meta.durText)}</span>
-                    <span class="speed-badge${meta.badgeDiff ? ' is-diff' : ''}"${meta.showBadge ? '' : ' hidden'}>${escapeHtml(meta.badgeText)}</span>
-                  </div>
+                  <p class="sent-text">${highlightMisreadsInScriptHtml(c.seg.text, segMis)}</p>
+                  ${sentMisHtml}
                   <div class="mirror" role="slider" tabindex="0"
                        aria-label="${c.idx + 1}번 문장 비교 재생 위치"
                        aria-valuemin="0" aria-valuemax="${c.maxDur.toFixed(1)}" aria-valuenow="0" aria-valuetext="0초"
@@ -2338,8 +2532,8 @@ function renderCompletedResult(attempt, script) {
                     <svg class="mirror-svg" viewBox="0 0 1000 96" preserveAspectRatio="none" aria-hidden="true" focusable="false">
                       ${buildMirrorSvgMarkup(c, initModelEnv, initUserEnv)}
                     </svg>
-                    <span class="mirror-tag mirror-tag--model">기준</span>
-                    <span class="mirror-tag mirror-tag--mine">나</span>
+                    <span class="mirror-tag mirror-tag--model">${escapeHtml(meta.modelTag)}</span>
+                    <span class="mirror-tag mirror-tag--mine">${escapeHtml(meta.mineTag)}</span>
                     <div class="mirror-diff" data-short="${meta.shortSide}"${meta.showDiff ? '' : ' hidden'}>
                       <span class="mirror-diff-label">${escapeHtml(meta.diffLabel)}</span>
                     </div>
@@ -2367,7 +2561,7 @@ function renderCompletedResult(attempt, script) {
               `;
                 })
                 .join('')
-            : '<li class="sent-empty">녹음된 문장이 감지되지 않았습니다.</li>'
+            : `<li class="sent-empty">${verdict === 'script_mismatch' ? '대본과 일치하는 문장이 없어 1:1 비교를 표시하지 않았습니다.' : '녹음된 문장이 감지되지 않았습니다.'}</li>`
         }
       </ol>
     </article>
@@ -2408,16 +2602,12 @@ function renderCompletedResult(attempt, script) {
           const cardEl = $(`seg-card-${c.idx}`);
           if (!cardEl) continue;
           const meta = formatSpeedMeta(c);
-          const durEl = cardEl.querySelector('.sent-dur');
-          if (durEl) durEl.textContent = meta.durText;
-          const badgeEl = cardEl.querySelector('.speed-badge');
-          if (badgeEl) {
-            badgeEl.textContent = meta.badgeText;
-            badgeEl.classList.toggle('is-diff', meta.badgeDiff);
-            badgeEl.hidden = !meta.showBadge;
-          }
           const mirrorEl = cardEl.querySelector('.mirror');
           if (mirrorEl) {
+            const mTag = mirrorEl.querySelector('.mirror-tag--model');
+            if (mTag) mTag.textContent = meta.modelTag;
+            const uTag = mirrorEl.querySelector('.mirror-tag--mine');
+            if (uTag) uTag.textContent = meta.mineTag;
             mirrorEl.style.setProperty('--end', meta.endFrac.toFixed(4));
             mirrorEl.setAttribute('aria-valuemax', c.maxDur.toFixed(1));
             const svgEl = mirrorEl.querySelector('.mirror-svg');
@@ -2574,15 +2764,39 @@ function renderCompletedResult(attempt, script) {
     try { localStorage.setItem('pa:auto-next', state.autoNextSentence ? 'true' : 'false'); } catch { /* ignore */ }
   });
 
-  // Compact 7-factor interactive chips -> update single 1-line explanation strip
+  // Top misread row click -> scroll to matching sentence card & flash mis-mark
+  for (const row of root.querySelectorAll('.mis-row[data-jump-seg]')) {
+    row.addEventListener('click', () => {
+      const targetIdx = Number(row.dataset.jumpSeg);
+      const cardEl = $(`seg-card-${targetIdx}`);
+      if (!cardEl) return;
+      cardEl.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+      cardEl.classList.remove('is-target');
+      void cardEl.offsetWidth;
+      cardEl.classList.add('is-target');
+      setTimeout(() => cardEl.classList.remove('is-target'), 1800);
+    });
+  }
+
+  // Compact 7-factor interactive chips + reference row -> update 1-line detail strip & radar active vertex
   const detailBar = $('factor-detail-bar');
-  const factorChips = Array.from(root.querySelectorAll('.fchip'));
-  for (const chip of factorChips) {
+  const factorBtns = Array.from(root.querySelectorAll('[data-factor-idx]'));
+  const radarDots = Array.from(root.querySelectorAll('.radar-dot[data-i]'));
+  const radarLbls = Array.from(root.querySelectorAll('.radar-lbl[data-i]'));
+  for (const chip of factorBtns) {
     chip.addEventListener('click', () => {
       const idx = Number(chip.dataset.factorIdx);
       const f = factors[idx];
       if (!f) return;
-      for (const c of factorChips) c.setAttribute('aria-pressed', String(c === chip));
+      for (const c of factorBtns) c.setAttribute('aria-pressed', String(c === chip));
+      for (const d of radarDots) {
+        const isAct = Number(d.dataset.i) === idx;
+        d.classList.toggle('is-active', isAct);
+        d.setAttribute('r', isAct ? '5.2' : d.classList.contains('is-low') ? '4.2' : '3.4');
+      }
+      for (const l of radarLbls) {
+        l.classList.toggle('is-active', Number(l.dataset.i) === idx);
+      }
       if (detailBar) {
         detailBar.dataset.level = f.level;
         detailBar.innerHTML = `<strong>${escapeHtml(f.name)} ${escapeHtml(f.grade)} (${escapeHtml(f.scoreText)} · ${f.sim}%)</strong><span>${escapeHtml(f.why || f.sub)}</span>`;

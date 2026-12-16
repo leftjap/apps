@@ -1,8 +1,11 @@
 import { assertEquals, assertExists, assertNotEquals } from 'jsr:@std/assert@1';
 import { constantTimeEqual, signToken, verifyToken } from './auth.ts';
 import {
+  alignTranscriptToScript,
+  analyzeSpeechPresence,
   buildGeminiPayload,
   callGeminiEvaluation,
+  JUNK_MISREAD_RE,
   MAX_COMBINED_AUDIO_BYTES,
   MAX_SINGLE_AUDIO_BYTES,
   sanitizePhraseIssues,
@@ -43,6 +46,19 @@ function makeFakeWav(payloadBytes = 100): Uint8Array<ArrayBuffer> {
   view.setUint16(34, 16, true);
   buf.set([0x64, 0x61, 0x74, 0x61], 36);
   view.setUint32(40, payloadBytes, true);
+  return buf;
+}
+
+function makeSpeechWav(durationSec = 1.0, amp = 0.25): Uint8Array<ArrayBuffer> {
+  const sr = 16000;
+  const numSamples = Math.round(sr * durationSec);
+  const payloadBytes = numSamples * 2;
+  const buf = makeFakeWav(payloadBytes);
+  const view = new DataView(buf.buffer);
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.round(Math.sin((2 * Math.PI * 300 * i) / sr) * amp * 32767);
+    view.setInt16(44 + i * 2, s, true);
+  }
   return buf;
 }
 
@@ -261,22 +277,34 @@ Deno.test('gemini: size guard rejects >6MB single or >12MB combined', () => {
   assertEquals(validateAudioSizes(6_000_000, MAX_COMBINED_AUDIO_BYTES - 5_999_999).ok, false);
 });
 
-Deno.test('gemini: server recomputes total_score and accepts STRING enum scores', () => {
+Deno.test('gemini: server computes 0-100 score from similarity_pct, applies acc cap, and zeros script_mismatch', () => {
   const valid = [
-    { key: 'pronunciation', grade: 'A', score: '18', summary: 'good' },
-    { key: 'intonation', grade: 'S', score: '20', summary: 'great' },
-    { key: 'stress', grade: 'B', score: '16', summary: 'ok' },
-    { key: 'pause', grade: 'A', score: '18', summary: 'ok' },
-    { key: 'tone', grade: 'S', score: '10', summary: 'clear' },
-    { key: 'speed', grade: 'A', score: '9', summary: 'steady' },
+    { key: 'pronunciation', similarity_pct: 90, summary: 'good' },
+    { key: 'intonation', similarity_pct: 95, summary: 'great' },
+    { key: 'stress', similarity_pct: 80, summary: 'ok' },
+    { key: 'pause', similarity_pct: 90, summary: 'ok' },
+    { key: 'tone', similarity_pct: 95, summary: 'clear' },
+    { key: 'speed', similarity_pct: 90, summary: 'steady' },
   ];
-  const res = validateAndSumRubric(valid, SAMPLE_RUBRIC_EN);
-  assertEquals(res.totalScore, 91);
+  const res = validateAndSumRubric(valid, SAMPLE_RUBRIC_EN, { acc: 1, verdict: 'ok' });
+  assertEquals(res.totalScore, 90);
+  assertEquals(res.rubric[0].grade, 'S');
+  assertEquals(res.rubric[2].grade, 'A');
+
+  // Half-wrong sentence (acc=0.5) caps score at <= 35 even if voice sounded smooth
+  const capped = validateAndSumRubric(valid, SAMPLE_RUBRIC_EN, { acc: 0.5, verdict: 'ok' });
+  assertEquals(capped.totalScore <= 35, true);
+  assertEquals(capped.rubric[0].similarity_pct, 50);
+
+  // Script mismatch forces 0 and grade F
+  const mismatch = validateAndSumRubric(valid, SAMPLE_RUBRIC_EN, { acc: 0, verdict: 'script_mismatch' });
+  assertEquals(mismatch.totalScore, 0);
+  assertEquals(mismatch.rubric.every((r) => r.grade === 'F' && r.score === 0), true);
 
   let threw = false;
   try {
     validateAndSumRubric(
-      valid.map((r) => (r.key === 'pronunciation' ? { ...r, score: '19' } : r)),
+      valid.map((r) => (r.key === 'pronunciation' ? { key: 'pronunciation', summary: 'no sim' } : r)),
       SAMPLE_RUBRIC_EN,
     );
   } catch {
@@ -285,10 +313,73 @@ Deno.test('gemini: server recomputes total_score and accepts STRING enum scores'
   assertEquals(threw, true);
 });
 
-Deno.test('gemini: payload uses STRING enum for score and labels AUDIO A / AUDIO B', () => {
+Deno.test('gemini: speech gate blocks silence and short clicks, passes real speech', () => {
+  const silent = analyzeSpeechPresence(makeFakeWav(16000 * 2));
+  assertEquals(silent.ok, false);
+  assertEquals(silent.reason, 'no_speech');
+
+  const short = analyzeSpeechPresence(makeSpeechWav(0.42, 0.25));
+  assertEquals(short.ok, false);
+  assertEquals(short.reason, 'too_short');
+
+  const speech = analyzeSpeechPresence(makeSpeechWav(1.0, 0.25));
+  assertEquals(speech.ok, true);
+  assertEquals(speech.lowVolume, false);
+});
+
+Deno.test('gemini: semi-global DP alignment catches fine thank you on seg 0, wrong script, omissions, and JUNK filter', () => {
+  const segs = [
+    { index: 0, text: 'Ladies and gentlemen, / welcome aboard.', start_sec: 1.5, end_sec: 4.5 },
+    { index: 1, text: "It's our pleasure to have you on board with us today.", start_sec: 4.5, end_sec: 8.5 },
+    { index: 2, text: 'Thank you.', start_sec: 50, end_sec: 51 },
+  ];
+
+  // C: "Ladies and gentlemen, fine thank you." -> must stay on seg 0, NOT jump to seg 2 ("Thank you.")!
+  const fineTy = alignTranscriptToScript(segs, 'Ladies and gentlemen, fine thank you.', 'en', 'en', true);
+  assertEquals(fineTy.verdict, 'ok');
+  assertEquals(fineTy.spokenIndices, [0]);
+  assertEquals(fineTy.acc <= 0.55, true);
+  assertEquals(fineTy.misreadItems.some((m) => m.segment_index === 0 && m.expected.toLowerCase().includes('welcome')), true);
+
+  // D: completely unrelated text -> script_mismatch
+  const wrong = alignTranscriptToScript(segs, 'Hello everyone today the weather in Seoul is very sunny and warm', 'en', 'en', true);
+  assertEquals(wrong.verdict, 'script_mismatch');
+  assertEquals(wrong.spokenIndices, []);
+
+  // E: fast omissions across 3 segments -> must align to [0, 1, 2] and catch omitted words cleanly without "It's is"
+  const segs3 = [
+    segs[0],
+    segs[1],
+    { index: 2, text: 'During the flight, / our cabin crew will be happy to assist you / in any way we can.', start_sec: 8.5, end_sec: 15.5 },
+    segs[2],
+  ];
+  const fastOmit = alignTranscriptToScript(
+    segs3,
+    'Ladies, gentlemen, welcome board. Pleasure have you with us today. During flight crew happy assist in any we can.',
+    'en',
+    'en',
+    true,
+  );
+  assertEquals(fastOmit.verdict, 'ok');
+  assertEquals(fastOmit.spokenIndices, [0, 1, 2]);
+  assertEquals(fastOmit.misreadItems.length >= 6, true);
+  assertEquals(fastOmit.misreadItems.some((m) => m.expected.includes("It's is")), false);
+
+  // Near-word Korean accent typo ("gentlmen", "plasure") should NOT trigger misreads
+  const accent = alignTranscriptToScript(segs, 'Ladies and gentlmen welcome aboard. It is our plasure to have you on board with us today.', 'en', 'en', true);
+  assertEquals(accent.verdict, 'ok');
+  assertEquals(accent.spokenIndices, [0, 1]);
+  assertEquals(accent.misreadItems.length, 0);
+
+  // Junk misread strings filtered
+  assertEquals(JUNK_MISREAD_RE.test('segment 4 이후 미녹음'), true);
+  assertEquals(JUNK_MISREAD_RE.test('welcome aboard → fine thank you'), false);
+});
+
+Deno.test('gemini: payload enforces transcript-first propertyOrdering and labels AUDIO A / AUDIO B', () => {
   const payload = buildGeminiPayload({
-    modelWav: makeFakeWav(64),
-    userWav: makeFakeWav(64),
+    modelWav: makeSpeechWav(1.0),
+    userWav: makeSpeechWav(1.0),
     scriptText: 'Welcome aboard.',
     segments: [{ index: 0, text: 'Welcome aboard.', start_sec: 0, end_sec: 2 }],
     lang: 'en',
@@ -296,9 +387,14 @@ Deno.test('gemini: payload uses STRING enum for score and labels AUDIO A / AUDIO
     modelMetrics: { trimmedDurationSec: 2.0 },
     clientMetrics: { trimmedDurationSec: 2.2 },
   });
-  const scoreSchema = (payload.generationConfig as any).responseSchema.properties.rubric.items.properties.score;
-  assertEquals(scoreSchema.type, 'STRING');
-  assertEquals(scoreSchema.enum.includes('20'), true);
+  const schema = (payload.generationConfig as any).responseSchema;
+  assertEquals(schema.propertyOrdering[0], 'speech_present');
+  assertEquals(schema.propertyOrdering[1], 'heard_transcript');
+  assertEquals(schema.propertyOrdering.indexOf('heard_transcript') < schema.propertyOrdering.indexOf('rubric'), true);
+  assertEquals('grade' in schema.properties.rubric.items.properties, false);
+  assertEquals('score' in schema.properties.rubric.items.properties, false);
+  assertEquals(schema.properties.rubric.items.propertyOrdering[1], 'evidence');
+  assertEquals((payload.generationConfig as any).maxOutputTokens, 8192);
 
   const sysText = (payload.systemInstruction as any)?.parts?.[0]?.text ?? '';
   assertEquals(sysText.includes('Rubric:'), true);
@@ -306,7 +402,7 @@ Deno.test('gemini: payload uses STRING enum for score and labels AUDIO A / AUDIO
   const textJoined = parts.filter((p: any) => p.text).map((p: any) => p.text).join('\n');
   assertEquals(textJoined.includes('AUDIO A = MODEL'), true);
   assertEquals(textJoined.includes('AUDIO B = USER'), true);
-  const issueRequired = (payload.generationConfig as any).responseSchema.properties.phrase_issues.items.required;
+  const issueRequired = schema.properties.phrase_issues.items.required;
   assertEquals(issueRequired.includes('user_start_sec'), false);
   const inlineParts = parts.filter((p: any) => p.inlineData) as any[];
   assertEquals(inlineParts.length, 2);
@@ -439,7 +535,7 @@ Deno.test('evaluate: acoustic_only without key, re-evaluate returns 503 without 
   const fd = new FormData();
   fd.set('script_id', '10000000-0000-4000-8000-000000000001');
   fd.set('client_metrics', JSON.stringify({ durationSec: 3.4 }));
-  fd.set('audio', new File([makeFakeWav(256)], 'recording.wav', { type: 'audio/wav' }));
+  fd.set('audio', new File([makeSpeechWav(1.0)], 'recording.wav', { type: 'audio/wav' }));
 
   const res = await handlerNoKey(
     new Request('https://fn.test/evaluate', {
@@ -526,6 +622,36 @@ Deno.test('evaluate: rejects oversized upload >6MB with 413', async () => {
   assertEquals(res.status, 413);
 });
 
+Deno.test('evaluate: rejects silent WAV with 422 no_speech before calling Gemini or storing', async () => {
+  const { store, attempts } = createMemoryStore();
+  const secret = 'hmac-secret-key-1234567890';
+  const { token } = await signToken(secret);
+  let fetchCalled = 0;
+  const handler = createHandler({
+    store,
+    env: { PA_ACCESS_PIN: 'AlphaBravo99', PA_TOKEN_SECRET: secret, GEMINI_API_KEY: 'k' },
+    fetchFn: (() => {
+      fetchCalled++;
+      return Promise.resolve(new Response('{}'));
+    }) as typeof fetch,
+  });
+  const fd = new FormData();
+  fd.set('script_id', '10000000-0000-4000-8000-000000000001');
+  fd.set('audio', new File([makeFakeWav(32000)], 'silent.wav', { type: 'audio/wav' }));
+  const res = await handler(
+    new Request('https://fn.test/evaluate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Origin: 'https://leftjap.github.io' },
+      body: fd,
+    }),
+  );
+  assertEquals(res.status, 422);
+  const body = await res.json();
+  assertEquals(body.error_code, 'no_speech');
+  assertEquals(fetchCalled, 0);
+  assertEquals(attempts.size, 0);
+});
+
 Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from GET /scripts, and preserves static prefix order', async () => {
   const { store } = createMemoryStore();
   const secret = 'hmac-secret-key-1234567890';
@@ -569,20 +695,22 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
               parts: [
                 {
                   text: JSON.stringify({
+                    speech_present: true,
+                    heard_transcript: 'Ladies and gentlemen, welcome aboard.',
+                    heard_lang: 'en',
+                    spoken_segments: [{ segment_index: 0, quality: 'good', user_start_sec: 0, user_end_sec: 3.1 }],
+                    misreads: [],
+                    phrase_issues: [],
                     rubric: [
-                      { key: 'pronunciation', grade: 'S', score: '20', similarity_pct: 96, summary: '또렷함' },
-                      { key: 'intonation', grade: 'S', score: '20', similarity_pct: 95, summary: '자연스러움' },
-                      { key: 'stress', grade: 'S', score: '20', similarity_pct: 95, summary: '정확함' },
-                      { key: 'pause', grade: 'S', score: '20', similarity_pct: 96, summary: '안정적' },
-                      { key: 'tone', grade: 'S', score: '10', similarity_pct: 95, summary: '차분함' },
-                      { key: 'speed', grade: 'S', score: '10', similarity_pct: 97, summary: '적정함' },
+                      { key: 'pronunciation', evidence: 'clear', similarity_pct: 96, summary: '또렷함' },
+                      { key: 'intonation', evidence: 'natural', similarity_pct: 95, summary: '자연스러움' },
+                      { key: 'stress', evidence: 'accurate', similarity_pct: 95, summary: '정확함' },
+                      { key: 'pause', evidence: 'steady', similarity_pct: 96, summary: '안정적' },
+                      { key: 'tone', evidence: 'calm', similarity_pct: 95, summary: '차분함' },
+                      { key: 'speed', evidence: 'even', similarity_pct: 97, summary: '적정함' },
                     ],
                     overall_comment: '매우 안정적인 발성입니다.',
-                    top_priorities: [],
                     is_partial_recording: false,
-                    spoken_segments: [{ segment_index: 0, quality: 'good', user_start_sec: 0, user_end_sec: 3.1 }],
-                    phrase_issues: [],
-                    misreads: [],
                   }),
                 },
               ],
@@ -613,7 +741,7 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
   const fd1 = new FormData();
   fd1.set('script_id', '10000000-0000-4000-8000-000000000001');
   fd1.set('client_metrics', JSON.stringify({ trimmedDurationSec: 3.1 }));
-  fd1.set('audio', new File([makeFakeWav(256)], 'r1.wav', { type: 'audio/wav' }));
+  fd1.set('audio', new File([makeSpeechWav(1.0)], 'r1.wav', { type: 'audio/wav' }));
   const r1 = await handler(
     new Request('https://fn.test/evaluate', {
       method: 'POST',
@@ -624,7 +752,8 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
   assertEquals(r1.status, 200);
   const b1 = await r1.json();
   assertEquals(b1.status, 'done');
-  assertEquals(b1.attempt.total_score, 100);
+  assertEquals(b1.attempt.total_score, 96);
+  assertEquals(b1.attempt.feedback.score_version, 2);
   assertEquals(b1.attempt.feedback.timing.cached_tokens, 800);
   assertEquals(fileUploadCalls, 1);
 
@@ -632,7 +761,7 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
   const fd2 = new FormData();
   fd2.set('script_id', '10000000-0000-4000-8000-000000000001');
   fd2.set('client_metrics', JSON.stringify({ trimmedDurationSec: 3.0 }));
-  fd2.set('audio', new File([makeFakeWav(256)], 'r2.wav', { type: 'audio/wav' }));
+  fd2.set('audio', new File([makeSpeechWav(1.0)], 'r2.wav', { type: 'audio/wav' }));
   const r2 = await handler(
     new Request('https://fn.test/evaluate', {
       method: 'POST',
