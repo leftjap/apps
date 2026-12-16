@@ -304,7 +304,7 @@ Deno.test('gemini: payload uses STRING enum for score and labels AUDIO A / AUDIO
   const textJoined = parts.filter((p: any) => p.text).map((p: any) => p.text).join('\n');
   assertEquals(textJoined.includes('AUDIO A = MODEL'), true);
   assertEquals(textJoined.includes('AUDIO B = USER'), true);
-  const inlineParts = parts.filter((p: any) => p.inlineData);
+  const inlineParts = parts.filter((p: any) => p.inlineData) as any[];
   assertEquals(inlineParts.length, 2);
   assertEquals(inlineParts[0].inlineData?.mimeType, 'audio/wav');
   assertNotEquals(inlineParts[0].inlineData?.data.length, 0);
@@ -520,4 +520,135 @@ Deno.test('evaluate: rejects oversized upload >6MB with 413', async () => {
     }),
   );
   assertEquals(res.status, 413);
+});
+
+Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from GET /scripts, and preserves static prefix order', async () => {
+  const { store } = createMemoryStore();
+  const secret = 'hmac-secret-key-1234567890';
+  const { token } = await signToken(secret);
+
+  let fileUploadCalls = 0;
+  let geminiCalls = 0;
+  const mockFetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (u.includes('/upload/v1beta/files')) {
+      fileUploadCalls += 1;
+      return new Response(
+        JSON.stringify({
+          file: {
+            uri: `https://generativelanguage.googleapis.com/v1beta/files/mock-${fileUploadCalls}`,
+            expirationTime: new Date(Date.now() + 48 * 3600_000).toISOString(),
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    geminiCalls += 1;
+    const reqBody = JSON.parse(String(init?.body || '{}'));
+    const parts = reqBody.contents[0].parts;
+    // Static prefix check: ModelAcoustic is in part[0], model uses fileData.fileUri, UserAcoustic is AFTER AUDIO A
+    assertEquals(parts[0].text.includes('ModelAcoustic'), true);
+    assertEquals(parts[0].text.includes('UserAcoustic'), false);
+    assertEquals(parts[2].fileData.fileUri, 'https://generativelanguage.googleapis.com/v1beta/files/mock-1');
+    assertEquals(parts[3].text.includes('UserAcoustic'), true);
+    assertEquals(Boolean(parts[4].inlineData?.data), true);
+
+    return new Response(
+      JSON.stringify({
+        usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 800, candidatesTokenCount: 120, thoughtsTokenCount: 0 },
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    rubric: [
+                      { key: 'pronunciation', grade: 'S', score: '20', similarity_pct: 96, summary: '또렷함' },
+                      { key: 'intonation', grade: 'S', score: '20', similarity_pct: 95, summary: '자연스러움' },
+                      { key: 'stress', grade: 'S', score: '20', similarity_pct: 95, summary: '정확함' },
+                      { key: 'pause', grade: 'S', score: '20', similarity_pct: 96, summary: '안정적' },
+                      { key: 'tone', grade: 'S', score: '10', similarity_pct: 95, summary: '차분함' },
+                      { key: 'speed', grade: 'S', score: '10', similarity_pct: 97, summary: '적정함' },
+                    ],
+                    overall_comment: '매우 안정적인 발성입니다.',
+                    top_priorities: [],
+                    is_partial_recording: false,
+                    spoken_segments: [{ segment_index: 0, quality: 'good', user_start_sec: 0, user_end_sec: 3.1 }],
+                    phrase_issues: [],
+                    misreads: [],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  };
+
+  const bgPromises: Promise<unknown>[] = [];
+  const handler = createHandler({
+    store,
+    env: {
+      PA_ACCESS_PIN: 'AlphaBravo99',
+      PA_TOKEN_SECRET: secret,
+      GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_THINKING_LEVEL: 'none',
+      GEMINI_THINKING_BUDGET: '0',
+    },
+    fetchFn: mockFetch as typeof fetch,
+    waitUntil: (p) => { bgPromises.push(p); },
+    retryDelayMs: 0,
+  });
+
+  // 1st evaluation uploads model WAV once via Files API and returns status=done synchronously
+  const fd1 = new FormData();
+  fd1.set('script_id', '10000000-0000-4000-8000-000000000001');
+  fd1.set('client_metrics', JSON.stringify({ trimmedDurationSec: 3.1 }));
+  fd1.set('audio', new File([makeFakeWav(256)], 'r1.wav', { type: 'audio/wav' }));
+  const r1 = await handler(
+    new Request('https://fn.test/evaluate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Origin: 'https://leftjap.github.io' },
+      body: fd1,
+    }),
+  );
+  assertEquals(r1.status, 200);
+  const b1 = await r1.json();
+  assertEquals(b1.status, 'done');
+  assertEquals(b1.attempt.total_score, 100);
+  assertEquals(b1.attempt.feedback.timing.cached_tokens, 800);
+  assertEquals(fileUploadCalls, 1);
+
+  // 2nd evaluation hits warm Files API cache -> 0 additional uploads!
+  const fd2 = new FormData();
+  fd2.set('script_id', '10000000-0000-4000-8000-000000000001');
+  fd2.set('client_metrics', JSON.stringify({ trimmedDurationSec: 3.0 }));
+  fd2.set('audio', new File([makeFakeWav(256)], 'r2.wav', { type: 'audio/wav' }));
+  const r2 = await handler(
+    new Request('https://fn.test/evaluate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Origin: 'https://leftjap.github.io' },
+      body: fd2,
+    }),
+  );
+  assertEquals(r2.status, 200);
+  const b2 = await r2.json();
+  assertEquals(b2.status, 'done');
+  assertEquals(b2.attempt.feedback.timing.file_cache, 'mem');
+  assertEquals(fileUploadCalls, 1);
+  assertEquals(geminiCalls, 2);
+
+  await Promise.allSettled(bgPromises);
+
+  // GET /scripts must strip internal _gemini_file before returning to client
+  const listRes = await handler(
+    new Request('https://fn.test/scripts', {
+      headers: { Authorization: `Bearer ${token}`, Origin: 'https://leftjap.github.io' },
+    }),
+  );
+  const listBody = await listRes.json();
+  assertEquals('_gemini_file' in (listBody.scripts[0].model_metrics ?? {}), false);
 });

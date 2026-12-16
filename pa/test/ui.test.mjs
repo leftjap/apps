@@ -59,7 +59,7 @@ describe('build output & public repo zero-leak guard', () => {
     }
   });
 
-  it('dist/index.html contains V3 Korean title, 7-factor UI, solo listen, dual-only compare, v3-wave, and omits lock/jargon', () => {
+  it('dist/index.html contains V4 Duet UI, 7-factor UI, solo listen, dual-only compare, v3-wave, and omits coach-ribbon/lock/jargon', () => {
     const content = readFileSync(join(ROOT, 'dist', 'index.html'), 'utf8');
     assert.equal(content.includes('방송문 AI 어시스턴트'), true);
     assert.equal(content.includes('PA Voice Coach'), false);
@@ -70,6 +70,10 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('동시 비교 재생'), true);
     assert.equal(content.includes('연속 비교'), false);
     assert.equal(content.includes('v3-wave'), true);
-    assert.equal(content.includes('coach-ribbon'), true);
+    assert.equal(content.includes('duet-player'), true);
+    assert.equal(content.includes('다시 녹음하기'), true);
+    assert.equal(content.includes('다른 방송문'), true);
+    assert.equal(content.includes('btn-script-menu'), true);
+    assert.equal(content.includes('coach-ribbon'), false);
   });
 });

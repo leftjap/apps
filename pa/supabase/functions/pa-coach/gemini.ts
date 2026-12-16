@@ -12,6 +12,64 @@ export class NonRetryableError extends Error {
   }
 }
 
+export class GeminiFileUriError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GeminiFileUriError';
+  }
+}
+
+export async function hashApiKeyShort(apiKey: string): Promise<string> {
+  const bytes = new TextEncoder().encode(apiKey);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest).slice(0, 6))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function uploadGeminiFile(
+  params: {
+    apiKey: string;
+    bytes: Uint8Array;
+    mimeType?: string;
+  },
+  fetchFn: typeof fetch = fetch,
+): Promise<{ uri: string; expiresAt: number; state: string }> {
+  const mimeType = params.mimeType || 'audio/wav';
+  const url = 'https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const bodyBytes = new Uint8Array(
+      params.bytes.buffer.slice(params.bytes.byteOffset, params.bytes.byteOffset + params.bytes.byteLength) as ArrayBuffer,
+    );
+    const res = await fetchFn(url, {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': params.apiKey,
+        'Content-Type': mimeType,
+        'X-Goog-Upload-Protocol': 'raw',
+      },
+      body: bodyBytes,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Gemini Files upload HTTP ${res.status}: ${txt.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    const fileObj = data?.file ?? data;
+    const uri = String(fileObj?.uri ?? '').trim();
+    if (!uri) throw new Error('Gemini Files upload returned no uri');
+    const parsedExp = fileObj?.expirationTime ? Date.parse(String(fileObj.expirationTime)) : NaN;
+    const expiresAt = Number.isFinite(parsedExp) ? parsedExp : Date.now() + 47 * 3600_000;
+    const state = String(fileObj?.state ?? 'ACTIVE').toUpperCase();
+    return { uri, expiresAt, state };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface RubricCriterion {
   key: string;
   label: string;
@@ -329,7 +387,8 @@ export function validateAndSumRubric(
 }
 
 export function buildGeminiPayload(params: {
-  modelWav: Uint8Array;
+  modelWav?: Uint8Array;
+  modelFileUri?: string;
   userWav: Uint8Array;
   modelMime?: string;
   userMime?: string;
@@ -358,44 +417,49 @@ export function buildGeminiPayload(params: {
     .join('\n');
 
   const segmentLines = (params.segments ?? [])
-    .map((s) => `[#${s.index}] ${stripMarkup(s.text)}`)
+    .map((s) => {
+      const span =
+        Number.isFinite(s.start_sec) && Number.isFinite(s.end_sec)
+          ? ` ${s.start_sec.toFixed(1)}-${s.end_sec.toFixed(1)}s`
+          : '';
+      return `[#${s.index}${span}] ${stripMarkup(s.text)}`;
+    })
     .join('\n');
 
-  const compactMetrics = {
-    model: {
-      trimmedSec: params.modelMetrics?.trimmedDurationSec,
-      pauses: params.modelMetrics?.pauseCount,
-      avgPauseSec: params.modelMetrics?.avgPauseSec,
-    },
-    user: {
-      trimmedSec: params.clientMetrics?.trimmedDurationSec,
-      pauses: params.clientMetrics?.pauseCount,
-      avgPauseSec: params.clientMetrics?.avgPauseSec,
-      endingDropDb: params.clientMetrics?.endingDropDb,
-    },
+  const staticModelAcoustic = {
+    trimmedSec: params.modelMetrics?.trimmedDurationSec,
+    pauses: params.modelMetrics?.pauseCount,
+    avgPauseSec: params.modelMetrics?.avgPauseSec,
+  };
+  const dynamicUserAcoustic = {
+    trimmedSec: params.clientMetrics?.trimmedDurationSec,
+    pauses: params.clientMetrics?.pauseCount,
+    avgPauseSec: params.clientMetrics?.avgPauseSec,
+    endingDropDb: params.clientMetrics?.endingDropDb,
   };
 
-  const systemPrompt = [
+  // Keep prefix 100% static per script so Gemini Implicit Prefix Caching caches rubric + script + AUDIO A!
+  const staticPrompt = [
     'You are a concise, precise cabin PA broadcast voice evaluator.',
     'Evaluate AUDIO B (USER) strictly against AUDIO A (MODEL = 100pt S standard).',
     'CALIBRATION & PARTIAL RECORDING RULES:',
     '- AUDIO A pacing, calm tone, and deliberate pauses are the exact 100pt S target. Identical/near-identical AUDIO B must score 95-100 (S grades, similarity_pct 95-100).',
     '- PARTIAL RECORDING: If AUDIO B reads only a subset of segments (e.g., 1-3 lines), evaluate ONLY the spoken segments. Do NOT penalize for unspoken trailing segments and NEVER list unspoken segments in misreads, phrase_issues, or spoken_segments.',
     '- Keep 6 categories strictly distinct: pronunciation(발음: 자음·모음 정확도), intonation(억양: 문장 높낮이 흐름), stress(강세: 단어·음절 세기), pause(끊어읽기: 쉬는 위치·길이), tone(톤: 음색·안정감·명료함), speed(속도: 말하는 빠르기).',
-    '- Output concise everyday Korean (use "끊어읽기", never "휴지"):',
-    '  * rubric[].summary: 1 short sentence, max 35 Korean chars.',
-    '  * overall_comment: max 2 short sentences (under 95 Korean chars).',
-    '  * top_priorities: max 3 short actionable tips with exact segment_index.',
+    '- Output ultra-concise everyday Korean (use "끊어읽기", never "휴지"):',
+    '  * rubric[].summary: 1 short sentence, max 30 Korean chars.',
+    '  * overall_comment: max 2 short sentences (under 80 Korean chars).',
+    '  * top_priorities: max 3 concise tips (under 40 Korean chars each) with exact segment_index.',
     '  * spoken_segments: ONLY segments actually spoken in AUDIO B, with user_start_sec/user_end_sec from AUDIO B only.',
-    '  * phrase_issues: max 4 most impactful issues within spoken segments only.',
-    '  * misreads: ONLY mispronounced/skipped words INSIDE spoken segments (empty array if none).',
+    '  * phrase_issues: max 4 most impactful issues within spoken segments only (issue <= 40 chars, tip <= 40 chars).',
+    '  * misreads: ONLY mispronounced/skipped words INSIDE spoken segments (empty array if none, max 5).',
     '',
     `Lang: ${params.lang === 'ko' ? 'Korean' : 'English'}`,
     'Rubric:',
     rubricText,
-    'Segments:',
+    'Segments (index & AUDIO A time):',
     segmentLines || stripMarkup(params.scriptText),
-    `Acoustic: ${JSON.stringify(compactMetrics)}`,
+    `ModelAcoustic: ${JSON.stringify(staticModelAcoustic)}`,
   ].join('\n');
 
   const genConfig: Record<string, unknown> = {
@@ -431,6 +495,7 @@ export function buildGeminiPayload(params: {
         overall_comment: { type: 'STRING' },
         top_priorities: {
           type: 'ARRAY',
+          maxItems: 3,
           items: {
             type: 'OBJECT',
             required: ['segment_index', 'text'],
@@ -456,6 +521,7 @@ export function buildGeminiPayload(params: {
         },
         phrase_issues: {
           type: 'ARRAY',
+          maxItems: 4,
           items: {
             type: 'OBJECT',
             required: ['segment_index', 'phrase', 'category', 'severity', 'issue', 'tip', 'user_start_sec', 'user_end_sec'],
@@ -471,7 +537,7 @@ export function buildGeminiPayload(params: {
             },
           },
         },
-        misreads: { type: 'ARRAY', items: { type: 'STRING' } },
+        misreads: { type: 'ARRAY', maxItems: 5, items: { type: 'STRING' } },
       },
     },
   };
@@ -482,15 +548,19 @@ export function buildGeminiPayload(params: {
     genConfig.thinkingConfig = { thinkingBudget: Math.round(params.thinkingBudget) };
   }
 
+  const modelPart = params.modelFileUri
+    ? { fileData: { mimeType: params.modelMime || 'audio/wav', fileUri: params.modelFileUri } }
+    : { inlineData: { mimeType: params.modelMime || 'audio/wav', data: encodeBase64(params.modelWav ?? new Uint8Array(0)) } };
+
   return {
     contents: [
       {
         role: 'user',
         parts: [
-          { text: systemPrompt },
+          { text: staticPrompt },
           { text: 'AUDIO A = MODEL (100-point S baseline reference voice)' },
-          { inlineData: { mimeType: params.modelMime || 'audio/wav', data: encodeBase64(params.modelWav) } },
-          { text: 'AUDIO B = USER (recording to evaluate against AUDIO A)' },
+          modelPart,
+          { text: `AUDIO B = USER (recording to evaluate against AUDIO A)\nUserAcoustic: ${JSON.stringify(dynamicUserAcoustic)}` },
           { inlineData: { mimeType: params.userMime || 'audio/wav', data: encodeBase64(params.userWav) } },
         ],
       },
@@ -509,6 +579,8 @@ export async function callGeminiEvaluation(
     userDurationSec: number;
     deadlineMs?: number;
     retryDelayMs?: number;
+    usedFileUri?: boolean;
+    signal?: AbortSignal;
   },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ totalScore: number; rubric: RubricItemResult[]; feedback: Record<string, unknown> }> {
@@ -520,10 +592,15 @@ export async function callGeminiEvaluation(
   const tStart = Date.now();
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (params.signal?.aborted) {
+      throw new NonRetryableError('Evaluation cancelled');
+    }
     const remaining = deadline - Date.now();
     if (attempt > 0 && remaining < MIN_RETRY_REMAINING_MS) break;
     const timeoutMs = Math.max(5_000, Math.min(60_000, remaining));
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    params.signal?.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let backoffMs = defaultDelay;
     try {
@@ -539,6 +616,13 @@ export async function callGeminiEvaluation(
       if (!res.ok) {
         const text = await res.text();
         const msg = `Gemini HTTP ${res.status}: ${text.slice(0, 300)}`;
+        if (
+          params.usedFileUri &&
+          (res.status === 400 || res.status === 403 || res.status === 404) &&
+          /files\/|file_uri|fileUri|file not found|file state/i.test(text)
+        ) {
+          throw new GeminiFileUriError(msg);
+        }
         if (res.status >= 400 && res.status < 500 && res.status !== 429) {
           throw new NonRetryableError(msg);
         }
@@ -601,7 +685,7 @@ export async function callGeminiEvaluation(
       const usage = data?.usageMetadata || {};
       const geminiMs = Date.now() - tStart;
       console.log(
-        `pa-coach gemini ok: model=${params.modelId} finish=${candidate?.finishReason ?? 'UNKNOWN'} ms=${geminiMs} tok=${usage.promptTokenCount ?? 0}/${usage.candidatesTokenCount ?? 0}/${usage.thoughtsTokenCount ?? 0} spoken=${spokenAligns.length}/${params.segmentCount}`,
+        `pa-coach gemini ok: model=${params.modelId} finish=${candidate?.finishReason ?? 'UNKNOWN'} ms=${geminiMs} tok=${usage.promptTokenCount ?? 0}(cached:${usage.cachedContentTokenCount ?? 0})/${usage.candidatesTokenCount ?? 0}/${usage.thoughtsTokenCount ?? 0} spoken=${spokenAligns.length}/${params.segmentCount}`,
       );
 
       return {
@@ -620,13 +704,14 @@ export async function callGeminiEvaluation(
           timing: {
             gemini_ms: geminiMs,
             prompt_tokens: Number(usage.promptTokenCount ?? 0),
+            cached_tokens: Number(usage.cachedContentTokenCount ?? 0),
             output_tokens: Number(usage.candidatesTokenCount ?? 0),
             thought_tokens: Number(usage.thoughtsTokenCount ?? 0),
           },
         },
       };
     } catch (e) {
-      if (e instanceof NonRetryableError) throw e;
+      if (e instanceof NonRetryableError || e instanceof GeminiFileUriError) throw e;
       lastErr = e instanceof Error ? e : new Error(String(e));
       if (attempt === 0 && deadline - Date.now() >= MIN_RETRY_REMAINING_MS) {
         if (backoffMs > 0) await new Promise((r) => setTimeout(r, backoffMs));
@@ -634,6 +719,7 @@ export async function callGeminiEvaluation(
       }
     } finally {
       clearTimeout(timer);
+      params.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
   throw lastErr ?? new Error('Gemini evaluation failed');

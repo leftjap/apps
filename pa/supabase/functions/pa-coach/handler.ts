@@ -2,11 +2,14 @@ import { constantTimeEqual, signToken, verifyToken } from './auth.ts';
 import {
   buildGeminiPayload,
   callGeminiEvaluation,
+  GeminiFileUriError,
   getWavDurationSec,
+  hashApiKeyShort,
   isValidWavHeader,
   MAX_SINGLE_AUDIO_BYTES,
   type RubricSpec,
   sanitizeSegments,
+  uploadGeminiFile,
   validateAudioSizes,
 } from './gemini.ts';
 
@@ -146,6 +149,13 @@ function sanitizeMetrics(raw: unknown): Record<string, unknown> {
     out.rms50ms = r.rms50ms;
   }
   return out;
+}
+
+function stripInternalMetrics(metrics: unknown): Record<string, unknown> {
+  if (!metrics || typeof metrics !== 'object') return {};
+  const copy = { ...(metrics as Record<string, unknown>) };
+  delete copy._gemini_file;
+  return copy;
 }
 
 function firstRow<T>(data: unknown): T | null {
@@ -352,6 +362,100 @@ export function createHandler(deps: {
     else p.catch((e) => console.error('bg evaluation error:', e));
   });
 
+  // Warm isolate caches (modelFileCache only + rubricCache; scripts are always read fresh from DB)
+  const WARM_TTL_MS = 5 * 60_000;
+  const FILE_REFRESH_MARGIN_MS = 60 * 60_000; // re-upload if <1h left on 48h TTL
+  const FILE_NEG_CACHE_MS = 10 * 60_000; // skip Files API retry for 10m after upload failure
+  const rubricCache = new Map<string, { value: RubricSpec; exp: number }>();
+  const modelFileCache = new Map<string, { uri: string; expiresAt: number; keyTag: string }>();
+  const modelFileNegCache = new Map<string, number>();
+
+  async function getRubricCached(lang: string): Promise<RubricSpec | null> {
+    const hit = rubricCache.get(lang);
+    if (hit && hit.exp > Date.now()) return hit.value;
+    const row = await store.getRubric(lang);
+    if (row) rubricCache.set(lang, { value: row, exp: Date.now() + WARM_TTL_MS });
+    return row;
+  }
+
+  function invalidateModelFileCache(scriptId: string) {
+    for (const k of modelFileCache.keys()) {
+      if (k.startsWith(`${scriptId}:`)) modelFileCache.delete(k);
+    }
+    for (const k of modelFileNegCache.keys()) {
+      if (k.startsWith(`${scriptId}:`)) modelFileNegCache.delete(k);
+    }
+  }
+
+  async function resolveModelAudioForGemini(
+    script: any,
+    apiKey: string,
+    forceRefresh = false,
+  ): Promise<{ modelFileUri?: string; modelWav?: Uint8Array; cacheSource: 'mem' | 'db' | 'upload' | 'inline' }> {
+    const keyTag = await hashApiKeyShort(apiKey);
+    const cacheKey = `${script.id}:${script.model_wav_path}`;
+    const now = Date.now();
+
+    if (!forceRefresh) {
+      const mem = modelFileCache.get(cacheKey);
+      if (mem && mem.keyTag === keyTag && mem.expiresAt - now > FILE_REFRESH_MARGIN_MS) {
+        return { modelFileUri: mem.uri, cacheSource: 'mem' };
+      }
+      const dbFile = script?.model_metrics?._gemini_file;
+      if (
+        dbFile &&
+        typeof dbFile.uri === 'string' &&
+        dbFile.keyTag === keyTag &&
+        (!dbFile.wavPath || dbFile.wavPath === script.model_wav_path) &&
+        Number(dbFile.expiresAt) - now > FILE_REFRESH_MARGIN_MS
+      ) {
+        const entry = { uri: dbFile.uri, expiresAt: Number(dbFile.expiresAt), keyTag };
+        modelFileCache.set(cacheKey, entry);
+        return { modelFileUri: entry.uri, cacheSource: 'db' };
+      }
+    } else {
+      modelFileCache.delete(cacheKey);
+    }
+
+    const modelWav = await store.downloadObject(script.model_wav_path);
+    if (!modelWav) throw new Error('모델 WAV 파일을 불러올 수 없습니다.');
+
+    const negUntil = modelFileNegCache.get(cacheKey) ?? 0;
+    if (!forceRefresh && negUntil > now) {
+      return { modelWav, cacheSource: 'inline' };
+    }
+
+    try {
+      const uploaded = await uploadGeminiFile(
+        { apiKey, bytes: modelWav, mimeType: 'audio/wav' },
+        fetchFn,
+      );
+      const entry = { uri: uploaded.uri, expiresAt: uploaded.expiresAt, keyTag, wavPath: script.model_wav_path };
+      modelFileCache.set(cacheKey, { uri: entry.uri, expiresAt: entry.expiresAt, keyTag });
+      modelFileNegCache.delete(cacheKey);
+      // Merge _gemini_file against a fresh DB row to avoid overwriting concurrent model_metrics PATCHes
+      waitUntil(
+        (async () => {
+          const fresh = await store.getScript(script.id);
+          if (!fresh) return;
+          const nextMetrics = { ...(fresh.model_metrics ?? {}), _gemini_file: entry };
+          await store.updateScript(script.id, { model_metrics: nextMetrics });
+        })().catch((e) => {
+          console.error('persist _gemini_file failed:', e);
+        }),
+      );
+      // If Gemini file is still PROCESSING, send inline for this call and use fileUri from next call
+      if (uploaded.state !== 'ACTIVE') {
+        return { modelWav, cacheSource: 'inline' };
+      }
+      return { modelFileUri: entry.uri, cacheSource: 'upload' };
+    } catch (uploadErr) {
+      modelFileNegCache.set(cacheKey, now + FILE_NEG_CACHE_MS);
+      console.warn('Gemini Files API upload failed, falling back to inlineData:', uploadErr instanceof Error ? uploadErr.message : String(uploadErr));
+      return { modelWav, cacheSource: 'inline' };
+    }
+  }
+
   function resolveModelId(mode: string): string {
     if (mode === 'flash') return env.GEMINI_MODEL_FLASH || 'gemini-3.5-flash';
     return env.GEMINI_MODEL_PRO || 'gemini-3.5-flash';
@@ -387,55 +491,114 @@ export function createHandler(deps: {
   }
 
   function scheduleAiEval(
-    attempt: any,
+    attemptOrReady: any | Promise<any>,
     script: any,
     mode: string,
-    preloaded?: { modelWav?: Uint8Array; userWav?: Uint8Array; rubricSpec?: RubricSpec | null },
+    preloaded?: {
+      userWav?: Uint8Array;
+      rubricSpec?: RubricSpec | null;
+      clientMetrics?: Record<string, unknown>;
+      durationSec?: number;
+      signal?: AbortSignal;
+    },
   ): Promise<any | null> {
     const apiKey = env.GEMINI_API_KEY;
     if (!apiKey) return Promise.resolve(null);
     const modelId = resolveModelId(mode);
     const thinking = resolveThinkingOpts();
     const job: Promise<any | null> = (async () => {
+      const tJobStart = Date.now();
+      let resolvedAttempt: any = null;
       try {
-        const [modelWav, userWav, rubricSpec] = await Promise.all([
-          preloaded?.modelWav ? Promise.resolve(preloaded.modelWav) : store.downloadObject(script.model_wav_path),
-          preloaded?.userWav ? Promise.resolve(preloaded.userWav) : store.downloadObject(attempt.user_wav_path),
-          preloaded?.rubricSpec ? Promise.resolve(preloaded.rubricSpec) : store.getRubric(script.lang),
+        const isPromise = attemptOrReady && typeof attemptOrReady.then === 'function';
+        const attemptForPath = isPromise ? null : attemptOrReady;
+
+        // Start model file resolution + rubric fetch + userWav immediately (do NOT wait for Storage upload / DB insert!)
+        const [modelAudio, rubricSpec, userWav] = await Promise.all([
+          resolveModelAudioForGemini(script, apiKey, false),
+          preloaded?.rubricSpec ? Promise.resolve(preloaded.rubricSpec) : getRubricCached(script.lang),
+          preloaded?.userWav
+            ? Promise.resolve(preloaded.userWav)
+            : (async () => {
+                const att = attemptForPath ?? (await attemptOrReady);
+                return store.downloadObject(att.user_wav_path);
+              })(),
         ]);
-        if (!modelWav || !userWav) throw new Error('모델 또는 녹음 WAV 파일을 불러올 수 없습니다.');
+
+        if (preloaded?.signal?.aborted) return null;
+        if (!userWav) throw new Error('녹음 WAV 파일을 불러올 수 없습니다.');
         if (!rubricSpec) throw new Error(`채점표를 찾을 수 없습니다: ${script.lang}`);
-        const sizeCheck = validateAudioSizes(modelWav.byteLength, userWav.byteLength);
-        if (!sizeCheck.ok) throw new Error(sizeCheck.error);
 
         const segments = sanitizeSegments(script.segments);
-        const payload = buildGeminiPayload({
-          modelWav,
-          userWav,
-          scriptText: script.script_text,
-          segments,
-          lang: script.lang,
-          rubricSpec,
-          modelMetrics: script.model_metrics ?? {},
-          clientMetrics: attempt.client_metrics ?? {},
-          ...thinking,
-        });
         const wavDur = getWavDurationSec(userWav);
-        const userDurationSec = wavDur > 0 ? wavDur : Number(attempt.duration_sec ?? 0);
-        const result = await callGeminiEvaluation(
-          {
-            apiKey,
-            modelId,
-            payload,
+        const clientMetrics = preloaded?.clientMetrics ?? attemptForPath?.client_metrics ?? {};
+        const userDurationSec = wavDur > 0 ? wavDur : Number(preloaded?.durationSec ?? attemptForPath?.duration_sec ?? 0);
+        const setupMs = Date.now() - tJobStart;
+
+        const runGeminiOnce = async (audio: { modelFileUri?: string; modelWav?: Uint8Array }) => {
+          if (!audio.modelFileUri && audio.modelWav) {
+            const sizeCheck = validateAudioSizes(audio.modelWav.byteLength, userWav.byteLength);
+            if (!sizeCheck.ok) throw new Error(sizeCheck.error);
+          }
+          const payload = buildGeminiPayload({
+            modelFileUri: audio.modelFileUri,
+            modelWav: audio.modelWav,
+            userWav,
+            scriptText: script.script_text,
+            segments,
+            lang: script.lang,
             rubricSpec,
-            segmentCount: segments.length,
-            userDurationSec,
-            retryDelayMs: deps.retryDelayMs,
-          },
-          fetchFn,
-        );
+            modelMetrics: script.model_metrics ?? {},
+            clientMetrics,
+            ...thinking,
+          });
+          return await callGeminiEvaluation(
+            {
+              apiKey,
+              modelId,
+              payload,
+              rubricSpec,
+              segmentCount: segments.length,
+              userDurationSec,
+              retryDelayMs: deps.retryDelayMs,
+              usedFileUri: Boolean(audio.modelFileUri),
+              signal: preloaded?.signal,
+            },
+            fetchFn,
+          );
+        };
+
+        let result;
+        let usedCacheSource = modelAudio.cacheSource;
+        try {
+          result = await runGeminiOnce(modelAudio);
+        } catch (err) {
+          if (err instanceof GeminiFileUriError && modelAudio.modelFileUri) {
+            console.warn('Cached Gemini fileUri invalid/expired; re-uploading model audio once...');
+            const refreshed = await resolveModelAudioForGemini(script, apiKey, true);
+            usedCacheSource = refreshed.cacheSource;
+            result = await runGeminiOnce(refreshed);
+          } else {
+            throw err;
+          }
+        }
+
+        // Wait for DB insert/upload if it hasn't already completed during Gemini inference
+        resolvedAttempt = isPromise ? await attemptOrReady : attemptOrReady;
+        if (!resolvedAttempt?.id) return null;
+
+        const totalMs = Date.now() - tJobStart;
+        const timing = {
+          ...(result.feedback?.timing as Record<string, unknown> | undefined),
+          setup_ms: setupMs,
+          total_ms: totalMs,
+          file_cache: usedCacheSource,
+        };
+        result.feedback.timing = timing;
+        console.log(`pa-coach eval done: id=${resolvedAttempt.id} cache=${usedCacheSource} setup=${setupMs}ms total=${totalMs}ms`);
+
         const updated = await store.updateAttemptIf(
-          attempt.id,
+          resolvedAttempt.id,
           { status: 'pending' },
           {
             status: 'done',
@@ -447,20 +610,31 @@ export function createHandler(deps: {
             updated_at: new Date().toISOString(),
           },
         );
-        return updated ?? (await store.getAttempt(attempt.id));
+        return updated ?? (await store.getAttempt(resolvedAttempt.id));
       } catch (err) {
+        if (preloaded?.signal?.aborted) return null;
         const rawMsg = err instanceof Error ? err.message : String(err);
-        console.error(`pa-coach eval error (${attempt.id}, ${modelId}):`, rawMsg);
+        if (!resolvedAttempt) {
+          try {
+            resolvedAttempt = attemptOrReady && typeof attemptOrReady.then === 'function' ? await attemptOrReady : attemptOrReady;
+          } catch {
+            resolvedAttempt = null;
+          }
+        }
+        console.error(`pa-coach eval error (${resolvedAttempt?.id ?? 'unknown'}, ${modelId}):`, rawMsg);
         const userMsg = /429|quota/i.test(rawMsg)
           ? '무료 AI 호출 한도에 잠시 도달했습니다. 1분 뒤 다시 시도해 주세요.'
           : /abort|timeout/i.test(rawMsg)
             ? 'AI 분석 시간이 초과되었습니다. 다시 시도해 주세요.'
             : /Gemini HTTP 40[0134]/i.test(rawMsg)
               ? 'AI 모델 또는 API 키 설정 오류가 발생했습니다. 설정을 확인해 주세요.'
-              : 'AI 분석 중 일시적인 오류가 발생했습니다. 다시 시도해 주세요.';
+              : /크기는 6MB|합산 크기가 12MB/.test(rawMsg)
+                ? rawMsg
+                : 'AI 분석 중 일시적인 오류가 발생했습니다. 다시 시도해 주세요.';
+        if (!resolvedAttempt?.id) return null;
         try {
           const updated = await store.updateAttemptIf(
-            attempt.id,
+            resolvedAttempt.id,
             { status: 'pending' },
             {
               status: 'error',
@@ -469,7 +643,7 @@ export function createHandler(deps: {
               updated_at: new Date().toISOString(),
             },
           );
-          return updated ?? (await store.getAttempt(attempt.id));
+          return updated ?? (await store.getAttempt(resolvedAttempt.id));
         } catch (updateErr) {
           console.error('Failed to persist attempt error:', updateErr);
           return null;
@@ -553,6 +727,7 @@ export function createHandler(deps: {
             const st = statByScript.get(s.id);
             return {
               ...s,
+              model_metrics: stripInternalMetrics(s.model_metrics),
               model_audio_url: await store.signObjectUrl(s.model_audio_path),
               attempt_count: st ? Number(st.attempt_count) : 0,
               latest_attempt: st
@@ -643,11 +818,15 @@ export function createHandler(deps: {
           }
           if (Array.isArray(body.segments)) patch.segments = sanitizeSegments(body.segments);
           if (body.model_metrics && typeof body.model_metrics === 'object') {
-            patch.model_metrics = sanitizeMetrics(body.model_metrics);
+            const cur = await store.getScript(scriptId);
+            const cleaned = sanitizeMetrics(body.model_metrics);
+            delete cleaned._gemini_file;
+            if (cur?.model_metrics?._gemini_file) cleaned._gemini_file = cur.model_metrics._gemini_file;
+            patch.model_metrics = cleaned;
           }
           const updated = await store.updateScript(scriptId, patch);
           if (!updated) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
-          return jsonRes(req, 200, { script: updated });
+          return jsonRes(req, 200, { script: { ...updated, model_metrics: stripInternalMetrics(updated.model_metrics) } });
         }
         if (req.method === 'DELETE') {
           const cur = await store.getScript(scriptId);
@@ -657,6 +836,7 @@ export function createHandler(deps: {
             new Set([cur.model_audio_path, cur.model_wav_path, ...attemptPaths].filter(Boolean)),
           );
           await store.deleteScript(scriptId);
+          invalidateModelFileCache(scriptId);
           await store.removeObjects(toDelete).catch(() => {});
           return jsonRes(req, 200, { ok: true });
         }
@@ -672,10 +852,11 @@ export function createHandler(deps: {
         }
         const rubric = await store.updateRubricTarget(rubricMatch[1], target);
         if (!rubric) return jsonRes(req, 404, { error: '채점표를 찾을 수 없습니다.' });
+        rubricCache.delete(rubricMatch[1]);
         return jsonRes(req, 200, { rubric });
       }
 
-      // 7. POST /evaluate (parallel storage upload + AI eval, 25s sync race before falling back to polling)
+      // 7. POST /evaluate (zero-waterfall: start Gemini with cached model fileUri in parallel with Storage upload & DB insert)
       if (req.method === 'POST' && path === '/evaluate') {
         const fd = await req.formData();
         const scriptId = String(fd.get('script_id') ?? '').trim();
@@ -696,77 +877,93 @@ export function createHandler(deps: {
         const script = await store.getScript(scriptId);
         if (!script) return jsonRes(req, 404, { error: '방송문을 찾을 수 없습니다.' });
 
-        let attemptId = UUID_RE.test(rawAttemptId) ? rawAttemptId : crypto.randomUUID();
-        if (UUID_RE.test(rawAttemptId)) {
-          const dup = await store.getAttempt(attemptId);
-          if (dup) attemptId = crypto.randomUUID();
-        }
-        const userWavPath = `attempts/${scriptId}/${attemptId}.wav`;
         const clientMetrics = sanitizeMetrics(safeJsonParse(fd.get('client_metrics'), {}));
         const wavDur = getWavDurationSec(userWav);
         const durationSec = wavDur > 0 ? wavDur : Number(clientMetrics?.durationSec ?? 0);
         const status = aiEnabled ? 'pending' : 'acoustic_only';
 
-        let preloadedModelWav: Uint8Array | undefined;
-        let preloadedRubric: RubricSpec | null = null;
-        if (aiEnabled) {
-          // Download model WAV, fetch rubric, and upload user WAV all in parallel!
-          const [modelWav, rubricSpec] = await Promise.all([
-            store.downloadObject(script.model_wav_path),
-            store.getRubric(script.lang),
-            store.uploadObject(userWavPath, userWav, 'audio/wav'),
-          ]);
-          if (!modelWav) {
-            await store.removeObjects([userWavPath]).catch(() => {});
-            return jsonRes(req, 500, { error: '모델 WAV 파일을 찾을 수 없습니다.' });
+        // Persist user WAV + insert attempt row (runs IN PARALLEL with Gemini when aiEnabled!)
+        const persistAttempt = async (): Promise<{ attempt: any; userWavPath: string }> => {
+          let attemptId = UUID_RE.test(rawAttemptId) ? rawAttemptId : crypto.randomUUID();
+          if (UUID_RE.test(rawAttemptId)) {
+            const dup = await store.getAttempt(attemptId);
+            if (dup) attemptId = crypto.randomUUID();
           }
-          const sizeCheck = validateAudioSizes(modelWav.byteLength, userWav.byteLength);
-          if (!sizeCheck.ok) {
-            await store.removeObjects([userWavPath]).catch(() => {});
-            return jsonRes(req, 413, { error: sizeCheck.error });
-          }
-          preloadedModelWav = modelWav;
-          preloadedRubric = rubricSpec;
-        } else {
+          const userWavPath = `attempts/${scriptId}/${attemptId}.wav`;
           await store.uploadObject(userWavPath, userWav, 'audio/wav');
+          try {
+            const attempt = await store.insertAttempt({
+              id: attemptId,
+              script_id: scriptId,
+              status,
+              error_message: null,
+              user_wav_path: userWavPath,
+              duration_sec: Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0,
+              client_metrics: clientMetrics,
+              total_score: null,
+              rubric: null,
+              feedback: null,
+              ai_model: aiEnabled ? resolveModelId(mode) : null,
+            });
+            return { attempt, userWavPath };
+          } catch (insertErr) {
+            await store.removeObjects([userWavPath]).catch(() => {});
+            throw insertErr;
+          }
+        };
+
+        if (!aiEnabled) {
+          const { attempt, userWavPath } = await persistAttempt();
+          const userAudioUrl = await store.signObjectUrl(userWavPath);
+          return jsonRes(req, 200, {
+            attempt_id: attempt.id,
+            status: attempt.status,
+            aiEnabled: false,
+            attempt: { ...attempt, user_audio_url: userAudioUrl },
+          });
         }
 
-        const attempt = await store.insertAttempt({
-          id: attemptId,
-          script_id: scriptId,
-          status,
-          error_message: null,
-          user_wav_path: userWavPath,
-          duration_sec: Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0,
-          client_metrics: clientMetrics,
-          total_score: null,
-          rubric: null,
-          feedback: null,
-          ai_model: aiEnabled ? resolveModelId(mode) : null,
+        // Launch Storage upload + DB insert AND Gemini inference at the exact same millisecond!
+        const evalAbort = new AbortController();
+        const persistJob = persistAttempt();
+        // Attach immediate rejection handler so persist failure never causes an unhandled rejection
+        const attemptOnlyPromise = persistJob.then(
+          (p) => p.attempt,
+          () => {
+            evalAbort.abort();
+            return null;
+          },
+        );
+        const aiJob = scheduleAiEval(attemptOnlyPromise, script, mode, {
+          userWav,
+          clientMetrics,
+          durationSec,
+          signal: evalAbort.signal,
         });
 
+        let attempt: any;
+        let userWavPath: string;
+        try {
+          ({ attempt, userWavPath } = await persistJob);
+        } catch (persistErr) {
+          evalAbort.abort();
+          throw persistErr;
+        }
         let finalAttempt = attempt;
-        if (aiEnabled) {
-          const aiJob = scheduleAiEval(attempt, script, mode, {
-            modelWav: preloadedModelWav,
-            userWav,
-            rubricSpec: preloadedRubric,
-          });
-          if (syncWaitMs > 0) {
-            let syncTimer: ReturnType<typeof setTimeout> | undefined;
-            try {
-              const quick = await Promise.race([
-                aiJob,
-                new Promise<null>((resolve) => {
-                  syncTimer = setTimeout(() => resolve(null), syncWaitMs);
-                }),
-              ]);
-              if (quick && typeof quick === 'object' && typeof quick.id === 'string') {
-                finalAttempt = quick;
-              }
-            } finally {
-              if (syncTimer !== undefined) clearTimeout(syncTimer);
+        if (syncWaitMs > 0) {
+          let syncTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const quick = await Promise.race([
+              aiJob,
+              new Promise<null>((resolve) => {
+                syncTimer = setTimeout(() => resolve(null), syncWaitMs);
+              }),
+            ]);
+            if (quick && typeof quick === 'object' && typeof quick.id === 'string') {
+              finalAttempt = quick;
             }
+          } finally {
+            if (syncTimer !== undefined) clearTimeout(syncTimer);
           }
         }
 

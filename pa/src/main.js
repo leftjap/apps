@@ -26,8 +26,6 @@ const state = {
   activeScript: null,
   attempts: [],
   activeAttempt: null,
-  coachAttempt: null,
-  coachHighlightOn: true,
   pendingDraft: null,
   lastUploadedDraft: null,
   errorSaveDraft: null,
@@ -36,6 +34,7 @@ const state = {
   evalGen: 0,
   loadTimerId: 0,
   loadStartedAt: 0,
+  scoreAnimRaf: 0,
   segmentStopAt: null,
   programmaticSeek: false,
   playbackRate: 1.0,
@@ -137,12 +136,115 @@ function simToLevel(sim) {
 function showView(name) {
   if (name !== 'result') {
     disposeCompareAudio();
+    if (state.scoreAnimRaf) {
+      cancelAnimationFrame(state.scoreAnimRaf);
+      state.scoreAnimRaf = 0;
+    }
   }
   $('view-lock').hidden = name !== 'lock';
   $('view-list').hidden = name !== 'list';
   $('view-practice').hidden = name !== 'practice';
   $('view-result').hidden = name !== 'result';
   try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch { window.scrollTo(0, 0); }
+}
+
+function prefersReducedMotion() {
+  try {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
+function bindDuetPlayer(audioEl, { playBtn, seekInput, fillEl, timeEl, labelName, onBeforePlay } = {}) {
+  if (!audioEl || !playBtn || !seekInput || !fillEl || !timeEl) return () => {};
+  let scrubbing = false;
+  let pendingSeekRatio = null;
+  const fallbackDur = () => {
+    const d = Number(audioEl.duration);
+    if (Number.isFinite(d) && d > 0) return d;
+    const hinted = Number(audioEl.dataset.fallbackDuration || 0);
+    return Number.isFinite(hinted) && hinted > 0 ? hinted : 0;
+  };
+
+  const syncUi = () => {
+    const playing = !audioEl.paused && !audioEl.ended;
+    playBtn.classList.toggle('is-playing', playing);
+    playBtn.setAttribute('aria-label', playing ? `${labelName || '오디오'} 일시정지` : `${labelName || '오디오'} 재생`);
+    const dur = fallbackDur();
+    const cur = Math.max(0, Number(audioEl.currentTime) || 0);
+    const ratio = pendingSeekRatio !== null ? pendingSeekRatio : dur > 0 ? Math.max(0, Math.min(1, cur / dur)) : 0;
+    if (!scrubbing) {
+      seekInput.value = String(Math.round(ratio * 1000));
+      fillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    }
+    timeEl.textContent = `${formatShortTime(pendingSeekRatio !== null ? pendingSeekRatio * dur : cur)} / ${formatShortTime(dur)}`;
+  };
+
+  const applyPendingSeek = () => {
+    if (pendingSeekRatio === null) return;
+    const dur = Number(audioEl.duration);
+    if (Number.isFinite(dur) && dur > 0) {
+      const target = pendingSeekRatio * dur;
+      pendingSeekRatio = null;
+      try { audioEl.currentTime = target; } catch { /* ignore */ }
+    }
+  };
+
+  const onPlayClick = () => {
+    if (recorder.isRecording() || state.stoppingRecord) return;
+    if (!audioEl.paused && !audioEl.ended) {
+      audioEl.pause();
+      return;
+    }
+    if (typeof onBeforePlay === 'function') onBeforePlay();
+    setPlaybackAudioSession();
+    if (audioEl.readyState >= 1) applyPendingSeek();
+    audioEl.play().catch(() => {});
+  };
+
+  const onSeekInput = () => {
+    scrubbing = true;
+    const ratio = Math.max(0, Math.min(1, Number(seekInput.value) / 1000));
+    fillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    const dur = fallbackDur();
+    if (dur > 0) {
+      timeEl.textContent = `${formatShortTime(ratio * dur)} / ${formatShortTime(dur)}`;
+    }
+  };
+
+  const onSeekCommit = () => {
+    scrubbing = false;
+    const ratio = Math.max(0, Math.min(1, Number(seekInput.value) / 1000));
+    if (state.segmentStopAt && state.segmentStopAt.el === audioEl) {
+      state.segmentStopAt = null;
+    }
+    const dur = Number(audioEl.duration);
+    if (audioEl.readyState >= 1 && Number.isFinite(dur) && dur > 0) {
+      pendingSeekRatio = null;
+      try { audioEl.currentTime = ratio * dur; } catch { /* ignore */ }
+    } else {
+      pendingSeekRatio = ratio;
+    }
+    syncUi();
+  };
+
+  playBtn.addEventListener('click', onPlayClick);
+  seekInput.addEventListener('input', onSeekInput);
+  seekInput.addEventListener('change', onSeekCommit);
+  audioEl.addEventListener('loadedmetadata', () => {
+    applyPendingSeek();
+    syncUi();
+  });
+  audioEl.addEventListener('emptied', () => {
+    pendingSeekRatio = null;
+    syncUi();
+  });
+  const events = ['play', 'pause', 'ended', 'timeupdate', 'durationchange'];
+  for (const ev of events) audioEl.addEventListener(ev, syncUi);
+  syncUi();
+
+  return syncUi;
 }
 
 function stopPolling() {
@@ -270,16 +372,12 @@ function resetSession() {
   state.attempts = [];
   state.activeScript = null;
   state.activeAttempt = null;
-  state.coachAttempt = null;
-  state.coachHighlightOn = true;
   state.rubrics = {};
   state.returnToResultAfterUnlock = false;
   $('script-list').innerHTML = '';
   $('script-segments').innerHTML = '';
   $('history-list').innerHTML = '';
   $('result-done-root').innerHTML = '';
-  $('coach-ribbon').hidden = true;
-  $('view-practice').classList.remove('is-coach-off');
 }
 
 function setupDialogLightDismiss() {
@@ -674,25 +772,12 @@ async function startDualComparePlayback({
 }
 
 // ---------- Script List ----------
-function updateAiPill() {
-  const pill = $('ai-status-pill');
-  if (!pill) return;
-  if (state.aiEnabled) {
-    pill.textContent = 'AI 평가 활성';
-    pill.className = 'pill pill-ok';
-  } else {
-    pill.textContent = '음향 비교 모드';
-    pill.className = 'pill pill-warn';
-  }
-}
-
 async function loadScripts() {
   const data = await api.getScripts();
   state.scripts = data.scripts || [];
   state.aiEnabled = Boolean(data.aiEnabled);
   state.rubrics = {};
   for (const r of data.rubrics || []) state.rubrics[r.lang] = r;
-  updateAiPill();
   renderScriptList();
 }
 
@@ -714,19 +799,19 @@ function renderScriptList() {
   el.innerHTML = list
     .map((s) => {
       const latest = s.latest_attempt;
-      let badge = '<span class="pill pill-muted">미연습</span>';
+      let scoreHtml = '<span class="script-score is-empty">미연습</span>';
       if (latest?.status === 'done' && latest.total_score !== null && Number.isFinite(Number(latest.total_score))) {
-        badge = `<span class="pill pill-ok">최근 ${Number(latest.total_score)}점</span>`;
+        scoreHtml = `<span class="script-score">최근 <strong>${Number(latest.total_score)}</strong>점</span>`;
       } else if (latest?.status === 'acoustic_only') {
-        badge = '<span class="pill pill-warn">음향 저장됨</span>';
+        scoreHtml = '<span class="script-score is-muted">음향 저장</span>';
       } else if (latest?.status === 'pending') {
-        badge = '<span class="pill pill-warn">분석 중</span>';
+        scoreHtml = '<span class="script-score is-pending">분석 중</span>';
       }
       return `
         <button type="button" class="script-item" data-id="${escapeHtml(s.id)}">
           <div class="script-item-top">
             <span class="script-item-title">${escapeHtml(s.title)}</span>
-            ${badge}
+            ${scoreHtml}
           </div>
           <div class="script-item-meta">
             <span>${escapeHtml(s.category || '일반')}</span>
@@ -767,74 +852,45 @@ function getIssuesBySegment(attempt) {
   return map;
 }
 
-function renderCoachRibbon() {
-  const ribbon = $('coach-ribbon');
-  const practiceView = $('view-practice');
-  const att = state.coachAttempt;
-  if (!att || att.script_id !== state.activeScript?.id || att.status !== 'done') {
-    ribbon.hidden = true;
-    practiceView.classList.remove('is-coach-off');
-    return;
-  }
-  const issueMap = getIssuesBySegment(att);
-  const focusCount = issueMap.size;
-  ribbon.hidden = false;
-  $('cr-score').innerHTML = `직전 <strong>${Number(att.total_score || 0)}</strong>점`;
-  $('cr-focus').innerHTML = focusCount > 0 ? `집중 문장 <strong>${focusCount}</strong>` : '전 문장 양호';
-  const toggleBtn = $('btn-cr-toggle');
-  toggleBtn.hidden = focusCount === 0;
-  toggleBtn.textContent = state.coachHighlightOn ? '표시 끄기' : '표시 켜기';
-  toggleBtn.setAttribute('aria-pressed', String(!state.coachHighlightOn));
-  practiceView.classList.toggle('is-coach-off', !state.coachHighlightOn);
-}
-
 function renderSegments(script) {
   const segs = getScriptSegments(script);
-  const issueMap =
-    state.coachAttempt && state.coachAttempt.script_id === script.id && state.coachAttempt.status === 'done'
-      ? getIssuesBySegment(state.coachAttempt)
-      : new Map();
-
   const el = $('script-segments');
   el.innerHTML = segs
     .map((s, i) => {
       const startAttr = s.start_sec != null && Number.isFinite(Number(s.start_sec)) ? String(Number(s.start_sec)) : '';
       const endAttr = s.end_sec != null && Number.isFinite(Number(s.end_sec)) ? String(Number(s.end_sec)) : '';
-      const segIssues = issueMap.get(i) || [];
-      const hasIssue = segIssues.length > 0;
-      const firstIss = segIssues[0];
-      const catName = firstIss ? (CATEGORY_META[firstIss.category]?.name || firstIss.category) : '';
-      const tipText = firstIss ? (firstIss.tip || firstIss.issue || '') : '';
-      const tipHtml = hasIssue && tipText
-        ? `<span class="seg-coach-tip" id="tip-${i}">${escapeHtml(catName)} · ${escapeHtml(tipText)}</span>`
-        : '';
       return `
-        <div class="seg-item-wrap">
-          <button type="button" class="seg-btn${hasIssue ? ' has-issue' : ''}" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}"${hasIssue ? ` aria-describedby="tip-${i}"` : ''}>
-            <span class="seg-idx">${i + 1}</span>
-            <span class="seg-text">${renderScriptHtml(s.text)}</span>
-          </button>
-          ${tipHtml}
-        </div>
+        <button type="button" class="seg-btn" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}">
+          <span class="seg-idx">${i + 1}</span>
+          <span class="seg-text">${renderScriptHtml(s.text)}</span>
+        </button>
       `;
     })
     .join('');
 
   for (const btn of el.querySelectorAll('.seg-btn')) {
     btn.addEventListener('click', () => {
+      // 녹음 중에는 기준 보이스가 마이크에 섞이지 않도록 재생을 차단하고 현재 읽는 문장 표시만 전환
+      if (recorder.isRecording() || state.stoppingRecord) {
+        const wasReading = btn.classList.contains('is-reading');
+        for (const b of el.querySelectorAll('.seg-btn')) b.classList.remove('is-reading');
+        if (!wasReading) btn.classList.add('is-reading');
+        return;
+      }
       const start = Number(btn.dataset.start);
       const end = Number(btn.dataset.end);
       const audio = $('model-audio');
+      for (const b of el.querySelectorAll('.seg-btn')) b.classList.remove('active');
+      btn.classList.add('active');
       if (!btn.dataset.start || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+        setPlaybackAudioSession();
         audio.play().catch(() => {});
         return;
       }
-      for (const b of el.querySelectorAll('.seg-btn')) b.classList.remove('active');
-      btn.classList.add('active');
+      setPlaybackAudioSession();
       playAudioSlice(audio, start, end);
     });
   }
-  renderCoachRibbon();
 }
 
 function playAudioSlice(audioEl, startSec, endSec) {
@@ -863,18 +919,14 @@ function playAudioSlice(audioEl, startSec, endSec) {
   }
 }
 
-async function openPractice(script, { keepCoach = false } = {}) {
+async function openPractice(script) {
   state.evalGen += 1;
   stopPolling();
   stopLoadTimer();
   disposeCompareAudio();
   const changedScript = state.activeScript?.id !== script.id;
-  if (!keepCoach || changedScript) {
-    state.coachAttempt = null;
-    state.coachHighlightOn = true;
-    clearLastUploadedDraft();
-  }
   if (changedScript) {
+    clearLastUploadedDraft();
     state.attempts = [];
     state.activeAttempt = null;
   }
@@ -890,12 +942,14 @@ async function openPractice(script, { keepCoach = false } = {}) {
   modelAudio.pause();
   modelAudio.defaultPlaybackRate = 1.0;
   modelAudio.playbackRate = 1.0;
+  modelAudio.dataset.fallbackDuration = String(Number(script.model_duration_sec || m.durationSec || 0));
   if (script.model_audio_url) {
     modelAudio.src = script.model_audio_url;
   } else {
     modelAudio.removeAttribute('src');
     modelAudio.load();
   }
+  if (typeof state.syncModelPlayer === 'function') state.syncModelPlayer();
 
   renderSegments(script);
   renderHistory();
@@ -917,7 +971,6 @@ async function loadAttemptsForActiveScript() {
   if (state.activeScript?.id !== scriptId) return;
   state.attempts = data.attempts || [];
   state.aiEnabled = Boolean(data.aiEnabled);
-  updateAiPill();
   renderHistory();
 }
 
@@ -938,21 +991,21 @@ function renderHistory() {
   }
   el.innerHTML = state.attempts
     .map((a) => {
-      let badge = '<span class="pill pill-warn">음향 저장</span>';
+      let badge = '<span class="history-score is-muted">음향 저장</span>';
       if (a.status === 'done' && a.total_score !== null && Number.isFinite(Number(a.total_score))) {
-        badge = `<span class="pill pill-ok">${Number(a.total_score)}점</span>`;
+        badge = `<span class="history-score">${Number(a.total_score)}점</span>`;
       } else if (a.status === 'pending') {
-        badge = '<span class="pill pill-warn">AI 분석 중</span>';
+        badge = '<span class="history-score is-pending">AI 분석 중</span>';
       } else if (a.status === 'error') {
-        badge = '<span class="pill pill-muted">오류</span>';
+        badge = '<span class="history-score is-muted">오류</span>';
       }
       const scopeTag = getAttemptScopeTag(a);
-      const scopeHtml = scopeTag ? `<span class="pill pill-muted">${escapeHtml(scopeTag)}</span>` : '';
+      const scopeHtml = scopeTag ? `<span class="history-scope">${escapeHtml(scopeTag)}</span>` : '';
       return `
         <div class="history-row">
           <button type="button" class="history-main" data-id="${escapeHtml(a.id)}">
-            <div><strong>${formatDate(a.created_at)}</strong> · ${formatTime(a.duration_sec)}</div>
-            <div class="small muted">${badge} ${scopeHtml}</div>
+            <div class="history-meta-top"><strong>${formatDate(a.created_at)}</strong><span>${formatTime(a.duration_sec)}</span></div>
+            <div class="history-meta-sub">${badge}${scopeHtml}</div>
           </button>
           <button type="button" class="btn btn-ghost btn-sm btn-danger-text" data-del="${escapeHtml(a.id)}">삭제</button>
         </div>
@@ -978,10 +1031,6 @@ function renderHistory() {
         if (state.activeAttempt?.id === btn.dataset.del) {
           stopPolling();
           state.activeAttempt = null;
-        }
-        if (state.coachAttempt?.id === btn.dataset.del) {
-          state.coachAttempt = null;
-          if (state.activeScript) renderSegments(state.activeScript);
         }
         await loadAttemptsForActiveScript();
       } catch (err) {
@@ -1062,8 +1111,9 @@ function showLoadingError(message, { canRetryUpload = false, saveDraft = null, r
 
   const saveBtn = $('btn-save-failed-wav');
   saveBtn.hidden = !state.errorSaveDraft;
-  $('btn-retry-coach').disabled = false;
-  $('btn-retry-coach').textContent = '대본으로 돌아가 다시 녹음';
+  const retryBtnMain = $('btn-retry-practice');
+  retryBtnMain.disabled = false;
+  retryBtnMain.textContent = '다시 녹음하기';
 }
 
 async function startAutoEvaluation(draft) {
@@ -1086,8 +1136,8 @@ async function startAutoEvaluation(draft) {
   $('load-title').textContent = draft.truncated
     ? `앞 ${MAX_RECORD_SEC / 60}분 구간을 기준 보이스와 비교하고 있어요`
     : 'AI가 발음·억양·강세·톤을 빠르게 분석하고 있어요';
-  $('btn-retry-coach').disabled = true;
-  $('btn-retry-coach').textContent = '분석이 끝나면 바로 다시 녹음할 수 있어요';
+  $('btn-retry-practice').disabled = true;
+  $('btn-retry-practice').textContent = '다시 녹음하기';
 
   renderLoadingStageVisuals(state.activeScript, draft.metrics);
   setLoadingSteps('ai');
@@ -1176,8 +1226,8 @@ function openResultViewForAttempt(attempt) {
     $('eval-loading-stage').setAttribute('aria-busy', 'true');
     $('load-error-box').hidden = true;
     $('load-title').textContent = 'AI가 발음·억양·강세·톤을 정밀하게 분석하고 있어요';
-    $('btn-retry-coach').disabled = true;
-    $('btn-retry-coach').textContent = '분석이 끝나면 바로 다시 녹음할 수 있어요';
+    $('btn-retry-practice').disabled = true;
+    $('btn-retry-practice').textContent = '다시 녹음하기';
     renderLoadingStageVisuals(script, attempt.client_metrics);
     setLoadingSteps('ai');
     startLoadTimer();
@@ -1282,8 +1332,43 @@ function formatRangeBadgeText(spokenIndices, totalCount, isPartial) {
   }
   const first = spokenIndices[0] + 1;
   const last = spokenIndices[spokenIndices.length - 1] + 1;
-  if (first === last) return `문장 ${first} · 부분 녹음`;
-  return `문장 ${first}–${last} (${spokenIndices.length}/${totalCount}) · 부분 녹음`;
+  if (first === last) return `문장 ${first} · 부분`;
+  return `문장 ${first}–${last} · 부분`;
+}
+
+function animateScoreHero(gaugeEl, scoreEl, targetVal) {
+  if (state.scoreAnimRaf) {
+    cancelAnimationFrame(state.scoreAnimRaf);
+    state.scoreAnimRaf = 0;
+  }
+  const val = Math.max(0, Math.min(100, Math.round(Number(targetVal) || 0)));
+  if (!gaugeEl || !scoreEl) return;
+  if (prefersReducedMotion()) {
+    gaugeEl.style.setProperty('--score', String(val));
+    scoreEl.textContent = String(val);
+    return;
+  }
+  gaugeEl.style.setProperty('--score', '0');
+  scoreEl.textContent = '0';
+  const dur = 680;
+  let start = 0;
+  const step = (ts) => {
+    if (!start) start = ts;
+    const t = Math.min(1, (ts - start) / dur);
+    const eased = 1 - Math.pow(1 - t, 3);
+    const cur = Math.round(val * eased);
+    scoreEl.textContent = String(cur);
+    if (t < 1) {
+      state.scoreAnimRaf = requestAnimationFrame(step);
+    } else {
+      state.scoreAnimRaf = 0;
+      scoreEl.textContent = String(val);
+    }
+  };
+  requestAnimationFrame(() => {
+    gaugeEl.style.setProperty('--score', String(val));
+    state.scoreAnimRaf = requestAnimationFrame(step);
+  });
 }
 
 function renderCompletedResult(attempt, script) {
@@ -1433,19 +1518,20 @@ function renderCompletedResult(attempt, script) {
   });
   const curIdx = sameScopeDone.findIndex((a) => a.id === attempt.id);
   const prev = curIdx >= 0 && sameScopeDone[curIdx + 1] ? sameScopeDone[curIdx + 1] : null;
-  let deltaChipHtml = '<span class="growth-chip">첫 평가</span>';
+  let deltaTextHtml = '<span>첫 평가</span>';
   if (isAcousticOnly) {
-    deltaChipHtml = '<span class="growth-chip">음향 비교</span>';
+    deltaTextHtml = '<span>음향 비교</span>';
   } else if (prev) {
     const d = totalNum - Number(prev.total_score);
-    if (d > 0) deltaChipHtml = `<span class="growth-chip is-up">직전 대비 <b>▲ ${d}</b></span>`;
-    else if (d < 0) deltaChipHtml = `<span class="growth-chip is-down">직전 대비 <b>▼ ${Math.abs(d)}</b></span>`;
-    else deltaChipHtml = '<span class="growth-chip">직전과 <b>동일</b></span>';
+    if (d > 0) deltaTextHtml = `<span class="meta-up">직전 대비 ▲${d}</span>`;
+    else if (d < 0) deltaTextHtml = `<span class="meta-down">직전 대비 ▼${Math.abs(d)}</span>`;
+    else deltaTextHtml = '<span>직전과 동일</span>';
   }
   const todayCount = state.attempts.filter((a) => isSameLocalDay(a.created_at, attempt.created_at || new Date().toISOString())).length || 1;
-  const goalChipHtml = !isAcousticOnly
-    ? `<button id="btn-edit-target" type="button" class="growth-chip growth-chip-btn">목표 <b>${targetScore}</b></button>`
+  const goalBtnHtml = !isAcousticOnly
+    ? `<button id="btn-edit-target" type="button" class="inline-link-btn">목표 ${targetScore}점</button>`
     : '';
+  const metaParts = [deltaTextHtml, goalBtnHtml, `<span>오늘 ${todayCount}회차</span>`].filter(Boolean);
 
   // TOP 3 Priorities
   const priorities = rawPriorities.map((p) => normalizePriorityItem(p, issues, segments)).filter((p) => p.text);
@@ -1461,7 +1547,7 @@ function renderCompletedResult(attempt, script) {
               <button class="jump-btn" type="button" data-jump-seg="${p.segmentIdx !== null ? p.segmentIdx : ''}">
                 <span class="jump-rank">${i + 1}</span>
                 <span class="jump-text">${escapeHtml(p.text)}${p.segmentIdx !== null ? `<small>문장 ${p.segmentIdx + 1}</small>` : ''}</span>
-                ${p.segmentIdx !== null ? '<span class="jump-go">이동 →</span>' : ''}
+                ${p.segmentIdx !== null ? '<span class="jump-go" aria-hidden="true">→</span>' : ''}
               </button>
             </li>
           `,
@@ -1480,6 +1566,7 @@ function renderCompletedResult(attempt, script) {
   const rubricByKey = new Map(rubricItems.map((r) => [r.key, r]));
   const sixKeys = ['pronunciation', 'intonation', 'stress', 'pause', 'tone', 'speed'];
   const simRowsHtml = [];
+  let rowIdx = 0;
 
   for (const key of sixKeys) {
     const meta = CATEGORY_META[key];
@@ -1494,45 +1581,47 @@ function renderCompletedResult(attempt, script) {
         why = `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)}) · ${why}`;
       }
       simRowsHtml.push(`
-        <li class="sim-row" data-level="${lvl}">
+        <li class="sim-row" data-level="${lvl}" style="--stagger:${rowIdx * 40}ms">
           <span class="sim-name">${escapeHtml(meta.name)}<small>${escapeHtml(meta.sub)}</small></span>
           <span class="sim-grade">${escapeHtml(item.grade)}</span>
           <span class="sim-score">${Number(item.score)}<small>/${Number(item.max_score)}</small></span>
-          <span class="sim-bar"><i style="--sim:${sim}%"></i></span>
-          <span class="sim-pct">유사도 ${sim}%</span>
+          <span class="sim-bar"><i style="--sim-ratio:${(sim / 100).toFixed(3)}"></i></span>
+          <span class="sim-pct">${sim}%</span>
           <p class="sim-why">${escapeHtml(why)}</p>
         </li>
       `);
+      rowIdx += 1;
     } else if (isAcousticOnly && (key === 'speed' || key === 'pause')) {
       const simVal = key === 'speed' ? (cmp.speedSimilarityPct ?? volInfo.similarityPct) : (cmp.pauseSimilarityPct ?? 70);
       const why = key === 'speed'
         ? `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)})`
         : `끊어읽기 ${Number(attempt.client_metrics?.pauseCount || 0)}회 · 평균 ${Number(attempt.client_metrics?.avgPauseSec || 0).toFixed(2)}초`;
       simRowsHtml.push(`
-        <li class="sim-row" data-level="${simToLevel(simVal)}">
+        <li class="sim-row" data-level="${simToLevel(simVal)}" style="--stagger:${rowIdx * 40}ms">
           <span class="sim-name">${escapeHtml(meta.name)}<small>${escapeHtml(meta.sub)}</small></span>
           <span class="ref-badge">음향 측정</span>
           <span class="sim-score">${simVal}<small>%</small></span>
-          <span class="sim-bar"><i style="--sim:${simVal}%"></i></span>
-          <span class="sim-pct">유사도 ${simVal}%</span>
+          <span class="sim-bar"><i style="--sim-ratio:${(simVal / 100).toFixed(3)}"></i></span>
+          <span class="sim-pct">${simVal}%</span>
           <p class="sim-why">${escapeHtml(why)}</p>
         </li>
       `);
+      rowIdx += 1;
     }
   }
 
-  // 7th: 성량 (항상 숫자 표시!)
-  const volTag = volInfo.isShortRef ? '참고용 · 총점 미포함' : volInfo.isEstimated ? '추정 · 총점 미포함' : '참고 · 총점 미포함';
+  // 7th: 성량 (항상 숫자 표시)
+  const volTag = volInfo.isShortRef ? '참고 · 총점 미포함' : volInfo.isEstimated ? '추정 · 총점 미포함' : '참고 · 총점 미포함';
   const volWhy = !cmp.hasSpeech
     ? '음성이 거의 감지되지 않았습니다.'
     : `기준 보이스의 ${isPartial ? '같은 문장 구간' : '전체'} 강약 흐름과 ${volInfo.similarityPct}% 유사 · ${volInfo.stabilityLabel}`;
   simRowsHtml.push(`
-    <li class="sim-row is-reference">
+    <li class="sim-row is-reference" style="--stagger:${rowIdx * 40}ms">
       <span class="sim-name">${CATEGORY_META.volume.name}<small>${CATEGORY_META.volume.sub}</small></span>
       <span class="ref-badge">${volTag}</span>
       <span class="sim-score">${volInfo.similarityPct}<small>%</small></span>
-      <span class="sim-bar"><i style="--sim:${volInfo.similarityPct}%"></i></span>
-      <span class="sim-pct">유사도 ${volInfo.similarityPct}%</span>
+      <span class="sim-bar"><i style="--sim-ratio:${(volInfo.similarityPct / 100).toFixed(3)}"></i></span>
+      <span class="sim-pct">${volInfo.similarityPct}%</span>
       <p class="sim-why">${escapeHtml(volWhy)}</p>
     </li>
   `);
@@ -1544,10 +1633,12 @@ function renderCompletedResult(attempt, script) {
     attempt.user_audio_url ||
     (state.lastUploadedDraft?.attemptId === attempt.id ? state.lastUploadedDraft.playbackUrl : '');
 
-  // ④ 문장별 필터 기본값: 부분 녹음이면 '읽은 문장', 전체 녹음이고 아쉬운 문장 있으면 '아쉬운 문장'
-  const defaultSegFilter = isPartial ? 'spoken' : weakCards.length > 0 ? 'weak' : 'spoken';
+  // ④ 문장별 필터 (2탭: 아쉬운 문장 | 읽은 문장 / 전체 문장)
+  const spokenTabLabel = isPartial ? '읽은 문장' : '전체 문장';
+  const spokenTabCount = isPartial ? spokenCards.length : segments.length;
+  const defaultSegFilter = !isPartial && weakCards.length > 0 ? 'weak' : 'spoken';
 
-  // Build unspoken compact summary (e.g., "문장 2–13 미녹음 · 12문장")
+  // 미녹음 문장 한 줄 접기
   let unspokenSummaryHtml = '';
   if (unspokenCards.length > 0) {
     const firstU = unspokenCards[0].idx + 1;
@@ -1564,59 +1655,64 @@ function renderCompletedResult(attempt, script) {
   }
 
   const acousticRetryHtml = isAcousticOnly
-    ? `<div style="margin-top:12px"><button id="btn-reeval-inline" type="button" class="btn btn-primary btn-block">AI 정밀 채점 실행</button><p id="reeval-inline-msg" class="error-text"></p></div>`
+    ? `<div class="inline-action-wrap"><button id="btn-reeval-inline" type="button" class="btn btn-primary btn-block">AI 정밀 채점 실행</button><p id="reeval-inline-msg" class="error-text"></p></div>`
     : '';
 
   root.innerHTML = `
     <!-- ① 총점 히어로 -->
-    <article class="v3-card result-hero">
+    <article class="card result-hero">
       <div class="hero-top">
-        <div class="hero-gauge" style="--score:${displayScore}" role="img" aria-label="총점 ${displayScore}점">
-          <svg viewBox="0 0 120 120" width="128" height="128" aria-hidden="true">
+        <div id="hero-gauge" class="hero-gauge" style="--score:${displayScore}" role="img" aria-label="총점 ${displayScore}점">
+          <svg viewBox="0 0 120 120" width="124" height="124" aria-hidden="true">
             <path class="gauge-track" pathLength="100" d="M24.64 95.36A50 50 0 1 1 95.36 95.36"/>
             <path class="gauge-value" pathLength="100" d="M24.64 95.36A50 50 0 1 1 95.36 95.36"/>
           </svg>
           <div class="gauge-center">
-            <span class="gauge-score">${displayScore}</span>
-            <span class="gauge-max">${isAcousticOnly ? '% 성량' : '/ 100'}</span>
+            <span id="hero-gauge-score" class="gauge-score">${displayScore}</span>
+            <span class="gauge-scope${isPartial ? ' is-partial' : ''}">${escapeHtml(scopeText)}</span>
           </div>
           <span class="gauge-grade">${isAcousticOnly ? '음향' : scoreToGradeLabel(totalNum)}</span>
         </div>
-        <div class="hero-meta">
-          <span class="scope-badge${isPartial ? ' is-partial' : ''}">${escapeHtml(scopeText)}</span>
-          <div class="growth-chips">
-            ${deltaChipHtml}
-            ${goalChipHtml}
-            <span class="growth-chip">오늘 <b>${todayCount}회차</b></span>
-          </div>
+        <div class="hero-info">
+          <p class="hero-summary">${escapeHtml(fb.overall_comment || '녹음 분석이 완료되었습니다.')}</p>
+          <div class="hero-meta-line">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div>
         </div>
       </div>
       ${misreadHtml}
-      <p class="hero-summary">${escapeHtml(fb.overall_comment || '녹음 분석이 완료되었습니다.')}</p>
-      <p class="hero-disclaimer">공식 6항목 합산 기준 · AI 채점은 ±2점 오차가 있을 수 있습니다.</p>
       ${top3Html}
       ${acousticRetryHtml}
     </article>
 
     <!-- ② 세부 7요소 유사도 -->
-    <article class="v3-card sim-list">
+    <article class="card sim-list">
       <header class="v3-card-head">
         <h3 class="v3-card-title">세부 7요소 평가</h3>
         <span class="v3-card-sub">기준 보이스 대비</span>
       </header>
       <ul class="sim-rows">${simRowsHtml.join('')}</ul>
+      <p class="card-footnote">공식 6항목 합산 기준 · AI 채점은 ±2점 오차가 있을 수 있습니다.</p>
     </article>
 
-    <!-- ③ 내 녹음 듣기 + 동시 비교 재생 (단일 옵션) -->
-    <article class="v3-card listen-compare-card">
+    <!-- ③ 내 녹음 듣기 + 동시 비교 재생 -->
+    <article class="card listen-compare-card">
       <header class="v3-card-head">
         <h3 class="v3-card-title">듣고 비교하기</h3>
-        <span class="v3-card-sub">${isPartial ? '녹음한 문장 구간 기준' : '전체 방송문'}</span>
+        <span class="v3-card-sub">${isPartial ? '녹음한 문장 구간' : '전체 방송문'}</span>
       </header>
       <div class="my-audio-box">
         <span class="my-audio-label">내 녹음 듣기</span>
-        <span class="my-audio-dur">${formatShortTime(fullUserDur)}</span>
-        <audio id="attempt-audio" class="audio-native" controls preload="metadata" src="${escapeHtml(userAudioSrc)}"></audio>
+        <div id="attempt-player" class="duet-player">
+          <button id="btn-attempt-play" type="button" class="dp-play" aria-label="내 녹음 재생">
+            <svg class="dp-ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>
+            <svg class="dp-ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/><rect x="13.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor"/></svg>
+          </button>
+          <div class="dp-track">
+            <div class="dp-rail"><div id="attempt-progress" class="dp-fill"></div></div>
+            <input id="attempt-seek" class="dp-range" type="range" min="0" max="1000" value="0" aria-label="내 녹음 재생 위치">
+          </div>
+          <span id="attempt-time" class="dp-time">0:00 / ${formatShortTime(fullUserDur)}</span>
+        </div>
+        <audio id="attempt-audio" preload="metadata" src="${escapeHtml(userAudioSrc)}" data-fallback-duration="${fullUserDur}" hidden></audio>
       </div>
       <div class="wave-stack">
         <button id="full-row-model" class="wave-row is-model" type="button" aria-label="기준 보이스만 재생">
@@ -1629,39 +1725,38 @@ function renderCompletedResult(attempt, script) {
           <span class="v3-wave is-full is-mine">${buildV3WaveBarsHtml(overviewUserBars, 56, true)}</span>
           <span class="wave-time">${formatSecLabel(rangeUDur)}</span>
         </button>
-        <p class="wave-hint">각 파형 줄을 탭하면 해당 음원만 재생됩니다.</p>
+        <p class="wave-hint">파형을 탭하면 해당 음원만 단독 재생됩니다.</p>
       </div>
       <button id="btn-full-dual" class="btn-dual-play" type="button" aria-pressed="false" aria-label="동시 비교 재생, 이어폰 왼쪽 기준, 오른쪽 내 녹음">
-        <span>🎧 동시 비교 재생</span>
+        <span>동시 비교 재생</span>
         <span class="ear-hint">
           <span class="ear-badge is-left"><b>L</b>기준</span>
           <span class="ear-badge is-right"><b>R</b>나</span>
         </span>
       </button>
-      <p id="wp-status" class="wp-status-note"></p>
+      <p id="wp-status" class="wp-status-note">이어폰 사용 시 왼쪽 기준 · 오른쪽 내 녹음으로 나뉘어 들립니다.</p>
     </article>
 
     <!-- ④ 문장별 1:1 비교 -->
-    <article class="v3-card seg-compare">
+    <article class="card seg-compare">
       <header class="v3-card-head">
         <h3 class="v3-card-title">문장별 1:1 비교</h3>
         <span class="v3-card-sub">총 ${segments.length}문장</span>
       </header>
       <div class="seg-filter" role="tablist" aria-label="문장 필터">
         <button class="seg-filter-btn" type="button" role="tab" data-seg-filter="weak" aria-selected="${defaultSegFilter === 'weak'}">아쉬운 문장<span class="count">${weakCards.length}</span></button>
-        <button class="seg-filter-btn" type="button" role="tab" data-seg-filter="spoken" aria-selected="${defaultSegFilter === 'spoken'}">읽은 문장<span class="count">${spokenCards.length}</span></button>
-        <button class="seg-filter-btn" type="button" role="tab" data-seg-filter="all" aria-selected="${defaultSegFilter === 'all'}">전체 문장<span class="count">${segments.length}</span></button>
+        <button class="seg-filter-btn" type="button" role="tab" data-seg-filter="spoken" aria-selected="${defaultSegFilter === 'spoken'}">${spokenTabLabel}<span class="count">${spokenTabCount}</span></button>
       </div>
       <ol id="seg-compare-list" class="seg-list">
         ${segCardsData
           .map((c) => {
             const flagHtml = c.quality === 'improve'
-              ? '<span class="seg-flag">교정 추천</span>'
+              ? '<span class="seg-flag is-warn">교정 추천</span>'
               : c.quality === 'good'
-                ? '<span class="seg-flag" style="color:var(--ok-ink);background:var(--ok-soft)">양호</span>'
+                ? '<span class="seg-flag is-good">양호</span>'
                 : c.quality === 'skipped'
-                  ? '<span class="seg-flag">건너뜀</span>'
-                  : '<span class="seg-flag" style="color:var(--muted);background:var(--surface-3)">미녹음</span>';
+                  ? '<span class="seg-flag is-warn">건너뜀</span>'
+                  : '<span class="seg-flag is-muted">미녹음</span>';
             const catTags = Array.from(new Set(c.segIssues.map((x) => CATEGORY_META[x.category]?.name || x.category)))
               .map((t) => `<span class="seg-cat-tag">${escapeHtml(t)}</span>`)
               .join('');
@@ -1677,12 +1772,12 @@ function renderCompletedResult(attempt, script) {
                   )
                   .join('')
               : c.quality === 'good'
-                ? '<p class="seg-tip"><strong>양호</strong>기준 보이스와 발성·흐름이 잘 맞습니다.</p>'
+                ? '<p class="seg-tip is-good"><strong>양호</strong>기준 보이스와 발성·흐름이 잘 맞습니다.</p>'
                 : '';
 
             const hiddenByDefault =
               (defaultSegFilter === 'weak' && !c.hasIssue) ||
-              (defaultSegFilter === 'spoken' && !c.spoken);
+              (defaultSegFilter === 'spoken' && isPartial && !c.spoken);
 
             return `
               <li id="seg-card-${c.idx}" class="seg-compare-card"
@@ -1711,9 +1806,11 @@ function renderCompletedResult(attempt, script) {
                   </button>
                 </div>
                 <div class="seg-actions">
-                  ${c.spoken ? `<button class="seg-act-btn is-dual" type="button" data-seg-dual="${c.idx}" aria-pressed="false"><span class="ico">🎧</span>동시 비교</button>` : ''}
-                  ${c.spoken ? `<button class="seg-act-btn is-mine" type="button" data-seg-mine="${c.idx}" aria-pressed="false"><span class="ico">▶</span>내 녹음</button>` : ''}
-                  <button class="seg-act-btn is-model" type="button" data-seg-model="${c.idx}" aria-pressed="false"><span class="ico">▶</span>기준 보이스</button>
+                  ${c.spoken ? `<button class="seg-act-btn is-dual" type="button" data-seg-dual="${c.idx}" aria-pressed="false">동시 비교</button>` : ''}
+                  <div class="seg-solo-group">
+                    ${c.spoken ? `<button class="seg-act-btn is-mine" type="button" data-seg-mine="${c.idx}" aria-pressed="false"><span class="ico">▶</span>나</button>` : ''}
+                    <button class="seg-act-btn is-model" type="button" data-seg-model="${c.idx}" aria-pressed="false"><span class="ico">▶</span>기준</button>
+                  </div>
                 </div>
                 ${tipsHtml}
               </li>
@@ -1725,12 +1822,12 @@ function renderCompletedResult(attempt, script) {
     </article>
   `;
 
+  animateScoreHero($('hero-gauge'), $('hero-gauge-score'), displayScore);
+
   // Update sticky bottom CTA
-  const ctaBtn = $('btn-retry-coach');
+  const ctaBtn = $('btn-retry-practice');
   ctaBtn.disabled = false;
-  ctaBtn.textContent = weakCards.length > 0
-    ? `아쉬운 구절 ${weakCards.length}곳 표시하고 다시 녹음`
-    : '한 번 더 녹음하기';
+  ctaBtn.textContent = '다시 녹음하기';
 
   // Strict blob match for instant dual-play decode
   const userBlobForAttempt =
@@ -1741,7 +1838,7 @@ function renderCompletedResult(attempt, script) {
   // Pre-decode model & user audio so Dual Play starts instantaneously on first tap
   preDecodeResultAudio(script, attempt, userBlobForAttempt);
 
-  // Auto-refresh expired signed URL if <audio id="attempt-audio"> fails
+  // Bind custom Duet player for #attempt-audio + expired signed URL auto-refresh
   const attemptAudioEl = $('attempt-audio');
   if (attemptAudioEl) {
     let refreshedOnce = false;
@@ -1757,6 +1854,14 @@ function renderCompletedResult(attempt, script) {
       } catch { /* ignore */ }
     });
     attemptAudioEl.addEventListener('play', () => stopPlayback({ keepAttemptAudio: true }));
+    bindDuetPlayer(attemptAudioEl, {
+      playBtn: $('btn-attempt-play'),
+      seekInput: $('attempt-seek'),
+      fillEl: $('attempt-progress'),
+      timeEl: $('attempt-time'),
+      labelName: '내 녹음',
+      onBeforePlay: () => stopPlayback({ keepAttemptAudio: true }),
+    });
   }
 
   // Edit target score
@@ -1850,18 +1955,15 @@ function renderCompletedResult(attempt, script) {
     });
   });
 
-  // Sentence filter tabs
+  // Sentence filter tabs (2-tab: weak | spoken)
   const applySegFilter = (mode) => {
     for (const b of root.querySelectorAll('[data-seg-filter]')) {
       b.setAttribute('aria-selected', String(b.dataset.segFilter === mode));
     }
     for (const li of root.querySelectorAll('#seg-compare-list > .seg-compare-card')) {
-      if (mode === 'all') li.hidden = false;
-      else if (mode === 'spoken') li.hidden = li.dataset.spoken !== 'true';
-      else li.hidden = li.dataset.weak !== 'true';
+      if (mode === 'weak') li.hidden = li.dataset.weak !== 'true';
+      else li.hidden = isPartial ? li.dataset.spoken !== 'true' : false;
     }
-    const unspokenEl = $('unspoken-summary');
-    if (unspokenEl) unspokenEl.hidden = mode === 'all';
   };
   for (const fbBtn of root.querySelectorAll('[data-seg-filter]')) {
     fbBtn.addEventListener('click', () => applySegFilter(fbBtn.dataset.segFilter));
@@ -1874,11 +1976,14 @@ function renderCompletedResult(attempt, script) {
       const idx = Number(jb.dataset.jumpSeg);
       const card = $(`seg-card-${idx}`);
       if (!card) return;
-      if (card.hidden) applySegFilter('all');
+      if (card.hidden) {
+        applySegFilter('spoken');
+        card.hidden = false;
+      }
       card.classList.remove('is-target');
       void card.offsetWidth;
       card.classList.add('is-target');
-      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
     });
   }
 
@@ -2017,6 +2122,20 @@ function wireEvents() {
   modelAudioEl.addEventListener('pause', () => setModelPlaying(false));
   modelAudioEl.addEventListener('ended', () => setModelPlaying(false));
   modelAudioEl.addEventListener('emptied', () => setModelPlaying(false));
+  state.syncModelPlayer = bindDuetPlayer(modelAudioEl, {
+    playBtn: $('btn-model-play'),
+    seekInput: $('model-seek'),
+    fillEl: $('model-progress'),
+    timeEl: $('model-time'),
+    labelName: '기준 보이스',
+    onBeforePlay: () => {
+      if (state.segmentStopAt && state.segmentStopAt.el === modelAudioEl) {
+        state.segmentStopAt = null;
+      }
+      modelAudioEl.defaultPlaybackRate = state.playbackRate;
+      modelAudioEl.playbackRate = state.playbackRate;
+    },
+  });
 
   document.addEventListener(
     'seeking',
@@ -2073,7 +2192,6 @@ function wireEvents() {
     clearLastUploadedDraft();
     state.activeScript = null;
     state.activeAttempt = null;
-    state.coachAttempt = null;
     showView('list');
     try {
       await loadScripts();
@@ -2091,56 +2209,25 @@ function wireEvents() {
     $('btn-model-speed').textContent = `${state.playbackRate.toFixed(1)}x`;
   });
 
-  // Coach ribbon controls
-  $('btn-cr-result').addEventListener('click', async () => {
-    if (!state.coachAttempt || recorder.isRecording()) return;
-    const gen = ++state.evalGen;
-    const targetAttempt = state.coachAttempt;
-    try {
-      const res = await api.getAttempt(targetAttempt.id);
-      if (gen !== state.evalGen || recorder.isRecording()) return;
-      if (res?.attempt) {
-        state.coachAttempt = res.attempt;
-        openResultViewForAttempt(res.attempt);
-        return;
-      }
-    } catch {
-      if (gen !== state.evalGen || recorder.isRecording()) return;
-    }
-    openResultViewForAttempt(targetAttempt);
-  });
-  $('btn-cr-toggle').addEventListener('click', () => {
-    state.coachHighlightOn = !state.coachHighlightOn;
-    renderCoachRibbon();
-  });
-
   // Result view navigation
-  const returnToPracticeWithCoach = (scrollToHistory = false) => {
+  const returnToPractice = () => {
     state.evalGen += 1;
     stopPolling();
     stopLoadTimer();
     disposeCompareAudio();
-    if (state.activeAttempt?.status === 'done') {
-      state.coachAttempt = state.activeAttempt;
-      state.coachHighlightOn = true;
-    }
     if (state.activeScript) {
       const modelAudio = $('model-audio');
       modelAudio.defaultPlaybackRate = state.playbackRate;
       modelAudio.playbackRate = state.playbackRate;
       renderSegments(state.activeScript);
       showView('practice');
-      if (scrollToHistory) {
-        $('history-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
     } else {
       showView('list');
     }
   };
 
-  $('btn-result-back').addEventListener('click', () => returnToPracticeWithCoach(false));
-  $('btn-result-history').addEventListener('click', () => returnToPracticeWithCoach(true));
-  $('btn-retry-coach').addEventListener('click', () => returnToPracticeWithCoach(false));
+  $('btn-result-back').addEventListener('click', () => returnToPractice());
+  $('btn-retry-practice').addEventListener('click', () => returnToPractice());
   $('btn-result-list').addEventListener('click', async () => {
     state.evalGen += 1;
     stopPolling();
@@ -2151,7 +2238,6 @@ function wireEvents() {
     clearLastUploadedDraft();
     state.activeScript = null;
     state.activeAttempt = null;
-    state.coachAttempt = null;
     showView('list');
     await loadScripts().catch(() => {});
   });
@@ -2198,6 +2284,9 @@ function wireEvents() {
       state.evalGen += 1;
       disposeCompareAudio();
       pauseAllAudio(false);
+      for (const b of document.querySelectorAll('#script-segments .seg-btn')) {
+        b.classList.remove('active', 'is-reading');
+      }
       btn.disabled = true;
       try {
         await recorder.start({
@@ -2315,15 +2404,35 @@ function wireEvents() {
     }
   });
 
-  // Edit script dialog
+  // Practice overflow menu sheet (Edit / Delete)
+  const dialogMenu = $('dialog-script-menu');
   const dialogEdit = $('dialog-edit');
-  $('btn-edit-script').addEventListener('click', () => {
+  $('btn-script-menu').addEventListener('click', () => {
+    if (!state.activeScript || recorder.isRecording() || state.stoppingRecord) return;
+    dialogMenu.showModal();
+  });
+  $('btn-menu-close').addEventListener('click', () => dialogMenu.close());
+  $('btn-menu-edit').addEventListener('click', () => {
+    dialogMenu.close();
     if (!state.activeScript) return;
     $('edit-title').value = state.activeScript.title || '';
     $('edit-category').value = state.activeScript.category || '';
     $('edit-script-text').value = state.activeScript.script_text || '';
     $('edit-error').textContent = '';
     dialogEdit.showModal();
+  });
+  $('btn-menu-delete').addEventListener('click', async () => {
+    dialogMenu.close();
+    if (!state.activeScript) return;
+    if (!confirm(`"${state.activeScript.title}" 방송문과 모든 연습 기록을 삭제할까요?`)) return;
+    try {
+      await api.deleteScript(state.activeScript.id);
+      resetSession();
+      showView('list');
+      await loadScripts();
+    } catch (err) {
+      alert(err.message || '방송문 삭제에 실패했습니다.');
+    }
   });
   $('btn-cancel-edit').addEventListener('click', () => dialogEdit.close());
   $('form-edit-script').addEventListener('submit', async (ev) => {
@@ -2351,20 +2460,6 @@ function wireEvents() {
       errEl.textContent = err.message;
     } finally {
       btn.disabled = false;
-    }
-  });
-
-  // Delete script
-  $('btn-delete-script').addEventListener('click', async () => {
-    if (!state.activeScript) return;
-    if (!confirm(`"${state.activeScript.title}" 방송문과 모든 연습 기록을 삭제할까요?`)) return;
-    try {
-      await api.deleteScript(state.activeScript.id);
-      resetSession();
-      showView('list');
-      await loadScripts();
-    } catch (err) {
-      alert(err.message || '방송문 삭제에 실패했습니다.');
     }
   });
 }
