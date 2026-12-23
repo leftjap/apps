@@ -229,38 +229,6 @@
   <!-- Subtle Toast Notice -->
   <div id="pa-toast" class="pa-toast" role="status" aria-live="polite" hidden></div>
 
-  <!-- Sentence Listen-and-Repeat Shadowing Sheet -->
-  <dialog id="dialog-shadow" class="pa-dialog pa-shadow-sheet" closedby="any" aria-labelledby="shadow-title" data-phase="listening">
-    <div class="shadow-head">
-      <div class="shadow-title-group">
-        <h1 id="shadow-title" tabindex="-1">따라 말하기</h1>
-        <span id="shadow-counter" class="shadow-counter">1 / 1</span>
-      </div>
-      <button id="btn-close-shadow" type="button" class="btn btn-ghost btn-icon shadow-close" aria-label="닫기">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </button>
-    </div>
-
-    <div id="shadow-script" class="shadow-script"></div>
-
-    <div id="shadow-status-row" class="shadow-status-row">
-      <div id="shadow-status-left" class="shadow-status-left"></div>
-      <span id="shadow-status-right" class="shadow-status-right"></span>
-    </div>
-
-    <div id="shadow-graph-wrap" class="shadow-graph-wrap">
-      <svg id="shadow-svg" class="shadow-svg" role="img" aria-label="기준 보이스와 내 억양 비교 그래프" focusable="false"></svg>
-      <div id="shadow-error" class="shadow-error" role="alert" hidden>
-        <p id="shadow-error-title" class="shadow-error-title"></p>
-        <p id="shadow-error-desc" class="shadow-error-desc"></p>
-      </div>
-    </div>
-
-    <p id="shadow-hint" class="shadow-hint" aria-live="polite"></p>
-
-    <div id="shadow-actions" class="shadow-actions"></div>
-  </dialog>
-
   <!-- Full Practice History Bottom Sheet -->
   <dialog id="dialog-history" class="pa-dialog pa-history-sheet" closedby="any" aria-labelledby="dialog-history-title">
     <div class="sheet-head">
