@@ -418,8 +418,59 @@ describe('audio.js: YIN pitch contour & listen-and-repeat shadowing alignment', 
       { t: 2800, rms: 0.011 },
     ];
     const thr = computeLiveVoiceThreshold(win, 3000, 3000);
-    assert.ok(Math.abs(thr - 0.011 * 2.4) < 0.001, `sliding min thr=${thr}`);
-    // Quiet room floor clamps to 0.006 minimum
-    assert.equal(computeLiveVoiceThreshold([{ t: 2900, rms: 0.001 }], 3000, 3000), 0.006);
+    assert.ok(Math.abs(thr - 0.011 * 2.2) < 0.001, `sliding min thr=${thr}`);
+    // Quiet room floor clamps to 0.0035 minimum for soft microphones
+    assert.equal(computeLiveVoiceThreshold([{ t: 2900, rms: 0.001 }], 3000, 3000), 0.0035);
+
+    // 8) Short unvoiced consonant gap (140ms) bridges smoothly into one continuous Bezier curve, while >=0.35s pause stays broken
+    const withConsonantAndPause = concat(
+      new Float32Array(sr * 0.2),
+      makeSineAtHz(sr, 0.35, 200, 0.3),
+      new Float32Array(Math.round(sr * 0.14)), // 140ms unvoiced consonant gap -> should bridge!
+      makeSineAtHz(sr, 0.35, 225, 0.3),
+      new Float32Array(Math.round(sr * 0.45)), // 450ms real pause -> must stay broken!
+      makeSineAtHz(sr, 0.4, 185, 0.3),
+      new Float32Array(sr * 0.2),
+    );
+    const cBridge = extractPitchContour(withConsonantAndPause, sr);
+    assert.equal(cBridge.pauses.length, 1, 'only 450ms pause counted');
+    const pBridge = buildPitchSvgPath(cBridge.st, cBridge.hopSec, 2.5, 44, 280, 12, 150);
+    const subpathCount = (pBridge.d.match(/M/g) || []).length;
+    assert.equal(subpathCount, 2, `expected 2 continuous phrase curves split only at pause, got ${subpathCount}`);
+    assert.ok(pBridge.d.includes('C'), 'should produce smooth cubic Bezier curves');
+
+    // 9) Low male voice (105Hz) at 48kHz with slight mic hiss decimated accurately inside estimateSingleFramePitchHz
+    const f48Low = makeSineAtHz(48000, 0.04, 105, 0.25);
+    let hSeed = 42;
+    for (let i = 0; i < f48Low.length; i++) {
+      hSeed = (hSeed * 1664525 + 1013904223) >>> 0;
+      f48Low[i] += ((hSeed / 0xffffffff) * 2 - 1) * 0.006;
+    }
+    const hzLow = estimateSingleFramePitchHz(f48Low, 48000);
+    assert.ok(hzLow !== null && Math.abs(hzLow - 105) < 4, `48kHz low male voice got ${hzLow}`);
+
+    // 10) Genuine short sentence-end falling syllable (150ms at -5.5st) must NOT be deleted by vocal-fry filter
+    const endFall = concat(
+      new Float32Array(sr * 0.15),
+      makeSineAtHz(sr, 0.9, 200, 0.3),
+      new Float32Array(Math.round(sr * 0.04)), // brief consonant
+      makeSineAtHz(sr, 0.16, 146, 0.28), // -5.45st normal falling ending
+      new Float32Array(sr * 0.15),
+    );
+    const cEndFall = extractPitchContour(endFall, sr);
+    const endVals = cEndFall.st.slice(-14).filter((v) => v !== null);
+    assert.ok(endVals.length >= 6 && Math.min(...endVals) < -3.5, `ending fall lost: ${JSON.stringify(endVals)}`);
+
+    // 11) Long 7-second sentence preserves narrow 140ms +5st intonation peak height in buildPitchSvgPath
+    const longSt = new Array(700).fill(0);
+    for (let i = 340; i < 354; i++) {
+      const u = (i - 340) / 13;
+      longSt[i] = Number((5.0 * Math.sin(Math.PI * u)).toFixed(2));
+    }
+    const longPath = buildPitchSvgPath(longSt, 0.01, 7.5, 44, 296, 12, 150);
+    // Extract all Y coordinates from path; 0st -> y=97, +5st -> y=47 (peak must reach well above y=58 => >= +3.9st)
+    const ys = [...longPath.d.matchAll(/,(-?\d+(?:\.\d+)?)/g)].map((m) => Number(m[1]));
+    const minY = Math.min(...ys);
+    assert.ok(minY <= 58, `long-sentence peak attenuated: minY=${minY} (expected <=58)`);
   });
 });

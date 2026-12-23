@@ -1322,11 +1322,13 @@ const shadowCtrl = {
   dualNodes: [],
   listenNode: null,
   listenGain: null,
+  listenFallbackId: 0,
   rafId: 0,
   prepTimeoutId: 0,
   heartbeatId: 0,
   lastAudioProcessAt: 0,
   currentPlayheadSec: null,
+  liveLevel: 0,
   micStream: null,
   micCtx: null,
   micProc: null,
@@ -1369,11 +1371,58 @@ function buildLiveStFromHzTimeline(hzTimeline, hzSamples) {
   if (!hzTimeline.length || !hzSamples.length) return [];
   const sorted = hzSamples.slice().sort((a, b) => a - b);
   const med = sorted[Math.floor(sorted.length * 0.5)] || 180;
-  return hzTimeline.map((hz) => {
+  const raw = hzTimeline.map((hz) => {
     if (hz === null) return null;
     const st = 12 * Math.log2(hz / med);
     if (st < -11 || st > 13) return null;
-    return Number(Math.max(PITCH_ST_MIN, Math.min(PITCH_ST_MAX, st)).toFixed(2));
+    return Math.max(PITCH_ST_MIN, Math.min(PITCH_ST_MAX, st));
+  });
+  // Light 3-point median filter for live stability
+  const m3 = raw.map((v, i) => {
+    if (v === null) return null;
+    const vals = [];
+    for (let k = Math.max(0, i - 1); k <= Math.min(raw.length - 1, i + 1); k++) {
+      if (raw[k] !== null) vals.push(raw[k]);
+    }
+    vals.sort((a, b) => a - b);
+    const m = vals[Math.floor(vals.length / 2)];
+    return Math.abs(v - m) > 4.0 ? null : m;
+  });
+  // Bridge short unvoiced consonant gaps (<= 320ms = 16 frames at 20ms hop)
+  const bridged = m3.slice();
+  let lastIdx = -1;
+  for (let i = 0; i < m3.length; i++) {
+    if (m3[i] !== null) {
+      if (lastIdx >= 0) {
+        const gap = i - lastIdx - 1;
+        if (gap > 0 && gap <= 16) {
+          const vA = m3[lastIdx];
+          const vB = m3[i];
+          for (let g = 1; g <= gap; g++) {
+            const u = g / (gap + 1);
+            const ease = (1 - Math.cos(Math.PI * u)) / 2;
+            bridged[lastIdx + g] = vA + (vB - vA) * ease;
+          }
+        }
+      }
+      lastIdx = i;
+    }
+  }
+  // 5-point Gaussian smooth for fluid real-time curve
+  const wts = [1, 2, 4, 2, 1];
+  return bridged.map((v, i) => {
+    if (v === null) return null;
+    let num = 0;
+    let den = 0;
+    for (let k = -2; k <= 2; k++) {
+      const j = i + k;
+      if (j >= 0 && j < bridged.length && bridged[j] !== null) {
+        const w = wts[k + 2];
+        num += bridged[j] * w;
+        den += w;
+      }
+    }
+    return den > 0 ? Number((num / den).toFixed(2)) : null;
   });
 }
 
@@ -1385,6 +1434,10 @@ function formatShadowClock(sec) {
 }
 
 function stopShadowAudioNodes() {
+  if (shadowCtrl.listenFallbackId) {
+    clearTimeout(shadowCtrl.listenFallbackId);
+    shadowCtrl.listenFallbackId = 0;
+  }
   if (shadowCtrl.rafId) {
     cancelAnimationFrame(shadowCtrl.rafId);
     shadowCtrl.rafId = 0;
@@ -1543,19 +1596,21 @@ function renderShadowSvg({
     out += `<circle class="sh-prep-dot" cx="${m.x0}" cy="${midY}" r="4.5"/>`;
   }
 
-  // Speaking live curve
-  if (mode === 'speaking' && Array.isArray(liveSt) && liveSt.length) {
-    const livePath = buildPitchSvgPath(liveSt, 0.02, maxAxisSec, m.x0, m.plotW, m.y0, m.plotH);
+  // Speaking live curve + real-time voice level pulse ring on active dot
+  if (mode === 'speaking') {
+    const pulseR = (5 + Math.min(1, Math.max(0, shadowCtrl.liveLevel || 0)) * 9).toFixed(1);
+    const livePath = Array.isArray(liveSt) && liveSt.length
+      ? buildPitchSvgPath(liveSt, 0.02, maxAxisSec, m.x0, m.plotW, m.y0, m.plotH)
+      : { d: '', endX: null, endY: null };
     if (livePath.d) {
       out += `<path class="sh-mine-live" d="${livePath.d}"/>`;
-      if (livePath.endX !== null && livePath.endY !== null) {
-        out += `<circle class="sh-mine-dot" cx="${livePath.endX}" cy="${livePath.endY}" r="4.5"/>`;
-      }
-    } else {
-      out += `<circle class="sh-mine-dot" cx="${m.x0}" cy="${midY}" r="4.5"/>`;
     }
-  } else if (mode === 'speaking') {
-    out += `<circle class="sh-mine-dot" cx="${m.x0}" cy="${midY}" r="4.5"/>`;
+    const dotX = livePath.endX !== null ? livePath.endX : m.x0;
+    const dotY = livePath.endY !== null ? livePath.endY : midY;
+    if ((shadowCtrl.liveLevel || 0) > 0.05) {
+      out += `<circle class="sh-mine-pulse" cx="${dotX}" cy="${dotY}" r="${pulseR}"/>`;
+    }
+    out += `<circle class="sh-mine-dot" cx="${dotX}" cy="${dotY}" r="4.5"/>`;
   }
 
   // Compare aligned user curve (with halo + filled end circle)
@@ -1572,21 +1627,21 @@ function renderShadowSvg({
     }
   }
 
-  // Bottom 5px speech bars (pauses appear as gaps, end difference shows length delta)
+  // Bottom 4px speech bars (pauses appear as gaps, end difference shows length delta)
   out += `<g class="${mode === 'compare' ? 'sh-bars-reveal' : ''}">`;
   if (mc?.speechBars?.length) {
-    const paleCls = mode === 'prep' || mode === 'speaking' ? ' is-pale' : '';
+    const paleCls = mode !== 'compare' ? ' is-pale' : '';
     for (const b of mc.speechBars) {
       const bx = m.x0 + Math.min(1, b.startRel / maxAxisSec) * m.plotW;
       const bw = Math.max(4, ((b.endRel - b.startRel) / maxAxisSec) * m.plotW);
-      out += `<rect class="sh-bar-model${paleCls}" x="${bx.toFixed(1)}" y="${m.barYModel}" width="${bw.toFixed(1)}" height="5" rx="2.5"/>`;
+      out += `<rect class="sh-bar-model${paleCls}" x="${bx.toFixed(1)}" y="${m.barYModel}" width="${bw.toFixed(1)}" height="4" rx="2"/>`;
     }
   }
   if (mode === 'compare' && uc?.speechBars?.length) {
     for (const b of uc.speechBars) {
       const bx = m.x0 + Math.min(1, b.startRel / maxAxisSec) * m.plotW;
       const bw = Math.max(4, ((b.endRel - b.startRel) / maxAxisSec) * m.plotW);
-      out += `<rect class="sh-bar-mine" x="${bx.toFixed(1)}" y="${m.barYMine}" width="${bw.toFixed(1)}" height="5" rx="2.5"/>`;
+      out += `<rect class="sh-bar-mine" x="${bx.toFixed(1)}" y="${m.barYMine}" width="${bw.toFixed(1)}" height="4" rx="2"/>`;
     }
   }
   out += `</g>`;
@@ -1855,13 +1910,38 @@ async function startShadowListeningPhase() {
     shadowCtrl.listenGain = gain;
 
     const t0 = ctx.currentTime + 0.04;
-    src.start(t0, startOffset, playDur);
-    src.onended = () => {
+    const finishListening = () => {
       if (gen !== shadowCtrl.gen || !shadowCtrl.open || shadowCtrl.phase !== 'listening') return;
       stopShadowAudioNodes();
       renderShadowSvg({ mode: 'listening', playheadSec: totalSec });
       startShadowMicPhase();
     };
+    src.start(t0, startOffset, playDur);
+    src.onended = finishListening;
+    // Wall-clock fallback in case a browser misses onended; reschedules up to 3 times if audio start lagged
+    let fallbackRetries = 0;
+    const scheduleListenFallback = (delayMs) => {
+      shadowCtrl.listenFallbackId = setTimeout(() => {
+        if (gen !== shadowCtrl.gen || !shadowCtrl.open || shadowCtrl.phase !== 'listening') return;
+        const ctxState = playCtrl.audioCtx?.state;
+        if (ctxState && ctxState !== 'running') {
+          stopShadowAudioNodes();
+          setShadowError('기준 음성을 재생하지 못했어요', '다시 듣기를 눌러 주세요', [
+            { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'full' },
+          ]);
+          return;
+        }
+        const curTime = playCtrl.audioCtx ? playCtrl.audioCtx.currentTime : t0 + playDur;
+        const remainSec = t0 + playDur - curTime;
+        if (remainSec > 0.08 && fallbackRetries < 3) {
+          fallbackRetries++;
+          scheduleListenFallback(Math.round((remainSec + 0.35) * 1000));
+          return;
+        }
+        finishListening();
+      }, delayMs);
+    };
+    scheduleListenFallback(Math.round((playDur + 0.65) * 1000));
 
     const tick = () => {
       if (gen !== shadowCtrl.gen || !shadowCtrl.open || shadowCtrl.phase !== 'listening' || !playCtrl.audioCtx) return;
@@ -1897,6 +1977,7 @@ async function startShadowMicPhase() {
   shadowCtrl.liveSpeechStartMs = 0;
   shadowCtrl.liveLastVoiceMs = 0;
   shadowCtrl.liveRmsWindow = [];
+  shadowCtrl.liveLevel = 0;
   shadowCtrl.lastAudioProcessAt = performance.now();
   const baseMaxAxis = shadowCtrl.modelContour
     ? Math.max(shadowCtrl.modelContour.speechDurSec * 1.25, 0.8)
@@ -1916,11 +1997,13 @@ async function startShadowMicPhase() {
   renderShadowSvg({ mode: 'prep' });
 
   const prepStartedAt = performance.now();
+  let audioCallbacks = 0;
   let nonZeroBufs = 0;
   let speakingStartedAt = 0;
   let lastDrawAt = 0;
   let ringBuf = new Float32Array(0);
   let ringHead = 0;
+  const preRollChunks = [];
   const safetyCapSec = Math.max(20, (shadowCtrl.modelContour?.speechDurSec || 4) * 3.5);
 
   const handleMicInterrupted = () => {
@@ -2067,7 +2150,7 @@ async function startShadowMicPhase() {
       }, 300);
     };
 
-    const winSamples = Math.max(256, Math.round(actualSr * 0.032));
+    const winSamples = Math.max(256, Math.round(actualSr * 0.04));
     const stepSamples = Math.max(128, Math.round(actualSr * 0.02));
     const frameBuf = new Float32Array(winSamples);
 
@@ -2076,6 +2159,7 @@ async function startShadowMicPhase() {
       if (shadowCtrl.phase !== 'mic-prep' && shadowCtrl.phase !== 'speaking') return;
       const now = performance.now();
       shadowCtrl.lastAudioProcessAt = now;
+      audioCallbacks++;
       const input = ev.inputBuffer.getChannelData(0);
       let maxAbs = 0;
       let sumSq = 0;
@@ -2086,11 +2170,15 @@ async function startShadowMicPhase() {
         sumSq += v * v;
       }
       const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+      if (maxAbs > 1e-6) nonZeroBufs++;
 
-      // During mic-prep keep from first real frame; during speaking ALWAYS retain all frames (including silence!)
-      if (shadowCtrl.phase === 'speaking' || maxAbs > 1e-6) {
-        if (maxAbs > 1e-6) nonZeroBufs++;
-        shadowCtrl.micChunks.push(new Float32Array(input));
+      // Keep rolling 160ms pre-roll during prep so onset never clips, and retain all chunks during speaking
+      const chunkCopy = new Float32Array(input);
+      if (shadowCtrl.phase === 'speaking') {
+        shadowCtrl.micChunks.push(chunkCopy);
+      } else if (maxAbs > 1e-6) {
+        preRollChunks.push(chunkCopy);
+        if (preRollChunks.length > 4) preRollChunks.shift();
       }
 
       if (rms > 1e-5) {
@@ -2102,7 +2190,12 @@ async function startShadowMicPhase() {
       }
 
       if (shadowCtrl.phase === 'mic-prep') {
-        if (nonZeroBufs >= 3 && now - prepStartedAt >= 300) {
+        // Fast path (~250ms) once real mic signal arrives; fallback (~1.2s) for digitally silent rooms / slow Bluetooth init
+        const readySignal = nonZeroBufs >= 3 && now - prepStartedAt >= 250;
+        const readySilentFallback = audioCallbacks >= 3 && now - prepStartedAt >= 1200;
+        if (readySignal || readySilentFallback) {
+          for (const pr of preRollChunks) shadowCtrl.micChunks.push(pr);
+          preRollChunks.length = 0;
           enterSpeaking();
         }
         return;
@@ -2113,12 +2206,32 @@ async function startShadowMicPhase() {
       $('shadow-status-right').textContent = formatShadowClock(speakSec);
 
       const voiceThr = computeLiveVoiceThreshold(shadowCtrl.liveRmsWindow, now, 3000);
+      // Smooth normalized mic level [0..1] for immediate visual confirmation that voice is reaching the mic
+      const targetLevel = rms >= voiceThr * 0.7 ? Math.min(1, Math.sqrt(rms / 0.04)) : 0;
+      shadowCtrl.liveLevel = shadowCtrl.liveLevel * 0.55 + targetLevel * 0.45;
+
       if (rms >= voiceThr) {
         if (!shadowCtrl.liveSpeechStarted) {
           shadowCtrl.liveSpeechStarted = true;
           shadowCtrl.liveSpeechStartMs = now;
+          // Seed ringBuf with prior pre-roll chunks only (never duplicate current chunkCopy!)
+          let preLen = 0;
+          for (const pr of preRollChunks) preLen += pr.length;
+          if (preLen > 0) {
+            ringBuf = new Float32Array(preLen);
+            let pOff = 0;
+            for (const pr of preRollChunks) {
+              ringBuf.set(pr, pOff);
+              pOff += pr.length;
+            }
+            ringHead = 0;
+          }
+          preRollChunks.length = 0;
         }
         shadowCtrl.liveLastVoiceMs = now;
+      } else if (!shadowCtrl.liveSpeechStarted) {
+        preRollChunks.push(chunkCopy);
+        if (preRollChunks.length > 3) preRollChunks.shift();
       }
 
       if (shadowCtrl.liveSpeechStarted) {
@@ -2137,7 +2250,8 @@ async function startShadowMicPhase() {
           for (let j = 0; j < winSamples; j++) fSq += frameBuf[j] * frameBuf[j];
           const fRms = Math.sqrt(fSq / winSamples);
           let hzVal = null;
-          if (fRms >= voiceThr) {
+          if (fRms >= voiceThr * 0.8) {
+            // estimateSingleFramePitchHz auto-decimates >=32kHz -> ~16kHz (~6-9x faster + noise-resistant)
             const hz = estimateSingleFramePitchHz(frameBuf, actualSr);
             if (hz !== null) {
               hzVal = hz;
@@ -2145,7 +2259,10 @@ async function startShadowMicPhase() {
               shadowCtrl.liveLastVoicedIdx = shadowCtrl.liveHzTimeline.length;
             }
           }
-          shadowCtrl.liveHzTimeline.push(hzVal);
+          // Skip leading silent pre-roll frames before first voiced pitch so live curve aligns to x=0
+          if (hzVal !== null || shadowCtrl.liveHzTimeline.length) {
+            shadowCtrl.liveHzTimeline.push(hzVal);
+          }
         }
         // Only expand horizontal axis based on actual voiced speech end (never shrink graph during trailing silence wait!)
         const activeDur = (shadowCtrl.liveLastVoicedIdx + 1) * 0.02;
@@ -2166,6 +2283,10 @@ async function startShadowMicPhase() {
           finishShadowSpeakingPhase();
           return;
         }
+      } else if (now - lastDrawAt >= 60) {
+        // Even before speech threshold triggers, keep dot pulse responsive if mic picks up soft sound
+        lastDrawAt = now;
+        renderShadowSvg({ mode: 'speaking', liveSt: null, maxAxisOverride: shadowCtrl.liveMaxAxisSec });
       }
 
       if (speakSec >= safetyCapSec) {

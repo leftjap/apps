@@ -4043,10 +4043,15 @@ html {
 .shadow-svg .sh-mine-live {
   fill: none;
   stroke: var(--wave-mine);
-  stroke-width: 2;
-  stroke-opacity: 0.6;
+  stroke-width: 2.6;
+  stroke-opacity: 0.78;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.shadow-svg .sh-mine-pulse {
+  fill: var(--wave-mine);
+  fill-opacity: 0.22;
 }
 
 .shadow-svg .sh-mine-halo {
@@ -4077,17 +4082,18 @@ html {
 }
 
 .shadow-svg .sh-playhead {
-  stroke: var(--ink);
-  stroke-width: 2;
+  stroke: color-mix(in srgb, var(--ink) 55%, transparent);
+  stroke-width: 1.5;
   stroke-linecap: round;
 }
 
 .shadow-svg .sh-bar-model {
   fill: var(--wave-model);
+  fill-opacity: 0.82;
 }
 
 .shadow-svg .sh-bar-model.is-pale {
-  fill-opacity: 0.35;
+  fill-opacity: 0.28;
 }
 
 .shadow-svg .sh-bar-mine {

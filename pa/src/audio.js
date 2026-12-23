@@ -1148,12 +1148,29 @@ export const PITCH_ST_MIN = -6.5;
 export const PITCH_ST_MAX = 8.5;
 
 export function estimateSingleFramePitchHz(frame, sampleRate, opts = {}) {
-  const sr = Number(sampleRate);
-  if (!frame || !frame.length || !Number.isFinite(sr) || sr < 8000) return null;
-  const minHz = opts.minHz ?? 75;
-  const maxHz = opts.maxHz ?? 420;
-  const yinThr = opts.yinThr ?? 0.14;
-  const halfWin = Math.floor(frame.length / 2);
+  let buf = frame;
+  let sr = Number(sampleRate);
+  if (!buf || !buf.length || !Number.isFinite(sr) || sr < 8000) return null;
+  // Auto-decimate >=32kHz frames (e.g. 48kHz live mic) to ~16kHz via box-average low-pass (~6-9x faster + removes mic hiss)
+  if (sr >= 32000) {
+    const factor = Math.max(2, Math.round(sr / 16000));
+    const outLen = Math.floor(buf.length / factor);
+    if (outLen >= 64) {
+      const dec = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        let sum = 0;
+        const base = i * factor;
+        for (let k = 0; k < factor; k++) sum += buf[base + k];
+        dec[i] = sum / factor;
+      }
+      buf = dec;
+      sr = sr / factor;
+    }
+  }
+  const minHz = opts.minHz ?? 70;
+  const maxHz = opts.maxHz ?? 450;
+  const yinThr = opts.yinThr ?? 0.18;
+  const halfWin = Math.floor(buf.length / 2);
   const minLag = Math.max(2, Math.floor(sr / maxHz));
   const maxLag = Math.min(halfWin - 1, Math.ceil(sr / minHz));
   if (maxLag <= minLag) return null;
@@ -1164,7 +1181,7 @@ export function estimateSingleFramePitchHz(frame, sampleRate, opts = {}) {
   for (let tau = 1; tau <= maxLag; tau++) {
     let sum = 0;
     for (let j = 0; j < halfWin; j++) {
-      const diff = frame[j] - frame[j + tau];
+      const diff = buf[j] - buf[j + tau];
       sum += diff * diff;
     }
     d[tau] = sum;
@@ -1199,7 +1216,7 @@ export function estimateSingleFramePitchHz(frame, sampleRate, opts = {}) {
 export function extractPitchContour(samples, sampleRate, opts = {}) {
   const rawSr = Number(sampleRate);
   const hopMs = opts.hopMs ?? 10;
-  const winMs = opts.winMs ?? 32;
+  const winMs = opts.winMs ?? 40;
   const minPauseSec = opts.minPauseSec ?? 0.35;
   const hopSec = hopMs / 1000;
   const empty = {
@@ -1217,7 +1234,7 @@ export function extractPitchContour(samples, sampleRate, opts = {}) {
   };
   if (!samples || !samples.length || !Number.isFinite(rawSr) || rawSr < 8000) return empty;
 
-  // Downsample >=32kHz (e.g. 48kHz) to ~16kHz via box-average decimation (~9x faster on mobile, zero pitch accuracy loss for 75-420Hz)
+  // Downsample >=32kHz (e.g. 48kHz) to ~16kHz via box-average decimation (~9x faster on mobile, zero pitch accuracy loss for 70-450Hz)
   let pcm = samples;
   let sr = rawSr;
   if (rawSr >= 32000) {
@@ -1258,8 +1275,8 @@ export function extractPitchContour(samples, sampleRate, opts = {}) {
   const sortedRms = Float32Array.from(frameRms).sort();
   const p10 = sortedRms[Math.floor(sortedRms.length * 0.1)] || 0;
   const p90 = sortedRms[Math.floor(sortedRms.length * 0.9)] || peakRms;
-  // Adaptive noise-aware floor: tracks quiet voices (0.004) while rejecting ambient room noise (~p10 * 2.5)
-  const activeThr = Math.max(0.004, p90 * 0.14, Math.min(p10 * 2.5, p90 * 0.4));
+  // Adaptive noise-aware floor: tracks quiet voices (0.003) while rejecting ambient room noise (~p10 * 2.5)
+  const activeThr = Math.max(0.003, p90 * 0.13, Math.min(p10 * 2.5, p90 * 0.4));
   const smoothAct = new Uint8Array(nFrames);
   for (let i = 0; i < nFrames; i++) {
     let cnt = 0;
@@ -1282,12 +1299,11 @@ export function extractPitchContour(samples, sampleRate, opts = {}) {
   }
   if (isStart >= 0) islands.push({ s: isStart, e: nFrames - 1 });
 
-  const minEdgeIslandFrames = Math.max(1, Math.round(0.09 / hopSec)); // 90ms
-  const maxClusterFrames = Math.max(2, Math.round(0.22 / hopSec)); // 220ms
+  const minEdgeIslandFrames = Math.max(1, Math.round((0.07 + winMs / 1000) / hopSec)); // scales with RMS window (~110ms at 40ms win)
+  const maxClusterFrames = Math.max(2, Math.round((0.2 + winMs / 1000) / hopSec)); // ~240ms at 40ms win
   const minEdgeGapFrames = Math.max(1, Math.round(minPauseSec / hopSec)); // 350ms
   const stripLeadingNoise = () => {
     while (islands.length > 1) {
-      // Find first major gap >= 0.35s
       let cut = -1;
       for (let k = 0; k < islands.length - 1; k++) {
         if (islands[k + 1].s - islands[k].e - 1 >= minEdgeGapFrames) {
@@ -1378,7 +1394,7 @@ export function extractPitchContour(samples, sampleRate, opts = {}) {
   }
 
   // 2) YIN pitch tracking within [firstAct..lastAct]
-  const rmsGate = Math.max(0.005, peakRms * 0.12);
+  const rmsGate = Math.max(0.003, peakRms * 0.1);
   const spanCount = lastAct - firstAct + 1;
   const rawHz = new Array(spanCount).fill(null);
   const frameBuf = new Float32Array(win);
@@ -1411,44 +1427,114 @@ export function extractPitchContour(samples, sampleRate, opts = {}) {
     if (vals.length < 3) return null;
     vals.sort((a, b) => a - b);
     const m = vals[Math.floor(vals.length / 2)];
-    if (Math.abs(v - m) > 3.5) return null;
+    if (Math.abs(v - m) > 3.0) return null;
     return m;
   });
 
-  // Break runs at >2.8st discontinuity, drop <40ms islands, apply 5-pt Gaussian smoothing inside each run
-  const clean = new Array(med.length).fill(null);
-  const wts = [1, 2, 3, 2, 1];
-  let runStart = -1;
-  const flushRun = (endExcl) => {
-    if (runStart < 0) return;
-    if (endExcl - runStart >= 4) {
-      for (let i = runStart; i < endExcl; i++) {
+  // Extract contiguous runs (breaking on >2.8st discontinuity) and drop <40ms runs
+  const runs = [];
+  let rStart = -1;
+  for (let i = 0; i < med.length; i++) {
+    if (med[i] === null) {
+      if (rStart >= 0) {
+        if (i - rStart >= 4) runs.push({ s: rStart, e: i - 1 });
+        rStart = -1;
+      }
+    } else if (rStart < 0) {
+      rStart = i;
+    } else if (Math.abs(med[i] - med[i - 1]) > 2.8) {
+      if (i - rStart >= 4) runs.push({ s: rStart, e: i - 1 });
+      rStart = i;
+    }
+  }
+  if (rStart >= 0 && med.length - rStart >= 4) runs.push({ s: rStart, e: med.length - 1 });
+
+  // Drop short isolated sub-harmonic vocal-fry drops (rawSt < -8.5st, <=200ms) while preserving genuine sentence-start/end falls
+  const keptRuns = runs.filter((r, idx) => {
+    const len = r.e - r.s + 1;
+    if (len > 20) return true;
+    const hzs = [];
+    for (let i = r.s; i <= r.e; i++) {
+      if (rawHz[i] !== null) hzs.push(rawHz[i]);
+    }
+    if (!hzs.length) return true;
+    hzs.sort((a, b) => a - b);
+    const rawSt = 12 * Math.log2(hzs[Math.floor(hzs.length / 2)] / medianHz);
+    if (rawSt >= -8.5) return true;
+
+    const prevVal = idx > 0 ? med[runs[idx - 1].e] : -Infinity;
+    const nextVal = idx + 1 < runs.length ? med[runs[idx + 1].s] : -Infinity;
+    const prevGap = idx > 0 ? r.s - runs[idx - 1].e : 999;
+    const nextGap = idx + 1 < runs.length ? runs[idx + 1].s - r.e : 999;
+    let sum = 0;
+    for (let i = r.s; i <= r.e; i++) sum += med[i];
+    const avg = sum / len;
+    // Internal V-shaped glottal fry dip between two higher real neighbors
+    if (idx > 0 && idx + 1 < runs.length && prevVal > avg + 2.2 && nextVal > avg + 2.2 && (prevGap <= 25 || nextGap <= 25)) {
+      return false;
+    }
+    // Short trailing octave-down fry tail (<120ms) isolated at very end
+    if (idx === runs.length - 1 && idx > 0 && len <= 12 && prevVal > avg + 2.5) {
+      return false;
+    }
+    return true;
+  });
+
+  // Bridge short unvoiced consonant gaps (<= 300ms) inside the same spoken phrase — NEVER across >=0.35s real pauses!
+  const bridged = new Array(med.length).fill(null);
+  for (const r of keptRuns) {
+    for (let i = r.s; i <= r.e; i++) bridged[i] = med[i];
+  }
+  const maxBridgeFrames = Math.round(0.3 / hopSec);
+  for (let k = 0; k < keptRuns.length - 1; k++) {
+    const a = keptRuns[k];
+    const b = keptRuns[k + 1];
+    const gap = b.s - a.e - 1;
+    if (gap > 0 && gap <= maxBridgeFrames) {
+      const tA = a.e * hopSec;
+      const tB = b.s * hopSec;
+      const crossesPause = pauses.some((p) => p.startRel < tB && p.endRel > tA);
+      if (!crossesPause) {
+        const vA = med[a.e];
+        const vB = med[b.s];
+        for (let g = 1; g <= gap; g++) {
+          const u = g / (gap + 1);
+          const ease = (1 - Math.cos(Math.PI * u)) / 2;
+          bridged[a.e + g] = vA + (vB - vA) * ease;
+        }
+      }
+    }
+  }
+
+  // Smooth each continuous phrase (>=80ms, dropping tiny isolated specks) with 11-pt Gaussian (~55ms melody curve)
+  const clean = new Array(bridged.length).fill(null);
+  const wts = [1, 2, 4, 7, 10, 12, 10, 7, 4, 2, 1];
+  const minPhraseFrames = Math.max(4, Math.round(0.08 / hopSec));
+  let cStart = -1;
+  const flushSmooth = (endExcl) => {
+    if (cStart < 0) return;
+    if (endExcl - cStart >= minPhraseFrames) {
+      for (let i = cStart; i < endExcl; i++) {
         let num = 0;
         let den = 0;
-        for (let k = -2; k <= 2; k++) {
+        for (let k = -5; k <= 5; k++) {
           const j = i + k;
-          if (j >= runStart && j < endExcl) {
-            const w = wts[k + 2];
-            num += med[j] * w;
+          if (j >= cStart && j < endExcl) {
+            const w = wts[k + 5];
+            num += bridged[j] * w;
             den += w;
           }
         }
         clean[i] = Number((num / den).toFixed(2));
       }
     }
-    runStart = -1;
+    cStart = -1;
   };
-  for (let i = 0; i < med.length; i++) {
-    if (med[i] === null) {
-      flushRun(i);
-    } else if (runStart < 0) {
-      runStart = i;
-    } else if (Math.abs(med[i] - med[i - 1]) > 2.8) {
-      flushRun(i);
-      runStart = i;
-    }
+  for (let i = 0; i < bridged.length; i++) {
+    if (bridged[i] === null) flushSmooth(i);
+    else if (cStart < 0) cStart = i;
   }
-  flushRun(med.length);
+  flushSmooth(bridged.length);
 
   let voicedCount = 0;
   for (let i = 0; i < clean.length; i++) if (clean[i] !== null) voicedCount++;
@@ -1497,45 +1583,82 @@ export function computeLiveVoiceThreshold(rmsWindow, nowMs, windowMs = 3000) {
       minRms = item.rms;
     }
   }
-  const floor = Number.isFinite(minRms) ? Math.min(0.06, minRms) : 0.004;
-  return Math.max(0.006, floor * 2.4);
+  const floor = Number.isFinite(minRms) ? Math.min(0.05, minRms) : 0.002;
+  return Math.max(0.0035, floor * 2.2);
 }
 
 export function buildPitchSvgPath(stArr, hopSec, maxAxisSec, x0, plotW, y0, plotH, stMin = PITCH_ST_MIN, stMax = PITCH_ST_MAX) {
   if (!Array.isArray(stArr) || !stArr.length || !(maxAxisSec > 0) || !(plotW > 0) || !(plotH > 0)) {
     return { d: '', endX: null, endY: null };
   }
-  let d = '';
-  let inRun = false;
-  let lastVal = null;
-  let gapCount = 0;
-  let endX = null;
-  let endY = null;
   const stSpan = Math.max(1, stMax - stMin);
+  const rawRuns = [];
+  let cur = [];
+  let gap = 0;
 
   for (let i = 0; i < stArr.length; i++) {
     const v = stArr[i];
     if (v === null || !Number.isFinite(v)) {
-      gapCount++;
-      if (gapCount > 3) {
-        inRun = false;
-        lastVal = null;
+      gap++;
+      if (gap > 4 && cur.length) {
+        rawRuns.push(cur);
+        cur = [];
       }
       continue;
     }
-    if (inRun && lastVal !== null && Math.abs(v - lastVal) > 2.5) {
-      inRun = false;
-    }
-    gapCount = 0;
+    gap = 0;
     const t = i * hopSec;
     const x = x0 + Math.min(1, Math.max(0, t / maxAxisSec)) * plotW;
     const norm = (Math.max(stMin, Math.min(stMax, v)) - stMin) / stSpan;
     const y = y0 + plotH - norm * plotH;
-    d += (inRun ? ' L' : ' M') + x.toFixed(1) + ',' + y.toFixed(1);
-    inRun = true;
-    lastVal = v;
-    endX = Number(x.toFixed(1));
-    endY = Number(y.toFixed(1));
+    cur.push([x, y]);
+  }
+  if (cur.length) rawRuns.push(cur);
+
+  // Subsample to ~50ms time spacing (capped to 2..7px) so peaks stay accurate even on long 6-8s sentences
+  const minDx = Math.max(2, Math.min(7, (plotW * 0.05) / maxAxisSec));
+  let d = '';
+  let endX = null;
+  let endY = null;
+
+  for (const run of rawRuns) {
+    if (run.length < 2) {
+      // Preserve single-point coordinate as endX/endY for live speaking dot without drawing a stray speck
+      if (rawRuns.length === 1) {
+        endX = Number(run[0][0].toFixed(1));
+        endY = Number(run[0][1].toFixed(1));
+      }
+      continue;
+    }
+    const pts = [run[0]];
+    for (let i = 1; i < run.length - 1; i++) {
+      if (run[i][0] - pts[pts.length - 1][0] >= minDx) pts.push(run[i]);
+    }
+    const last = run[run.length - 1];
+    if (last[0] - pts[pts.length - 1][0] < minDx * 0.4 && pts.length > 1) {
+      pts[pts.length - 1] = last;
+    } else {
+      pts.push(last);
+    }
+
+    d += ` M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+    if (pts.length === 2) {
+      d += ` L${pts[1][0].toFixed(1)},${pts[1][1].toFixed(1)}`;
+    } else {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[Math.max(0, i - 1)];
+        const p1 = pts[i];
+        const p2 = pts[i + 1];
+        const p3 = pts[Math.min(pts.length - 1, i + 2)];
+        const c1x = p1[0] + (p2[0] - p0[0]) / 6;
+        const c1y = Math.max(y0, Math.min(y0 + plotH, p1[1] + (p2[1] - p0[1]) / 6));
+        const c2x = p2[0] - (p3[0] - p1[0]) / 6;
+        const c2y = Math.max(y0, Math.min(y0 + plotH, p2[1] - (p3[1] - p1[1]) / 6));
+        d += ` C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+      }
+    }
+    endX = Number(pts[pts.length - 1][0].toFixed(1));
+    endY = Number(pts[pts.length - 1][1].toFixed(1));
   }
   return { d: d.trim(), endX, endY };
 }
