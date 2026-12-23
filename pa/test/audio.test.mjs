@@ -15,6 +15,11 @@ import {
   detectSpeechIslands,
   alignSentenceBounds,
   buildMirrorLaneData,
+  estimateSingleFramePitchHz,
+  extractPitchContour,
+  alignShadowContours,
+  buildPitchSvgPath,
+  computeLiveVoiceThreshold,
 } from '../src/audio.js';
 import { renderScriptHtml, stripScriptMarkup } from '../src/markup.js';
 
@@ -259,5 +264,162 @@ describe('audio.js: V5 onset alignment DSP & Fritsch-Butland mirror SVG', () => 
     assert.ok(Math.abs(a0.userOffset - 4.1) < 0.1, `seg0 offset=${a0.userOffset}`);
     assert.ok(Math.abs(a1.userOnset - 4.8) < 0.1, `seg1 onset=${a1.userOnset}`);
     assert.ok(Math.abs(a1.userOffset - 7.0) < 0.1, `seg1 offset=${a1.userOffset}`);
+  });
+});
+
+describe('audio.js: YIN pitch contour & listen-and-repeat shadowing alignment', () => {
+  function makeSineAtHz(sr, durSec, hz, amp = 0.35) {
+    const n = Math.round(sr * durSec);
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      out[i] = Math.sin((2 * Math.PI * hz * i) / sr) * amp;
+    }
+    return out;
+  }
+
+  it('estimates pitch accurately at both 16kHz and 48kHz sample rates without assuming 48kHz', () => {
+    const f16 = makeSineAtHz(16000, 0.032, 200);
+    const hz16 = estimateSingleFramePitchHz(f16, 16000);
+    assert.ok(hz16 !== null && Math.abs(hz16 - 200) < 4, `16kHz got ${hz16}`);
+
+    const f48 = makeSineAtHz(48000, 0.032, 130);
+    const hz48 = estimateSingleFramePitchHz(f48, 48000);
+    assert.ok(hz48 !== null && Math.abs(hz48 - 130) < 4, `48kHz got ${hz48}`);
+  });
+
+  it('extracts onset-trimmed semitone contour, >=0.35s pauses, speech bars, and rejects silence', () => {
+    const sr = 16000;
+    const silent = extractPitchContour(new Float32Array(sr * 1.5), sr);
+    assert.equal(silent.hasSpeech, false);
+
+    // 0.3s silence + 0.5s at 180Hz + 0.5s at 240Hz (+5st) + 0.5s pause + 0.6s at 160Hz (-2st) + 0.3s silence
+    const pcm = concat(
+      new Float32Array(sr * 0.3),
+      makeSineAtHz(sr, 0.5, 180),
+      makeSineAtHz(sr, 0.5, 240),
+      new Float32Array(sr * 0.5),
+      makeSineAtHz(sr, 0.6, 160),
+      new Float32Array(sr * 0.3),
+    );
+    const c = extractPitchContour(pcm, sr);
+    assert.equal(c.hasSpeech, true);
+    assert.ok(Math.abs(c.onsetSec - 0.3) < 0.08, `onset=${c.onsetSec}`);
+    assert.ok(c.voicedCount >= 80, `voicedCount=${c.voicedCount}`);
+    assert.equal(c.pauses.length, 1, 'should detect 0.5s pause (>=0.35s)');
+    assert.equal(c.speechBars.length, 2, 'should produce 2 speech bars split by pause');
+
+    const svg = buildPitchSvgPath(c.st, c.hopSec, 3.0, 44, 280, 12, 150);
+    assert.ok(svg.d.startsWith('M') && !svg.d.includes('NaN'));
+    assert.ok(Number.isFinite(svg.endX) && Number.isFinite(svg.endY));
+  });
+
+  it('alignShadowContours computes 1.25x baseline axis, length delta, and 비슷해요 threshold', () => {
+    const m = { hasSpeech: true, speechDurSec: 3.0, pauses: [{ startRel: 1.2, endRel: 1.7, dur: 0.5 }] };
+    const uClose = { hasSpeech: true, speechDurSec: 3.1, pauses: [] };
+    const uSlow = { hasSpeech: true, speechDurSec: 4.2, pauses: [{ startRel: 1.5, endRel: 2.0, dur: 0.5 }] };
+
+    const aClose = alignShadowContours(m, uClose);
+    assert.equal(aClose.isSimilar, true);
+    assert.equal(aClose.deltaText, '비슷해요');
+    assert.equal(aClose.maxAxisSec, 3.75);
+
+    const aSlow = alignShadowContours(m, uSlow);
+    assert.equal(aSlow.isSimilar, false);
+    assert.equal(aSlow.deltaText, '+1.2초');
+    assert.equal(aSlow.maxAxisSec, 4.2);
+    assert.equal(aSlow.modelPauseCount, 1);
+    assert.equal(aSlow.userPauseCount, 1);
+  });
+
+  it('strips isolated trailing tap-click, tracks quiet RMS ~0.01 voice, clamps steep 9st fall, and downsamples 48kHz fast', () => {
+    const sr = 16000;
+    // 1) Speech 1.2s + 0.7s silence + 15ms loud tap click (0.1 amp) -> must NOT add +0.7s or fake pause!
+    const tapClick = makeSineAtHz(sr, 0.015, 220, 0.15);
+    const withTap = concat(
+      new Float32Array(sr * 0.2),
+      makeSineAtHz(sr, 1.2, 200, 0.3),
+      new Float32Array(sr * 0.7),
+      tapClick,
+      new Float32Array(sr * 0.2),
+    );
+    const cTap = extractPitchContour(withTap, sr);
+    assert.equal(cTap.hasSpeech, true);
+    assert.ok(cTap.speechDurSec < 1.45, `tap leaked into speechDurSec=${cTap.speechDurSec}`);
+    assert.equal(cTap.pauses.length, 0, 'tap must not create fake pause');
+
+    // 2) Quiet voice (amp 0.015 => RMS ~0.0106) still extracts voiced pitch contour cleanly
+    const quiet = concat(
+      new Float32Array(sr * 0.2),
+      makeSineAtHz(sr, 1.0, 190, 0.015),
+      new Float32Array(sr * 0.2),
+    );
+    const cQuiet = extractPitchContour(quiet, sr);
+    assert.equal(cQuiet.hasSpeech, true);
+    assert.ok(cQuiet.voicedCount >= 60, `quiet voice voicedCount=${cQuiet.voicedCount}`);
+
+    // 3) Steep 9-semitone sentence-end fall (260Hz -> 155Hz) is clamped instead of dropped
+    const steep = concat(
+      makeSineAtHz(sr, 0.8, 260, 0.3),
+      makeSineAtHz(sr, 0.4, 155, 0.3),
+    );
+    const cSteep = extractPitchContour(steep, sr);
+    const tailNonNull = cSteep.st.slice(-25).filter((v) => v !== null).length;
+    assert.ok(tailNonNull >= 15, `steep fall tail lost: ${tailNonNull}/25`);
+
+    // 4) 48kHz 4-second audio downsamples & finishes cleanly with accurate median Hz
+    const pcm48 = concat(
+      new Float32Array(48000 * 0.2),
+      makeSineAtHz(48000, 3.6, 210, 0.3),
+      new Float32Array(48000 * 0.2),
+    );
+    const c48 = extractPitchContour(pcm48, 48000);
+    assert.equal(c48.hasSpeech, true);
+    assert.ok(Math.abs(c48.medianHz - 210) < 6, `48kHz medianHz=${c48.medianHz}`);
+
+    // 5) Ambient background noise (RMS ~0.0055) must NOT inflate duration or erase pauses!
+    const noisyBase = concat(
+      new Float32Array(sr * 0.8),
+      makeSineAtHz(sr, 0.7, 200, 0.25),
+      new Float32Array(sr * 0.55), // 0.55s pause
+      makeSineAtHz(sr, 0.7, 190, 0.25),
+      new Float32Array(sr * 0.8),
+    );
+    // Deterministic pseudo-random ambient noise RMS ~0.0055
+    let seed = 1337;
+    for (let i = 0; i < noisyBase.length; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const n = ((seed / 0xffffffff) * 2 - 1) * 0.0095; // uniform [-0.0095, 0.0095] -> RMS ~0.0055
+      noisyBase[i] += n;
+    }
+    const cNoisy = extractPitchContour(noisyBase, sr);
+    assert.equal(cNoisy.hasSpeech, true);
+    assert.ok(cNoisy.speechDurSec < 2.25, `ambient noise inflated dur=${cNoisy.speechDurSec}`);
+    assert.equal(cNoisy.pauses.length, 1, 'ambient noise must not erase 0.55s pause');
+
+    // 6) Paired trailing tap-clicks (two 15ms clicks 0.1s apart after 0.6s gap) must be stripped!
+    const pairedTaps = concat(
+      new Float32Array(sr * 0.2),
+      makeSineAtHz(sr, 1.2, 200, 0.3),
+      new Float32Array(sr * 0.6),
+      makeSineAtHz(sr, 0.015, 220, 0.15),
+      new Float32Array(sr * 0.08),
+      makeSineAtHz(sr, 0.015, 220, 0.15),
+      new Float32Array(sr * 0.2),
+    );
+    const cPaired = extractPitchContour(pairedTaps, sr);
+    assert.ok(cPaired.speechDurSec < 1.45, `paired taps leaked into dur=${cPaired.speechDurSec}`);
+    assert.equal(cPaired.pauses.length, 0, 'paired taps must not create fake pause');
+
+    // 7) 3-second sliding-min voice threshold stays immune to loud speech frames & tracks ambient noise
+    const win = [
+      { t: 1000, rms: 0.012 },
+      { t: 1500, rms: 0.18 }, // loud speech must NOT pull noise floor up!
+      { t: 2200, rms: 0.15 },
+      { t: 2800, rms: 0.011 },
+    ];
+    const thr = computeLiveVoiceThreshold(win, 3000, 3000);
+    assert.ok(Math.abs(thr - 0.011 * 2.4) < 0.001, `sliding min thr=${thr}`);
+    // Quiet room floor clamps to 0.006 minimum
+    assert.equal(computeLiveVoiceThreshold([{ t: 2900, rms: 0.001 }], 3000, 3000), 0.006);
   });
 });

@@ -1,17 +1,24 @@
 import {
   alignSentenceBounds,
+  alignShadowContours,
   buildMirrorLaneData,
+  buildPitchSvgPath,
   buildSegmentsFromPauses,
   compareMetrics,
+  computeLiveVoiceThreshold,
   computeSegmentRmsAndPeakFromSamples,
   computeSegmentVolumeSimilarity,
   envelopeFromRms50ms,
+  estimateSingleFramePitchHz,
   extract10msEnvelope,
+  extractPitchContour,
+  PITCH_ST_MAX,
+  PITCH_ST_MIN,
   sliceWaveBarsFromMetrics,
 } from './audio.js';
 import { escapeHtml, renderScriptHtml } from './markup.js';
 import { createApiClient, getSavedToken, saveToken } from './api.js';
-import { createVoiceRecorder, decodeBlobToWavAndMetrics, MAX_RECORD_SEC } from './recorder.js';
+import { createVoiceRecorder, decodeBlobToWavAndMetrics, getAudioConstraints, MAX_RECORD_SEC } from './recorder.js';
 
 const CATEGORY_META = {
   pronunciation: { name: '발음', sub: '자음·모음 또렷함' },
@@ -75,6 +82,8 @@ const api = createApiClient({
     stopPolling();
     stopLoadTimer();
     disposeCompareAudio();
+    closeShadowSheet();
+    shadowCtrl.modelContourCache.clear();
     const keepPending = Boolean(state.activeScript && state.pendingDraft);
     if (keepPending) {
       state.returnToResultAfterUnlock = true;
@@ -389,6 +398,16 @@ function clearSegmentPlayingUi() {
   }
 }
 
+function setShadowAudioSession(type) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.audioSession && 'type' in navigator.audioSession) {
+      navigator.audioSession.type = type;
+    }
+  } catch {
+    // ignore unsupported browsers
+  }
+}
+
 function setModelPlaying(isPlaying) {
   const card = document.querySelector('.model-card');
   if (card) card.dataset.playing = isPlaying ? 'true' : 'false';
@@ -457,6 +476,8 @@ function resetSession() {
   state.evalGen += 1;
   stopPolling();
   stopLoadTimer();
+  closeShadowSheet();
+  shadowCtrl.modelContourCache.clear();
   disposeCompareAudio();
   recorder.cancel().catch(() => {});
   resetRecordButtonUi();
@@ -1184,27 +1205,45 @@ function renderSegments(script) {
   const el = $('script-segments');
   el.innerHTML = segs
     .map((s, i) => {
-      const startAttr = s.start_sec != null && Number.isFinite(Number(s.start_sec)) ? String(Number(s.start_sec)) : '';
-      const endAttr = s.end_sec != null && Number.isFinite(Number(s.end_sec)) ? String(Number(s.end_sec)) : '';
+      const startNum = s.start_sec != null && Number.isFinite(Number(s.start_sec)) ? Number(s.start_sec) : null;
+      const endNum = s.end_sec != null && Number.isFinite(Number(s.end_sec)) ? Number(s.end_sec) : null;
+      const hasSlice = startNum !== null && endNum !== null && endNum > startNum + 0.1;
+      const startAttr = startNum !== null ? String(startNum) : '';
+      const endAttr = endNum !== null ? String(endNum) : '';
       return `
-        <button type="button" class="seg-btn" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}" aria-label="문장 ${i + 1}, 기준 보이스 재생">
-          <span class="seg-play-cue" aria-hidden="true">
-            <svg class="seg-ico-play" viewBox="0 0 24 24" focusable="false"><path d="M8.5 6.5v11l9-5.5z" fill="currentColor"/></svg>
-            <span class="seg-ico-eq"><i></i><i></i><i></i></span>
-          </span>
-          <span class="seg-text">${renderScriptHtml(s.text)}</span>
-        </button>
+        <div class="seg-item${hasSlice ? ' has-shadow' : ''}" data-idx="${i}">
+          <button type="button" class="seg-btn" data-idx="${i}" data-start="${startAttr}" data-end="${endAttr}" aria-label="${i + 1}번 문장 기준 보이스 재생">
+            <span class="seg-play-cue" aria-hidden="true">
+              <svg class="seg-ico-play" viewBox="0 0 24 24" focusable="false"><path d="M8.5 6.5v11l9-5.5z" fill="currentColor"/></svg>
+              <span class="seg-ico-eq"><i></i><i></i><i></i></span>
+            </span>
+            <span class="seg-text">${renderScriptHtml(s.text)}</span>
+          </button>
+          ${
+            hasSlice
+              ? `<div class="seg-shadow-wrap"><button type="button" class="seg-shadow-btn" data-shadow-idx="${i}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg><span>따라 말하기</span></button></div>`
+              : ''
+          }
+        </div>
       `;
     })
     .join('');
 
-  for (const btn of el.querySelectorAll('.seg-btn')) {
+  for (const itemEl of el.querySelectorAll('.seg-item')) {
+    const btn = itemEl.querySelector('.seg-btn');
+    if (!btn) continue;
     btn.addEventListener('click', () => {
       // 녹음 중에는 기준 보이스가 마이크에 섞이지 않도록 재생을 차단하고 현재 읽는 문장 표시만 전환
       if (recorder.isRecording() || state.stoppingRecord) {
-        const wasReading = btn.classList.contains('is-reading');
-        for (const b of el.querySelectorAll('.seg-btn')) b.classList.remove('is-reading');
-        if (!wasReading) btn.classList.add('is-reading');
+        const wasReading = itemEl.classList.contains('is-reading');
+        for (const it of el.querySelectorAll('.seg-item')) {
+          it.classList.remove('is-reading');
+          it.querySelector('.seg-btn')?.classList.remove('is-reading');
+        }
+        if (!wasReading) {
+          itemEl.classList.add('is-reading');
+          btn.classList.add('is-reading');
+        }
         if (!state.recTapHintShown) {
           state.recTapHintShown = true;
           showToast('녹음 중에는 기준 보이스가 재생되지 않아요');
@@ -1220,14 +1259,24 @@ function renderSegments(script) {
         return;
       }
 
+      // Preserve tapped item's viewport Y when collapsing an active item above it
+      const beforeTop = itemEl.getBoundingClientRect().top;
       const start = Number(btn.dataset.start);
       const end = Number(btn.dataset.end);
-      for (const b of el.querySelectorAll('.seg-btn')) {
+      for (const it of el.querySelectorAll('.seg-item')) {
+        it.classList.remove('active');
+        const b = it.querySelector('.seg-btn');
+        if (!b) continue;
         b.classList.remove('active', 'is-playing');
         const bIdx = Number(b.dataset.idx);
         if (Number.isInteger(bIdx)) b.setAttribute('aria-label', `${bIdx + 1}번 문장 기준 보이스 재생`);
       }
+      itemEl.classList.add('active');
       btn.classList.add('active', 'is-playing');
+      const afterTop = itemEl.getBoundingClientRect().top;
+      if (Math.abs(afterTop - beforeTop) > 1) {
+        window.scrollBy({ top: afterTop - beforeTop, left: 0, behavior: 'instant' });
+      }
       if (Number.isInteger(idx)) btn.setAttribute('aria-label', `${idx + 1}번 문장 재생 멈춤`);
 
       if (!btn.dataset.start || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
@@ -1239,7 +1288,1203 @@ function renderSegments(script) {
       setPlaybackAudioSession();
       playAudioSlice(audio, start, end);
     });
+
+    const shadowBtn = itemEl.querySelector('.seg-shadow-btn');
+    if (shadowBtn) {
+      shadowBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const sIdx = Number(shadowBtn.dataset.shadowIdx);
+        if (Number.isInteger(sIdx)) openShadowPractice(sIdx);
+      });
+    }
   }
+}
+
+/* ---------- 문장별 듣고 따라 말하기 (실시간 억양 곡선 미니 시트) ---------- */
+
+const shadowCtrl = {
+  gen: 0,
+  open: false,
+  phase: 'idle', // idle | listening | mic-prep | speaking | finishing | compare | error
+  segIdx: 0,
+  micPrimed: false,
+  modelContourCache: new Map(), // key: `${scriptId}:${segIdx}:${start}:${end}` (max 24 LRU)
+  modelContour: null,
+  modelSliceMono: null,
+  modelSampleRate: 16000,
+  userContour: null,
+  userPcm: null,
+  userSampleRate: 16000,
+  aligned: null,
+  dualPlaying: false,
+  dualStarting: false,
+  dualGen: 0,
+  dualNodes: [],
+  listenNode: null,
+  listenGain: null,
+  rafId: 0,
+  prepTimeoutId: 0,
+  heartbeatId: 0,
+  lastAudioProcessAt: 0,
+  currentPlayheadSec: null,
+  micStream: null,
+  micCtx: null,
+  micProc: null,
+  micSrc: null,
+  micZeroGain: null,
+  pendingAbortMic: null,
+  micChunks: [],
+  liveHzSamples: [],
+  liveHzTimeline: [],
+  liveLastVoicedIdx: 0,
+  liveSpeechStarted: false,
+  liveSpeechStartMs: 0,
+  liveLastVoiceMs: 0,
+  liveRmsWindow: [],
+  liveMaxAxisSec: 4,
+  errorState: null,
+  resizeObs: null,
+};
+
+async function resumeAudioCtxWithTimeout(ctx, timeoutMs = 2500) {
+  if (!ctx) return false;
+  if (ctx.state === 'running') return true;
+  let timer = 0;
+  try {
+    await Promise.race([
+      ctx.resume(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('audio resume timeout')), timeoutMs);
+      }),
+    ]);
+  } catch {
+    return ctx.state === 'running';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return ctx.state === 'running';
+}
+
+function buildLiveStFromHzTimeline(hzTimeline, hzSamples) {
+  if (!hzTimeline.length || !hzSamples.length) return [];
+  const sorted = hzSamples.slice().sort((a, b) => a - b);
+  const med = sorted[Math.floor(sorted.length * 0.5)] || 180;
+  return hzTimeline.map((hz) => {
+    if (hz === null) return null;
+    const st = 12 * Math.log2(hz / med);
+    if (st < -11 || st > 13) return null;
+    return Number(Math.max(PITCH_ST_MIN, Math.min(PITCH_ST_MAX, st)).toFixed(2));
+  });
+}
+
+function formatShadowClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function stopShadowAudioNodes() {
+  if (shadowCtrl.rafId) {
+    cancelAnimationFrame(shadowCtrl.rafId);
+    shadowCtrl.rafId = 0;
+  }
+  if (shadowCtrl.listenNode) {
+    try { shadowCtrl.listenNode.onended = null; shadowCtrl.listenNode.stop(); } catch { /* ignore */ }
+    try { shadowCtrl.listenNode.disconnect(); } catch { /* ignore */ }
+    shadowCtrl.listenNode = null;
+  }
+  if (shadowCtrl.listenGain) {
+    try { shadowCtrl.listenGain.disconnect(); } catch { /* ignore */ }
+    shadowCtrl.listenGain = null;
+  }
+  for (const node of shadowCtrl.dualNodes) {
+    try { if (typeof node.stop === 'function') node.stop(); } catch { /* ignore */ }
+    try { if (typeof node.disconnect === 'function') node.disconnect(); } catch { /* ignore */ }
+  }
+  shadowCtrl.dualNodes = [];
+  shadowCtrl.dualPlaying = false;
+  shadowCtrl.dualStarting = false;
+  shadowCtrl.dualGen += 1;
+}
+
+async function releaseShadowMic() {
+  if (typeof shadowCtrl.pendingAbortMic === 'function') {
+    const abortFn = shadowCtrl.pendingAbortMic;
+    shadowCtrl.pendingAbortMic = null;
+    abortFn();
+  }
+  if (shadowCtrl.prepTimeoutId) {
+    clearTimeout(shadowCtrl.prepTimeoutId);
+    shadowCtrl.prepTimeoutId = 0;
+  }
+  if (shadowCtrl.heartbeatId) {
+    clearInterval(shadowCtrl.heartbeatId);
+    shadowCtrl.heartbeatId = 0;
+  }
+  if (shadowCtrl.micProc) {
+    try { shadowCtrl.micProc.onaudioprocess = null; shadowCtrl.micProc.disconnect(); } catch { /* ignore */ }
+    shadowCtrl.micProc = null;
+  }
+  if (shadowCtrl.micSrc) {
+    try { shadowCtrl.micSrc.disconnect(); } catch { /* ignore */ }
+    shadowCtrl.micSrc = null;
+  }
+  if (shadowCtrl.micZeroGain) {
+    try { shadowCtrl.micZeroGain.disconnect(); } catch { /* ignore */ }
+    shadowCtrl.micZeroGain = null;
+  }
+  if (shadowCtrl.micStream) {
+    for (const t of shadowCtrl.micStream.getTracks()) {
+      try { t.onended = null; t.onmute = null; t.stop(); } catch { /* ignore */ }
+    }
+    shadowCtrl.micStream = null;
+  }
+  if (shadowCtrl.micCtx) {
+    const ctx = shadowCtrl.micCtx;
+    shadowCtrl.micCtx = null;
+    try { ctx.onstatechange = null; } catch { /* ignore */ }
+    await ctx.close().catch(() => {});
+  }
+  // Only revert to playback if no new mic session started while awaiting ctx.close()
+  if (shadowCtrl.phase !== 'mic-prep' && shadowCtrl.phase !== 'speaking') {
+    setShadowAudioSession('playback');
+  }
+}
+
+function getShadowGraphMetrics() {
+  const wrap = $('shadow-graph-wrap');
+  const rect = wrap ? wrap.getBoundingClientRect() : null;
+  const w = Math.max(260, Math.round(rect?.width || 358));
+  const h = Math.max(136, Math.round(rect?.height || 200));
+  const x0 = 44;
+  const x1 = Math.max(x0 + 80, w - 18);
+  const plotW = x1 - x0;
+  const y0 = 12;
+  const plotH = Math.max(84, h - 38);
+  const barYModel = h - 22;
+  const barYMine = h - 12;
+  return { w, h, x0, x1, plotW, y0, plotH, barYModel, barYMine };
+}
+
+function renderShadowSvg({
+  mode = 'listening', // listening | prep | speaking | compare
+  playheadSec = null,
+  liveSt = null,
+  maxAxisOverride = null,
+  settle = false,
+} = {}) {
+  shadowCtrl.currentPlayheadSec = playheadSec;
+  const svg = $('shadow-svg');
+  if (!svg) return;
+  const m = getShadowGraphMetrics();
+  svg.setAttribute('viewBox', `0 0 ${m.w} ${m.h}`);
+  svg.setAttribute('width', String(m.w));
+  svg.setAttribute('height', String(m.h));
+  svg.classList.toggle('is-settling', Boolean(settle));
+
+  const mc = shadowCtrl.modelContour;
+  const uc = shadowCtrl.userContour;
+  const baseMax = mc ? Math.max(mc.speechDurSec * 1.25, 0.8) : 4;
+  const maxAxisSec =
+    maxAxisOverride ||
+    (mode === 'compare' && shadowCtrl.aligned ? shadowCtrl.aligned.maxAxisSec : baseMax);
+
+  const midNorm = (0 - PITCH_ST_MIN) / (PITCH_ST_MAX - PITCH_ST_MIN);
+  const midY = (m.y0 + m.plotH - midNorm * m.plotH).toFixed(1);
+
+  // Axis & horizontal mid-line
+  let out = `
+    <line class="sh-grid-line" x1="${m.x0}" y1="${midY}" x2="${m.x1}" y2="${midY}"/>
+    <text class="sh-axis-label" x="10" y="${m.y0 + 10}">높음</text>
+    <text class="sh-axis-label" x="10" y="${Number(midY) + 4}">보통</text>
+    <text class="sh-axis-label" x="10" y="${m.y0 + m.plotH - 2}">낮음</text>
+  `;
+
+  // Model pause shading bands (0.35s+)
+  if (mc?.pauses?.length) {
+    for (const p of mc.pauses) {
+      const px = m.x0 + Math.min(1, p.startRel / maxAxisSec) * m.plotW;
+      const pw = Math.max(2, ((p.endRel - p.startRel) / maxAxisSec) * m.plotW);
+      out += `<rect class="sh-pause-band" x="${px.toFixed(1)}" y="0" width="${pw.toFixed(1)}" height="${m.y0 + m.plotH}"/>`;
+    }
+  }
+
+  // Model pitch curve
+  const mPath = mc
+    ? buildPitchSvgPath(mc.st, mc.hopSec, maxAxisSec, m.x0, m.plotW, m.y0, m.plotH)
+    : { d: '', endX: null, endY: null };
+
+  const playX =
+    playheadSec !== null && Number.isFinite(playheadSec)
+      ? m.x0 + Math.max(0, Math.min(1, playheadSec / maxAxisSec)) * m.plotW
+      : null;
+
+  if (mPath.d) {
+    if (mode === 'listening') {
+      out += `<path class="sh-model-pale" d="${mPath.d}"/>`;
+      if (playX !== null && playX > m.x0) {
+        const clipW = Math.max(0, playX - m.x0).toFixed(1);
+        out += `<defs><clipPath id="sh-played-clip"><rect x="${m.x0}" y="0" width="${clipW}" height="${m.h}"/></clipPath></defs>`;
+        out += `<path class="sh-model-solid" d="${mPath.d}" clip-path="url(#sh-played-clip)"/>`;
+      }
+    } else if (mode === 'prep' || mode === 'speaking') {
+      out += `<path class="sh-model-pale" d="${mPath.d}"/>`;
+    } else if (mode === 'compare') {
+      out += `<path class="sh-model-compare" d="${mPath.d}"/>`;
+      if (mPath.endX !== null && mPath.endY !== null) {
+        out += `<circle class="sh-model-end" cx="${mPath.endX}" cy="${mPath.endY}" r="4.2"/>`;
+      }
+    }
+  }
+
+  // Prep indicator circle at start position
+  if (mode === 'prep') {
+    out += `<circle class="sh-prep-dot" cx="${m.x0}" cy="${midY}" r="4.5"/>`;
+  }
+
+  // Speaking live curve
+  if (mode === 'speaking' && Array.isArray(liveSt) && liveSt.length) {
+    const livePath = buildPitchSvgPath(liveSt, 0.02, maxAxisSec, m.x0, m.plotW, m.y0, m.plotH);
+    if (livePath.d) {
+      out += `<path class="sh-mine-live" d="${livePath.d}"/>`;
+      if (livePath.endX !== null && livePath.endY !== null) {
+        out += `<circle class="sh-mine-dot" cx="${livePath.endX}" cy="${livePath.endY}" r="4.5"/>`;
+      }
+    } else {
+      out += `<circle class="sh-mine-dot" cx="${m.x0}" cy="${midY}" r="4.5"/>`;
+    }
+  } else if (mode === 'speaking') {
+    out += `<circle class="sh-mine-dot" cx="${m.x0}" cy="${midY}" r="4.5"/>`;
+  }
+
+  // Compare aligned user curve (with halo + filled end circle)
+  if (mode === 'compare' && uc?.hasSpeech && uc.voicedCount >= 4) {
+    const uPath = buildPitchSvgPath(uc.st, uc.hopSec, maxAxisSec, m.x0, m.plotW, m.y0, m.plotH);
+    if (uPath.d) {
+      out += `<g class="sh-mine-group">`;
+      out += `<path class="sh-mine-halo" d="${uPath.d}"/>`;
+      out += `<path class="sh-mine-compare" d="${uPath.d}"/>`;
+      if (uPath.endX !== null && uPath.endY !== null) {
+        out += `<circle class="sh-mine-dot" cx="${uPath.endX}" cy="${uPath.endY}" r="4.5"/>`;
+      }
+      out += `</g>`;
+    }
+  }
+
+  // Bottom 5px speech bars (pauses appear as gaps, end difference shows length delta)
+  out += `<g class="${mode === 'compare' ? 'sh-bars-reveal' : ''}">`;
+  if (mc?.speechBars?.length) {
+    const paleCls = mode === 'prep' || mode === 'speaking' ? ' is-pale' : '';
+    for (const b of mc.speechBars) {
+      const bx = m.x0 + Math.min(1, b.startRel / maxAxisSec) * m.plotW;
+      const bw = Math.max(4, ((b.endRel - b.startRel) / maxAxisSec) * m.plotW);
+      out += `<rect class="sh-bar-model${paleCls}" x="${bx.toFixed(1)}" y="${m.barYModel}" width="${bw.toFixed(1)}" height="5" rx="2.5"/>`;
+    }
+  }
+  if (mode === 'compare' && uc?.speechBars?.length) {
+    for (const b of uc.speechBars) {
+      const bx = m.x0 + Math.min(1, b.startRel / maxAxisSec) * m.plotW;
+      const bw = Math.max(4, ((b.endRel - b.startRel) / maxAxisSec) * m.plotW);
+      out += `<rect class="sh-bar-mine" x="${bx.toFixed(1)}" y="${m.barYMine}" width="${bw.toFixed(1)}" height="5" rx="2.5"/>`;
+    }
+  }
+  out += `</g>`;
+
+  // Vertical playhead (during listening or compare dual-play)
+  if (playX !== null && (mode === 'listening' || (mode === 'compare' && shadowCtrl.dualPlaying))) {
+    out += `<line class="sh-playhead" x1="${playX.toFixed(1)}" y1="4" x2="${playX.toFixed(1)}" y2="${m.y0 + m.plotH + 2}"/>`;
+  }
+
+  svg.innerHTML = out;
+}
+
+function setShadowError(title, desc, buttonsSpec) {
+  shadowCtrl.phase = 'error';
+  shadowCtrl.errorState = { title, desc, buttonsSpec };
+  const dlg = $('dialog-shadow');
+  if (dlg) dlg.dataset.phase = 'error';
+  $('shadow-status-left').innerHTML = '';
+  $('shadow-status-right').textContent = '';
+  $('shadow-error-title').textContent = title;
+  $('shadow-error-desc').textContent = desc;
+  $('shadow-error').hidden = false;
+  $('shadow-hint').textContent = '';
+  renderShadowActions(buttonsSpec);
+}
+
+function clearShadowError() {
+  shadowCtrl.errorState = null;
+  const errEl = $('shadow-error');
+  if (errEl) errEl.hidden = true;
+}
+
+function renderShadowActions(buttons) {
+  const wrap = $('shadow-actions');
+  if (!wrap) return;
+  const active = document.activeElement;
+  const hadFocusInside = wrap.contains(active) || active === $('shadow-title');
+  wrap.innerHTML = buttons
+    .map(
+      (b) =>
+        `<button type="button" class="shadow-btn shadow-btn--${b.variant} shadow-btn--${b.size}" data-sh-act="${b.action}"${b.disabled ? ' disabled' : ''}>${escapeHtml(b.label)}</button>`,
+    )
+    .join('');
+  for (const btn of wrap.querySelectorAll('[data-sh-act]')) {
+    btn.addEventListener('click', () => handleShadowAction(btn.dataset.shAct));
+  }
+  // Keep keyboard focus inside the dialog instead of dropping to body when phase buttons swap
+  if (hadFocusInside) {
+    const target = wrap.querySelector('button:not(:disabled)') || $('shadow-title');
+    target?.focus?.({ preventScroll: true });
+  }
+}
+
+function getShadowNextButtonSpec() {
+  const segs = getScriptSegments(state.activeScript);
+  const isLast = shadowCtrl.segIdx >= segs.length - 1;
+  return {
+    action: isLast ? 'close' : 'next',
+    label: isLast ? '대본으로' : '다음 문장',
+    variant: 'secondary',
+    size: 'next',
+  };
+}
+
+function handleShadowAction(action) {
+  if (!shadowCtrl.open) return;
+  if (action === 'relisten' || action === 'retry') {
+    startShadowListeningPhase();
+  } else if (action === 'remic') {
+    if (!shadowCtrl.modelContour) {
+      startShadowListeningPhase();
+    } else {
+      startShadowMicPhase();
+    }
+  } else if (action === 'done') {
+    if (shadowCtrl.phase === 'speaking') finishShadowSpeakingPhase();
+  } else if (action === 'dual') {
+    toggleShadowDualPlayback();
+  } else if (action === 'next') {
+    const segs = getScriptSegments(state.activeScript);
+    const nextIdx = shadowCtrl.segIdx + 1;
+    if (nextIdx < segs.length) {
+      loadShadowSegment(nextIdx);
+    } else {
+      closeShadowSheet();
+    }
+  } else if (action === 'close') {
+    closeShadowSheet();
+  }
+}
+
+async function ensureShadowModelContour(script, segIdx, seg) {
+  const cacheKey = `${script.id}:${segIdx}:${Number(seg.start_sec)}:${Number(seg.end_sec)}`;
+  if (shadowCtrl.modelContourCache.has(cacheKey)) {
+    const hit = shadowCtrl.modelContourCache.get(cacheKey);
+    shadowCtrl.modelContourCache.delete(cacheKey);
+    shadowCtrl.modelContourCache.set(cacheKey, hit);
+    return hit;
+  }
+  const mBuf = await getDecodedAudioBuffer(`model:${script.id}`, script.model_audio_url);
+  const sr = mBuf.sampleRate;
+  const s0 = Math.max(0, Math.floor(Number(seg.start_sec) * sr));
+  const s1 = Math.min(mBuf.length, Math.ceil(Number(seg.end_sec) * sr));
+  const len = Math.max(0, s1 - s0);
+  const mono = new Float32Array(len);
+  const chCount = mBuf.numberOfChannels;
+  for (let c = 0; c < chCount; c++) {
+    const ch = mBuf.getChannelData(c);
+    for (let i = 0; i < len; i++) mono[i] += ch[s0 + i] / chCount;
+  }
+  const contour = extractPitchContour(mono, sr);
+  const entry = { contour, mono, sampleRate: sr };
+  if (shadowCtrl.modelContourCache.size >= 24) {
+    const oldest = shadowCtrl.modelContourCache.keys().next().value;
+    if (oldest !== undefined) shadowCtrl.modelContourCache.delete(oldest);
+  }
+  shadowCtrl.modelContourCache.set(cacheKey, entry);
+  return entry;
+}
+
+async function primeShadowMicPermissionIfNeeded() {
+  if (shadowCtrl.micPrimed) return true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setShadowError(
+      '마이크를 쓸 수 없어요',
+      '이 브라우저에서는 마이크를 지원하지 않아요. Safari나 Chrome에서 열어 주세요',
+      [{ action: 'close', label: '대본으로', variant: 'secondary', size: 'full' }],
+    );
+    return false;
+  }
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      const st = await navigator.permissions.query({ name: 'microphone' }).catch(() => null);
+      if (st?.state === 'granted') {
+        shadowCtrl.micPrimed = true;
+        return true;
+      }
+      if (st?.state === 'denied') {
+        setShadowError(
+          '마이크를 쓸 수 없어요',
+          '브라우저 설정에서 이 사이트의 마이크를 허용한 뒤 다시 켜 주세요',
+          [
+            { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+            { action: 'remic', label: '마이크 다시 켜기', variant: 'primary', size: 'done' },
+          ],
+        );
+        return false;
+      }
+    }
+  } catch {
+    // ignore unsupported permissions query
+  }
+  // Prompt once BEFORE listening; switch iOS audioSession to 'play-and-record' BEFORE getUserMedia!
+  let tmpStream = null;
+  try {
+    setShadowAudioSession('play-and-record');
+    tmpStream = await navigator.mediaDevices.getUserMedia(getAudioConstraints());
+    shadowCtrl.micPrimed = true;
+    return true;
+  } catch (err) {
+    const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+    setShadowError(
+      denied ? '마이크를 쓸 수 없어요' : '마이크가 연결되지 않았어요',
+      denied
+        ? '브라우저 설정에서 이 사이트의 마이크를 허용한 뒤 다시 켜 주세요'
+        : '이어폰 연결을 확인해 주세요',
+      [
+        { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+        { action: 'remic', label: '마이크 다시 켜기', variant: 'primary', size: 'done' },
+      ],
+    );
+    return false;
+  } finally {
+    if (tmpStream) {
+      for (const t of tmpStream.getTracks()) {
+        try { t.stop(); } catch { /* ignore */ }
+      }
+    }
+    setShadowAudioSession('playback');
+    if (shadowCtrl.micPrimed) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+}
+
+async function startShadowListeningPhase() {
+  const gen = ++shadowCtrl.gen;
+  // Eagerly unlock playback AudioContext synchronously inside user gesture BEFORE any await!
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx && !playCtrl.audioCtx) playCtrl.audioCtx = new Ctx();
+    if (playCtrl.audioCtx && playCtrl.audioCtx.state !== 'running') {
+      playCtrl.audioCtx.resume().catch(() => {});
+    }
+  } catch {
+    // handled below
+  }
+  stopShadowAudioNodes();
+  await releaseShadowMic();
+  if (gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+
+  clearShadowError();
+  shadowCtrl.phase = 'listening';
+  shadowCtrl.userContour = null;
+  shadowCtrl.userPcm = null;
+  shadowCtrl.aligned = null;
+  shadowCtrl.currentPlayheadSec = 0;
+
+  const dlg = $('dialog-shadow');
+  if (dlg) dlg.dataset.phase = 'listening';
+  $('shadow-status-left').innerHTML =
+    '<span class="shadow-badge shadow-badge--listen"><span class="shadow-badge-dot" aria-hidden="true"></span><span>기준 듣는 중</span></span>';
+  $('shadow-hint').textContent = '먼저 끝까지 들어 보세요';
+  renderShadowActions([{ action: 'relisten', label: '처음부터 듣기', variant: 'secondary', size: 'full' }]);
+
+  const script = state.activeScript;
+  const segs = getScriptSegments(script);
+  const seg = segs[shadowCtrl.segIdx];
+  if (!script?.model_audio_url || !seg) {
+    setShadowError('기준 음성을 재생하지 못했어요', '연결을 확인해 주세요', [
+      { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'full' },
+    ]);
+    return;
+  }
+
+  // Prime mic permission on first-ever entry BEFORE playing model audio
+  if (!shadowCtrl.micPrimed) {
+    $('shadow-status-right').textContent = '권한 확인 중';
+    const ok = await primeShadowMicPermissionIfNeeded();
+    if (!ok || gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+  }
+
+  try {
+    setShadowAudioSession('playback');
+    if (!playCtrl.audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) throw new Error('AudioContext 미지원');
+      playCtrl.audioCtx = new Ctx();
+    }
+    const resumed = await resumeAudioCtxWithTimeout(playCtrl.audioCtx, 2500);
+    if (!resumed) throw new Error('AudioContext 일시 중단');
+    const entry = await ensureShadowModelContour(script, shadowCtrl.segIdx, seg);
+    if (gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+
+    shadowCtrl.modelContour = entry.contour;
+    shadowCtrl.modelSliceMono = entry.mono;
+    shadowCtrl.modelSampleRate = entry.sampleRate;
+
+    const totalSec = Math.max(0.2, entry.contour.speechDurSec || Number(seg.end_sec) - Number(seg.start_sec));
+    $('shadow-status-right').textContent = `0:00 / ${formatShadowClock(totalSec)}`;
+    renderShadowSvg({ mode: 'listening', playheadSec: 0 });
+
+    const mBuf = await getDecodedAudioBuffer(`model:${script.id}`, script.model_audio_url);
+    if (gen !== shadowCtrl.gen || !shadowCtrl.open || !playCtrl.audioCtx) return;
+
+    const startOffset = Math.max(0, Number(seg.start_sec) + (entry.contour.onsetSec || 0));
+    const playDur = Math.max(0.15, Math.min(mBuf.duration - startOffset, totalSec + 0.08));
+    const ctx = playCtrl.audioCtx;
+    const src = ctx.createBufferSource();
+    src.buffer = mBuf;
+    const gain = ctx.createGain();
+    gain.gain.value = 1;
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    shadowCtrl.listenNode = src;
+    shadowCtrl.listenGain = gain;
+
+    const t0 = ctx.currentTime + 0.04;
+    src.start(t0, startOffset, playDur);
+    src.onended = () => {
+      if (gen !== shadowCtrl.gen || !shadowCtrl.open || shadowCtrl.phase !== 'listening') return;
+      stopShadowAudioNodes();
+      renderShadowSvg({ mode: 'listening', playheadSec: totalSec });
+      startShadowMicPhase();
+    };
+
+    const tick = () => {
+      if (gen !== shadowCtrl.gen || !shadowCtrl.open || shadowCtrl.phase !== 'listening' || !playCtrl.audioCtx) return;
+      const elapsed = Math.max(0, playCtrl.audioCtx.currentTime - t0);
+      $('shadow-status-right').textContent = `${formatShadowClock(Math.min(elapsed, totalSec))} / ${formatShadowClock(totalSec)}`;
+      renderShadowSvg({ mode: 'listening', playheadSec: Math.min(elapsed, totalSec) });
+      if (elapsed < playDur + 0.05) {
+        shadowCtrl.rafId = requestAnimationFrame(tick);
+      }
+    };
+    shadowCtrl.rafId = requestAnimationFrame(tick);
+  } catch {
+    if (gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+    setShadowError('기준 음성을 재생하지 못했어요', '연결을 확인해 주세요', [
+      { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'full' },
+    ]);
+  }
+}
+
+async function startShadowMicPhase() {
+  const gen = ++shadowCtrl.gen;
+  stopShadowAudioNodes();
+  await releaseShadowMic();
+  if (gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+
+  clearShadowError();
+  shadowCtrl.phase = 'mic-prep';
+  shadowCtrl.micChunks = [];
+  shadowCtrl.liveHzSamples = [];
+  shadowCtrl.liveHzTimeline = [];
+  shadowCtrl.liveLastVoicedIdx = 0;
+  shadowCtrl.liveSpeechStarted = false;
+  shadowCtrl.liveSpeechStartMs = 0;
+  shadowCtrl.liveLastVoiceMs = 0;
+  shadowCtrl.liveRmsWindow = [];
+  shadowCtrl.lastAudioProcessAt = performance.now();
+  const baseMaxAxis = shadowCtrl.modelContour
+    ? Math.max(shadowCtrl.modelContour.speechDurSec * 1.25, 0.8)
+    : 4;
+  shadowCtrl.liveMaxAxisSec = baseMaxAxis;
+
+  const dlg = $('dialog-shadow');
+  if (dlg) dlg.dataset.phase = 'mic-prep';
+  $('shadow-status-left').innerHTML =
+    '<span class="shadow-badge shadow-badge--prep"><span class="shadow-badge-spin" aria-hidden="true"></span><span>마이크 준비 중</span></span>';
+  $('shadow-status-right').textContent = '';
+  $('shadow-hint').textContent = '아직 말하지 마세요';
+  renderShadowActions([
+    { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+    { action: 'done', label: '다 말했어요', variant: 'primary', size: 'done', disabled: true },
+  ]);
+  renderShadowSvg({ mode: 'prep' });
+
+  const prepStartedAt = performance.now();
+  let nonZeroBufs = 0;
+  let speakingStartedAt = 0;
+  let lastDrawAt = 0;
+  let ringBuf = new Float32Array(0);
+  let ringHead = 0;
+  const safetyCapSec = Math.max(20, (shadowCtrl.modelContour?.speechDurSec || 4) * 3.5);
+
+  const handleMicInterrupted = () => {
+    if (gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+    if (shadowCtrl.phase !== 'mic-prep' && shadowCtrl.phase !== 'speaking') return;
+    shadowCtrl.gen += 1;
+    releaseShadowMic();
+    setShadowError('녹음이 멈췄어요', '처음부터 다시 말해 주세요', [
+      { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+      { action: 'remic', label: '다시 말하기', variant: 'primary', size: 'done' },
+    ]);
+  };
+
+  shadowCtrl.prepTimeoutId = setTimeout(() => {
+    if (gen !== shadowCtrl.gen || shadowCtrl.phase !== 'mic-prep') return;
+    shadowCtrl.gen += 1; // Invalidates any late-arriving getUserMedia stream!
+    releaseShadowMic();
+    setShadowError('마이크가 연결되지 않았어요', '이어폰 연결을 확인해 주세요', [
+      { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+      { action: 'remic', label: '마이크 다시 켜기', variant: 'primary', size: 'done' },
+    ]);
+  }, 4000);
+
+  let localStream = null;
+  let localCtx = null;
+  const stopLocal = async (s, c) => {
+    if (s) {
+      for (const t of s.getTracks()) {
+        try { t.onended = null; t.onmute = null; t.stop(); } catch { /* ignore */ }
+      }
+    }
+    if (c) {
+      try { c.onstatechange = null; } catch { /* ignore */ }
+      await c.close().catch(() => {});
+    }
+  };
+  let localAborted = false;
+  const abortThisPending = () => {
+    localAborted = true;
+    const s = localStream;
+    const c = localCtx;
+    localStream = null;
+    localCtx = null;
+    stopLocal(s, c);
+  };
+  shadowCtrl.pendingAbortMic = abortThisPending;
+
+  try {
+    setShadowAudioSession('play-and-record');
+    const stream = await navigator.mediaDevices.getUserMedia(getAudioConstraints());
+    localStream = stream;
+    if (localAborted || gen !== shadowCtrl.gen || !shadowCtrl.open || shadowCtrl.phase !== 'mic-prep') {
+      localStream = null;
+      await stopLocal(stream, null);
+      return;
+    }
+
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) {
+      localStream = null;
+      await stopLocal(stream, null);
+      throw new Error('AudioContext 미지원');
+    }
+    const ctx = new Ctx();
+    localCtx = ctx;
+    if (ctx.state === 'suspended') {
+      await resumeAudioCtxWithTimeout(ctx, 2000);
+    }
+    // Check staleness BEFORE touching shared shadowCtrl state; clean ONLY local stream/ctx if stale!
+    if (localAborted || gen !== shadowCtrl.gen || !shadowCtrl.open || shadowCtrl.phase !== 'mic-prep') {
+      localStream = null;
+      localCtx = null;
+      await stopLocal(stream, ctx);
+      return;
+    }
+
+    if (shadowCtrl.pendingAbortMic === abortThisPending) shadowCtrl.pendingAbortMic = null;
+    localStream = null;
+    localCtx = null;
+    shadowCtrl.micStream = stream;
+    shadowCtrl.micCtx = ctx;
+    shadowCtrl.micPrimed = true;
+
+    for (const track of stream.getTracks()) {
+      track.onended = handleMicInterrupted;
+      track.onmute = handleMicInterrupted;
+    }
+    ctx.onstatechange = () => {
+      if (ctx.state === 'interrupted' || ctx.state === 'suspended') {
+        handleMicInterrupted();
+      }
+    };
+
+    const actualSr = ctx.sampleRate; // Never assume 48kHz!
+    shadowCtrl.userSampleRate = actualSr;
+
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const zeroGain = ctx.createGain();
+    zeroGain.gain.value = 0;
+    src.connect(proc);
+    proc.connect(zeroGain);
+    zeroGain.connect(ctx.destination);
+    shadowCtrl.micSrc = src;
+    shadowCtrl.micProc = proc;
+    shadowCtrl.micZeroGain = zeroGain;
+
+    const enterSpeaking = () => {
+      if (gen !== shadowCtrl.gen || shadowCtrl.phase !== 'mic-prep') return;
+      if (shadowCtrl.prepTimeoutId) {
+        clearTimeout(shadowCtrl.prepTimeoutId);
+        shadowCtrl.prepTimeoutId = 0;
+      }
+      shadowCtrl.phase = 'speaking';
+      speakingStartedAt = performance.now();
+      shadowCtrl.lastAudioProcessAt = speakingStartedAt;
+      if (dlg) dlg.dataset.phase = 'speaking';
+      $('shadow-status-left').innerHTML =
+        '<span class="shadow-badge shadow-badge--speak is-entering"><span class="shadow-badge-dot" aria-hidden="true"></span><span>지금 말하세요</span></span>';
+      $('shadow-status-right').textContent = '0:00';
+      $('shadow-hint').textContent = '대본을 보면서 편하게 말하세요';
+      renderShadowActions([
+        { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+        { action: 'done', label: '다 말했어요', variant: 'primary', size: 'done', disabled: false },
+      ]);
+      renderShadowSvg({
+        mode: 'speaking',
+        liveSt: buildLiveStFromHzTimeline(shadowCtrl.liveHzTimeline, shadowCtrl.liveHzSamples),
+        maxAxisOverride: shadowCtrl.liveMaxAxisSec,
+      });
+
+      // Heartbeat watchdog catches silent iOS interruptions / stalled callbacks within 1.5s
+      shadowCtrl.heartbeatId = setInterval(() => {
+        if (gen !== shadowCtrl.gen || shadowCtrl.phase !== 'speaking') return;
+        const nowTick = performance.now();
+        if (nowTick - shadowCtrl.lastAudioProcessAt >= 1500) {
+          handleMicInterrupted();
+          return;
+        }
+        const elapsedSec = (nowTick - speakingStartedAt) / 1000;
+        if (elapsedSec >= safetyCapSec) {
+          finishShadowSpeakingPhase();
+        }
+      }, 300);
+    };
+
+    const winSamples = Math.max(256, Math.round(actualSr * 0.032));
+    const stepSamples = Math.max(128, Math.round(actualSr * 0.02));
+    const frameBuf = new Float32Array(winSamples);
+
+    proc.onaudioprocess = (ev) => {
+      if (gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+      if (shadowCtrl.phase !== 'mic-prep' && shadowCtrl.phase !== 'speaking') return;
+      const now = performance.now();
+      shadowCtrl.lastAudioProcessAt = now;
+      const input = ev.inputBuffer.getChannelData(0);
+      let maxAbs = 0;
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) {
+        const v = input[i];
+        const a = Math.abs(v);
+        if (a > maxAbs) maxAbs = a;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+
+      // During mic-prep keep from first real frame; during speaking ALWAYS retain all frames (including silence!)
+      if (shadowCtrl.phase === 'speaking' || maxAbs > 1e-6) {
+        if (maxAbs > 1e-6) nonZeroBufs++;
+        shadowCtrl.micChunks.push(new Float32Array(input));
+      }
+
+      if (rms > 1e-5) {
+        shadowCtrl.liveRmsWindow.push({ t: now, rms });
+        const cutoff = now - 3000;
+        while (shadowCtrl.liveRmsWindow.length > 1 && shadowCtrl.liveRmsWindow[0].t < cutoff) {
+          shadowCtrl.liveRmsWindow.shift();
+        }
+      }
+
+      if (shadowCtrl.phase === 'mic-prep') {
+        if (nonZeroBufs >= 3 && now - prepStartedAt >= 300) {
+          enterSpeaking();
+        }
+        return;
+      }
+
+      // Speaking phase: 3-second sliding-min noise floor (immune to speech leakage), live pitch curve, and 2.5s auto-silence stop
+      const speakSec = (now - speakingStartedAt) / 1000;
+      $('shadow-status-right').textContent = formatShadowClock(speakSec);
+
+      const voiceThr = computeLiveVoiceThreshold(shadowCtrl.liveRmsWindow, now, 3000);
+      if (rms >= voiceThr) {
+        if (!shadowCtrl.liveSpeechStarted) {
+          shadowCtrl.liveSpeechStarted = true;
+          shadowCtrl.liveSpeechStartMs = now;
+        }
+        shadowCtrl.liveLastVoiceMs = now;
+      }
+
+      if (shadowCtrl.liveSpeechStarted) {
+        // Append input to compact Float32 ring buffer (avoids O(n^2) JS array shifting)
+        const avail = ringBuf.length - ringHead;
+        const nextBuf = new Float32Array(avail + input.length);
+        if (avail > 0) nextBuf.set(ringBuf.subarray(ringHead), 0);
+        nextBuf.set(input, avail);
+        ringBuf = nextBuf;
+        ringHead = 0;
+
+        while (ringBuf.length - ringHead >= winSamples) {
+          frameBuf.set(ringBuf.subarray(ringHead, ringHead + winSamples));
+          ringHead += stepSamples;
+          let fSq = 0;
+          for (let j = 0; j < winSamples; j++) fSq += frameBuf[j] * frameBuf[j];
+          const fRms = Math.sqrt(fSq / winSamples);
+          let hzVal = null;
+          if (fRms >= voiceThr) {
+            const hz = estimateSingleFramePitchHz(frameBuf, actualSr);
+            if (hz !== null) {
+              hzVal = hz;
+              shadowCtrl.liveHzSamples.push(hz);
+              shadowCtrl.liveLastVoicedIdx = shadowCtrl.liveHzTimeline.length;
+            }
+          }
+          shadowCtrl.liveHzTimeline.push(hzVal);
+        }
+        // Only expand horizontal axis based on actual voiced speech end (never shrink graph during trailing silence wait!)
+        const activeDur = (shadowCtrl.liveLastVoicedIdx + 1) * 0.02;
+        if (activeDur > shadowCtrl.liveMaxAxisSec) {
+          shadowCtrl.liveMaxAxisSec = Number((activeDur * 1.15).toFixed(2));
+        }
+        if (now - lastDrawAt >= 48) {
+          lastDrawAt = now;
+          const liveSt = buildLiveStFromHzTimeline(
+            shadowCtrl.liveHzTimeline.slice(0, shadowCtrl.liveLastVoicedIdx + 1),
+            shadowCtrl.liveHzSamples,
+          );
+          renderShadowSvg({ mode: 'speaking', liveSt, maxAxisOverride: shadowCtrl.liveMaxAxisSec });
+        }
+
+        const spokenDurMs = shadowCtrl.liveLastVoiceMs - shadowCtrl.liveSpeechStartMs;
+        if (spokenDurMs >= 450 && now - shadowCtrl.liveLastVoiceMs >= 2500) {
+          finishShadowSpeakingPhase();
+          return;
+        }
+      }
+
+      if (speakSec >= safetyCapSec) {
+        finishShadowSpeakingPhase();
+      }
+    };
+  } catch (err) {
+    if (shadowCtrl.pendingAbortMic === abortThisPending) shadowCtrl.pendingAbortMic = null;
+    const s = localStream;
+    const c = localCtx;
+    localStream = null;
+    localCtx = null;
+    await stopLocal(s, c);
+    if (localAborted || gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+    await releaseShadowMic();
+    const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+    setShadowError(
+      denied ? '마이크를 쓸 수 없어요' : '마이크가 연결되지 않았어요',
+      denied
+        ? '브라우저 설정에서 이 사이트의 마이크를 허용한 뒤 다시 켜 주세요'
+        : '이어폰 연결을 확인해 주세요',
+      [
+        { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+        { action: 'remic', label: '마이크 다시 켜기', variant: 'primary', size: 'done' },
+      ],
+    );
+  }
+}
+
+async function finishShadowSpeakingPhase() {
+  if (shadowCtrl.phase !== 'speaking') return;
+  shadowCtrl.phase = 'finishing'; // Immediate lock prevents double-tap race!
+  const doneBtn = document.querySelector('#shadow-actions [data-sh-act="done"]');
+  // Move focus to dialog title before disabling focused button so keyboard focus never drops to body
+  if (doneBtn && document.activeElement === doneBtn) {
+    $('shadow-title')?.focus?.({ preventScroll: true });
+  }
+  if (doneBtn) doneBtn.disabled = true;
+  const gen = ++shadowCtrl.gen;
+  const chunks = shadowCtrl.micChunks.slice();
+  const sr = shadowCtrl.userSampleRate || 16000;
+  shadowCtrl.micChunks = [];
+  await releaseShadowMic();
+  if (gen !== shadowCtrl.gen || !shadowCtrl.open) return;
+
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.length;
+  const pcm = new Float32Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    pcm.set(c, pos);
+    pos += c.length;
+  }
+
+  const userContour = extractPitchContour(pcm, sr);
+  if (!userContour.hasSpeech) {
+    setShadowError('목소리가 들리지 않았어요', '조금 더 가까이에서 말해 주세요', [
+      { action: 'relisten', label: '다시 듣기', variant: 'secondary', size: 'relisten' },
+      { action: 'remic', label: '다시 말하기', variant: 'primary', size: 'done' },
+    ]);
+    return;
+  }
+
+  shadowCtrl.userPcm = pcm;
+  shadowCtrl.userContour = userContour;
+  shadowCtrl.aligned = alignShadowContours(shadowCtrl.modelContour, userContour);
+  shadowCtrl.phase = 'compare';
+
+  const dlg = $('dialog-shadow');
+  if (dlg) dlg.dataset.phase = 'compare';
+
+  $('shadow-status-left').innerHTML = `
+    <span class="shadow-legend">
+      <span class="shadow-legend-item shadow-legend-item--model"><span class="shadow-legend-swatch" aria-hidden="true"></span>기준</span>
+      <span class="shadow-legend-item shadow-legend-item--mine"><span class="shadow-legend-swatch" aria-hidden="true"></span>나</span>
+    </span>
+  `;
+  $('shadow-status-right').textContent = '시작점을 맞췄어요';
+
+  const al = shadowCtrl.aligned;
+  const lenHtml = al.isSimilar ? '길이 <strong>비슷해요</strong>' : `길이 <strong>${escapeHtml(al.deltaText)}</strong>`;
+  const pauseHtml = `끊어 읽기 <strong>기준 ${al.modelPauseCount}곳, 나 ${al.userPauseCount}곳</strong>`;
+  $('shadow-hint').innerHTML = `${lenHtml} · ${pauseHtml}`;
+
+  const compareButtons = [
+    { action: 'retry', label: '다시', variant: 'secondary', size: 'retry' },
+    { action: 'dual', label: '동시 비교', variant: 'primary', size: 'dual' },
+    getShadowNextButtonSpec(),
+  ];
+
+  if (userContour.voicedCount < 4) {
+    $('shadow-error-title').textContent = '억양 선을 그리지 못했어요';
+    $('shadow-error-desc').textContent = '소리는 비교해 들을 수 있어요';
+    $('shadow-error').hidden = false;
+    renderShadowActions(compareButtons);
+    return;
+  }
+
+  clearShadowError();
+  renderShadowSvg({ mode: 'compare', settle: true });
+  renderShadowActions(compareButtons);
+}
+
+async function toggleShadowDualPlayback() {
+  if (shadowCtrl.phase !== 'compare') return;
+  if (shadowCtrl.dualPlaying || shadowCtrl.dualStarting) {
+    stopShadowAudioNodes();
+    $('shadow-status-right').textContent = '시작점을 맞췄어요';
+    const dualBtn = document.querySelector('#shadow-actions [data-sh-act="dual"]');
+    if (dualBtn) dualBtn.textContent = '동시 비교';
+    renderShadowSvg({ mode: 'compare', playheadSec: null });
+    return;
+  }
+  const gen = shadowCtrl.gen;
+  const dualGen = ++shadowCtrl.dualGen;
+  const mc = shadowCtrl.modelContour;
+  const uc = shadowCtrl.userContour;
+  if (!shadowCtrl.modelSliceMono || !shadowCtrl.userPcm || !mc || !uc) return;
+  shadowCtrl.dualStarting = true;
+
+  try {
+    setShadowAudioSession('playback');
+    if (!playCtrl.audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      playCtrl.audioCtx = new Ctx();
+    }
+    const resumed = await resumeAudioCtxWithTimeout(playCtrl.audioCtx, 2500);
+    if (!resumed) throw new Error('AudioContext 일시 중단');
+    if (gen !== shadowCtrl.gen || dualGen !== shadowCtrl.dualGen || !shadowCtrl.open || shadowCtrl.phase !== 'compare') return;
+
+    const ctx = playCtrl.audioCtx;
+    const mSr = shadowCtrl.modelSampleRate;
+    const uSr = shadowCtrl.userSampleRate;
+    const mStartIdx = Math.max(0, Math.floor(mc.onsetSec * mSr));
+    const mEndIdx = Math.min(shadowCtrl.modelSliceMono.length, Math.ceil(mc.offsetSec * mSr));
+    const uStartIdx = Math.max(0, Math.floor(uc.onsetSec * uSr));
+    const uEndIdx = Math.min(shadowCtrl.userPcm.length, Math.ceil(uc.offsetSec * uSr));
+    const mLen = Math.max(1, mEndIdx - mStartIdx);
+    const uLen = Math.max(1, uEndIdx - uStartIdx);
+
+    const mBuf = ctx.createBuffer(1, mLen, mSr);
+    mBuf.getChannelData(0).set(shadowCtrl.modelSliceMono.subarray(mStartIdx, mEndIdx));
+    const uBuf = ctx.createBuffer(1, uLen, uSr);
+    uBuf.getChannelData(0).set(shadowCtrl.userPcm.subarray(uStartIdx, uEndIdx));
+
+    // Gentle RMS balance (up to 4x for quiet recordings without AGC, peak-protected at 0.92)
+    const mStat = computeSegmentRmsAndPeakFromSamples(mBuf.getChannelData(0), mSr, 0, mBuf.duration);
+    const uStat = computeSegmentRmsAndPeakFromSamples(uBuf.getChannelData(0), uSr, 0, uBuf.duration);
+    let uGainVal = mStat.rms > 0.003 && uStat.rms > 0.002 ? mStat.rms / uStat.rms : 1;
+    if (uStat.peak > 0 && uGainVal * uStat.peak > 0.92) uGainVal = 0.92 / uStat.peak;
+    uGainVal = Math.max(0.45, Math.min(4.0, uGainVal));
+
+    const mSrc = ctx.createBufferSource();
+    mSrc.buffer = mBuf;
+    const uSrc = ctx.createBufferSource();
+    uSrc.buffer = uBuf;
+
+    const mGain = ctx.createGain();
+    mGain.gain.value = 0.95;
+    const uGain = ctx.createGain();
+    uGain.gain.value = uGainVal;
+
+    const connectTrack = (srcNode, gainNode, panVal) => {
+      srcNode.connect(gainNode);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = panVal;
+        gainNode.connect(panner);
+        panner.connect(ctx.destination);
+        shadowCtrl.dualNodes.push(panner);
+      } else {
+        gainNode.connect(ctx.destination);
+      }
+      shadowCtrl.dualNodes.push(srcNode, gainNode);
+    };
+
+    connectTrack(mSrc, mGain, -0.8);
+    connectTrack(uSrc, uGain, 0.8);
+
+    const playDur = Math.max(mBuf.duration, uBuf.duration);
+    const t0 = ctx.currentTime + 0.04;
+    shadowCtrl.dualStarting = false;
+    shadowCtrl.dualPlaying = true;
+    $('shadow-status-right').textContent = '왼쪽 기준 · 오른쪽 나';
+    const dualBtn = document.querySelector('#shadow-actions [data-sh-act="dual"]');
+    if (dualBtn) dualBtn.textContent = '멈춤';
+
+    mSrc.start(t0);
+    uSrc.start(t0);
+
+    const tick = () => {
+      if (gen !== shadowCtrl.gen || dualGen !== shadowCtrl.dualGen || !shadowCtrl.dualPlaying || !playCtrl.audioCtx) return;
+      const elapsed = Math.max(0, playCtrl.audioCtx.currentTime - t0);
+      if (elapsed >= playDur + 0.06) {
+        stopShadowAudioNodes();
+        $('shadow-status-right').textContent = '시작점을 맞췄어요';
+        const btn = document.querySelector('#shadow-actions [data-sh-act="dual"]');
+        if (btn) btn.textContent = '동시 비교';
+        renderShadowSvg({ mode: 'compare', playheadSec: null });
+        return;
+      }
+      renderShadowSvg({ mode: 'compare', playheadSec: elapsed });
+      shadowCtrl.rafId = requestAnimationFrame(tick);
+    };
+    shadowCtrl.rafId = requestAnimationFrame(tick);
+  } catch {
+    if (gen !== shadowCtrl.gen || dualGen !== shadowCtrl.dualGen || !shadowCtrl.open) return;
+    stopShadowAudioNodes();
+    $('shadow-status-right').textContent = '재생하지 못했어요';
+    const dualBtn = document.querySelector('#shadow-actions [data-sh-act="dual"]');
+    if (dualBtn) dualBtn.textContent = '동시 비교';
+    renderShadowSvg({ mode: 'compare', playheadSec: null });
+  } finally {
+    if (dualGen === shadowCtrl.dualGen) {
+      shadowCtrl.dualStarting = false;
+    }
+  }
+}
+
+function loadShadowSegment(segIdx) {
+  const segs = getScriptSegments(state.activeScript);
+  const seg = segs[segIdx];
+  if (!seg) return;
+  shadowCtrl.segIdx = segIdx;
+  // Clear previous sentence's contour immediately so old curve never flashes while decoding next sentence
+  shadowCtrl.modelContour = null;
+  shadowCtrl.modelSliceMono = null;
+  shadowCtrl.userContour = null;
+  shadowCtrl.userPcm = null;
+  shadowCtrl.aligned = null;
+  $('shadow-counter').textContent = `${segIdx + 1} / ${segs.length}`;
+  const scriptEl = $('shadow-script');
+  scriptEl.innerHTML = renderScriptHtml(seg.text);
+  // Shrink to 17px if > 3 lines at 20px (~106px)
+  scriptEl.classList.remove('is-long');
+  if (scriptEl.scrollHeight > 108) {
+    scriptEl.classList.add('is-long');
+  }
+  scriptEl.scrollTop = 0;
+
+  // Keep practice script selection synced in background
+  for (const it of document.querySelectorAll('#script-segments .seg-item')) {
+    const isMe = Number(it.dataset.idx) === segIdx;
+    it.classList.toggle('active', isMe);
+    const b = it.querySelector('.seg-btn');
+    if (b) b.classList.toggle('active', isMe);
+  }
+
+  renderShadowSvg({ mode: 'listening', playheadSec: 0 });
+  startShadowListeningPhase();
+}
+
+function openShadowPractice(segIdx) {
+  if (!state.activeScript || recorder.isRecording() || state.stoppingRecord) return;
+  // Unlock playback AudioContext synchronously within user gesture before any async awaits
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx && !playCtrl.audioCtx) playCtrl.audioCtx = new Ctx();
+    if (playCtrl.audioCtx && playCtrl.audioCtx.state !== 'running') {
+      playCtrl.audioCtx.resume().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+  pauseAllAudio(false);
+  stopPlayback();
+  const dlg = $('dialog-shadow');
+  if (!dlg) return;
+  shadowCtrl.open = true;
+  if (!dlg.open) dlg.showModal();
+  if (!shadowCtrl.resizeObs && typeof ResizeObserver !== 'undefined') {
+    const wrap = $('shadow-graph-wrap');
+    if (wrap) {
+      shadowCtrl.resizeObs = new ResizeObserver(() => {
+        if (!shadowCtrl.open) return;
+        if (shadowCtrl.phase === 'compare') {
+          renderShadowSvg({ mode: 'compare', playheadSec: shadowCtrl.dualPlaying ? shadowCtrl.currentPlayheadSec : null });
+        } else if (shadowCtrl.phase === 'listening') {
+          renderShadowSvg({ mode: 'listening', playheadSec: shadowCtrl.currentPlayheadSec });
+        } else if (shadowCtrl.phase === 'mic-prep') {
+          renderShadowSvg({ mode: 'prep' });
+        } else if (shadowCtrl.phase === 'speaking') {
+          const liveSt = buildLiveStFromHzTimeline(
+            shadowCtrl.liveHzTimeline.slice(0, shadowCtrl.liveLastVoicedIdx + 1),
+            shadowCtrl.liveHzSamples,
+          );
+          renderShadowSvg({ mode: 'speaking', liveSt, maxAxisOverride: shadowCtrl.liveMaxAxisSec });
+        }
+      });
+      shadowCtrl.resizeObs.observe(wrap);
+    }
+  }
+  loadShadowSegment(segIdx);
+}
+
+function closeShadowSheet() {
+  shadowCtrl.gen += 1;
+  shadowCtrl.open = false;
+  shadowCtrl.phase = 'idle';
+  if (typeof shadowCtrl.pendingAbortMic === 'function') {
+    const abortFn = shadowCtrl.pendingAbortMic;
+    shadowCtrl.pendingAbortMic = null;
+    abortFn();
+  }
+  stopShadowAudioNodes();
+  releaseShadowMic();
+  shadowCtrl.micChunks = [];
+  shadowCtrl.liveRmsWindow = [];
+  shadowCtrl.liveHzSamples = [];
+  shadowCtrl.liveHzTimeline = [];
+  shadowCtrl.userPcm = null;
+  shadowCtrl.userContour = null;
+  shadowCtrl.aligned = null;
+  shadowCtrl.currentPlayheadSec = null;
+  const scriptEl = $('shadow-script');
+  if (scriptEl) scriptEl.textContent = '';
+  const dlg = $('dialog-shadow');
+  if (dlg && dlg.open) dlg.close();
 }
 
 function playAudioSlice(audioEl, startSec, endSec) {
@@ -1275,9 +2520,11 @@ async function openPractice(script) {
   state.evalGen += 1;
   stopPolling();
   stopLoadTimer();
+  closeShadowSheet();
   disposeCompareAudio();
   const changedScript = state.activeScript?.id !== script.id;
   if (changedScript) {
+    shadowCtrl.modelContourCache.clear();
     clearLastUploadedDraft();
     state.attempts = [];
     state.activeAttempt = null;
@@ -3102,6 +4349,18 @@ function wireEvents() {
     }
   });
 
+  // Shadowing sheet close & background safety teardown
+  $('btn-close-shadow')?.addEventListener('click', () => closeShadowSheet());
+  $('dialog-shadow')?.addEventListener('close', () => {
+    if (shadowCtrl.open) closeShadowSheet();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && shadowCtrl.open) closeShadowSheet();
+  });
+  window.addEventListener('pagehide', () => {
+    if (shadowCtrl.open) closeShadowSheet();
+  });
+
   // History full sheet close
   $('btn-close-history')?.addEventListener('click', () => $('dialog-history')?.close());
 
@@ -3109,10 +4368,14 @@ function wireEvents() {
   $('btn-record').addEventListener('click', async () => {
     const btn = $('btn-record');
     if (!recorder.isRecording()) {
+      if (shadowCtrl.open) closeShadowSheet();
       state.evalGen += 1;
       state.recTapHintShown = false;
       disposeCompareAudio();
       pauseAllAudio(false);
+      for (const it of document.querySelectorAll('#script-segments .seg-item')) {
+        it.classList.remove('active', 'is-reading');
+      }
       for (const b of document.querySelectorAll('#script-segments .seg-btn')) {
         b.classList.remove('active', 'is-playing', 'is-reading');
       }
@@ -3283,6 +4546,7 @@ function wireEvents() {
         segments,
       });
       state.activeScript = { ...state.activeScript, ...res.script };
+      shadowCtrl.modelContourCache.clear();
       $('practice-title').textContent = state.activeScript.title;
       renderSegments(state.activeScript);
       dialogEdit.close();

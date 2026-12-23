@@ -110,6 +110,11 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('radar-svg'), true);
     assert.equal(content.includes('pbtn--mini'), true);
     assert.equal(content.includes('핵심 개선 TOP'), false);
+    assert.equal(content.includes('id="dialog-shadow"'), true);
+    assert.equal(content.includes('seg-shadow-btn'), true);
+    assert.equal(content.includes('따라 말하기'), true);
+    assert.equal(content.includes('시작점을 맞췄어요'), true);
+    assert.equal(content.includes('세미톤'), false);
     assert.equal(existsSync(join(ROOT, 'dist', 'loading-cat.webp')), true, 'dist/loading-cat.webp must exist');
   });
 });

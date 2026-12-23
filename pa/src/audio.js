@@ -1141,3 +1141,401 @@ export function computeSegmentRmsAndPeakFromSamples(samples, sampleRate, startSe
   }
   return { rms: Math.sqrt(sumSq / Math.max(1, i1 - i0)), peak };
 }
+
+/* ---------- 6. 실시간·문장별 억양(음높이) 곡선 엔진 (YIN, 순수 JS) ---------- */
+
+export const PITCH_ST_MIN = -6.5;
+export const PITCH_ST_MAX = 8.5;
+
+export function estimateSingleFramePitchHz(frame, sampleRate, opts = {}) {
+  const sr = Number(sampleRate);
+  if (!frame || !frame.length || !Number.isFinite(sr) || sr < 8000) return null;
+  const minHz = opts.minHz ?? 75;
+  const maxHz = opts.maxHz ?? 420;
+  const yinThr = opts.yinThr ?? 0.14;
+  const halfWin = Math.floor(frame.length / 2);
+  const minLag = Math.max(2, Math.floor(sr / maxHz));
+  const maxLag = Math.min(halfWin - 1, Math.ceil(sr / minHz));
+  if (maxLag <= minLag) return null;
+
+  const d = new Float32Array(maxLag + 1);
+  const cmndf = new Float32Array(maxLag + 1);
+  d[0] = 0;
+  for (let tau = 1; tau <= maxLag; tau++) {
+    let sum = 0;
+    for (let j = 0; j < halfWin; j++) {
+      const diff = frame[j] - frame[j + tau];
+      sum += diff * diff;
+    }
+    d[tau] = sum;
+  }
+  cmndf[0] = 1;
+  let runningSum = 0;
+  for (let tau = 1; tau <= maxLag; tau++) {
+    runningSum += d[tau];
+    cmndf[tau] = runningSum > 0 ? (d[tau] * tau) / runningSum : 1;
+  }
+  let tauBest = -1;
+  for (let tau = minLag; tau <= maxLag; tau++) {
+    if (cmndf[tau] < yinThr) {
+      while (tau + 1 <= maxLag && cmndf[tau + 1] < cmndf[tau]) tau++;
+      tauBest = tau;
+      break;
+    }
+  }
+  if (tauBest < 0) return null;
+  let betterTau = tauBest;
+  if (tauBest > minLag && tauBest < maxLag) {
+    const s0 = cmndf[tauBest - 1];
+    const s1 = cmndf[tauBest];
+    const s2 = cmndf[tauBest + 1];
+    const denom = 2 * (2 * s1 - s2 - s0);
+    if (Math.abs(denom) > 1e-9) betterTau = tauBest + (s2 - s0) / denom;
+  }
+  const hz = sr / betterTau;
+  return hz >= minHz && hz <= maxHz ? hz : null;
+}
+
+export function extractPitchContour(samples, sampleRate, opts = {}) {
+  const rawSr = Number(sampleRate);
+  const hopMs = opts.hopMs ?? 10;
+  const winMs = opts.winMs ?? 32;
+  const minPauseSec = opts.minPauseSec ?? 0.35;
+  const hopSec = hopMs / 1000;
+  const empty = {
+    hasSpeech: false,
+    st: [],
+    hopSec,
+    durSec: 0,
+    onsetSec: 0,
+    offsetSec: 0,
+    speechDurSec: 0,
+    medianHz: 180,
+    voicedCount: 0,
+    pauses: [],
+    speechBars: [],
+  };
+  if (!samples || !samples.length || !Number.isFinite(rawSr) || rawSr < 8000) return empty;
+
+  // Downsample >=32kHz (e.g. 48kHz) to ~16kHz via box-average decimation (~9x faster on mobile, zero pitch accuracy loss for 75-420Hz)
+  let pcm = samples;
+  let sr = rawSr;
+  if (rawSr >= 32000) {
+    const factor = Math.max(2, Math.round(rawSr / 16000));
+    const outLen = Math.floor(samples.length / factor);
+    const dec = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      let sum = 0;
+      const base = i * factor;
+      for (let k = 0; k < factor; k++) sum += samples[base + k];
+      dec[i] = sum / factor;
+    }
+    pcm = dec;
+    sr = rawSr / factor;
+  }
+
+  const totalDurSec = pcm.length / sr;
+  const hop = Math.max(1, Math.round((sr * hopMs) / 1000));
+  const win = Math.max(8, Math.round((sr * winMs) / 1000));
+  if (pcm.length < win) return { ...empty, durSec: Number(totalDurSec.toFixed(3)) };
+
+  // 1) 10ms RMS envelope for onset/offset trimming & >=0.35s pause extraction
+  const nFrames = Math.floor((pcm.length - win) / hop) + 1;
+  const frameRms = new Float32Array(nFrames);
+  let peakRms = 0;
+  for (let f = 0; f < nFrames; f++) {
+    const start = f * hop;
+    let sum = 0;
+    for (let j = 0; j < win; j++) {
+      const v = pcm[start + j];
+      sum += v * v;
+    }
+    const r = Math.sqrt(sum / win);
+    frameRms[f] = r;
+    if (r > peakRms) peakRms = r;
+  }
+
+  const sortedRms = Float32Array.from(frameRms).sort();
+  const p10 = sortedRms[Math.floor(sortedRms.length * 0.1)] || 0;
+  const p90 = sortedRms[Math.floor(sortedRms.length * 0.9)] || peakRms;
+  // Adaptive noise-aware floor: tracks quiet voices (0.004) while rejecting ambient room noise (~p10 * 2.5)
+  const activeThr = Math.max(0.004, p90 * 0.14, Math.min(p10 * 2.5, p90 * 0.4));
+  const smoothAct = new Uint8Array(nFrames);
+  for (let i = 0; i < nFrames; i++) {
+    let cnt = 0;
+    for (let k = Math.max(0, i - 1); k <= Math.min(nFrames - 1, i + 1); k++) {
+      if (frameRms[k] >= activeThr) cnt++;
+    }
+    smoothAct[i] = cnt >= 2 ? 1 : 0;
+  }
+
+  // Extract contiguous active islands and strip short isolated edge clicks/taps (including paired double-taps <200ms separated by >=0.35s)
+  const islands = [];
+  let isStart = -1;
+  for (let i = 0; i < nFrames; i++) {
+    if (smoothAct[i]) {
+      if (isStart < 0) isStart = i;
+    } else if (isStart >= 0) {
+      islands.push({ s: isStart, e: i - 1 });
+      isStart = -1;
+    }
+  }
+  if (isStart >= 0) islands.push({ s: isStart, e: nFrames - 1 });
+
+  const minEdgeIslandFrames = Math.max(1, Math.round(0.09 / hopSec)); // 90ms
+  const maxClusterFrames = Math.max(2, Math.round(0.22 / hopSec)); // 220ms
+  const minEdgeGapFrames = Math.max(1, Math.round(minPauseSec / hopSec)); // 350ms
+  const stripLeadingNoise = () => {
+    while (islands.length > 1) {
+      // Find first major gap >= 0.35s
+      let cut = -1;
+      for (let k = 0; k < islands.length - 1; k++) {
+        if (islands[k + 1].s - islands[k].e - 1 >= minEdgeGapFrames) {
+          cut = k;
+          break;
+        }
+      }
+      if (cut < 0) break;
+      const clusterSpan = islands[cut].e - islands[0].s + 1;
+      let clusterActive = 0;
+      for (let k = 0; k <= cut; k++) clusterActive += islands[k].e - islands[k].s + 1;
+      if (clusterActive < minEdgeIslandFrames && clusterSpan <= maxClusterFrames) {
+        islands.splice(0, cut + 1);
+      } else {
+        break;
+      }
+    }
+  };
+  const stripTrailingNoise = () => {
+    while (islands.length > 1) {
+      let cut = -1;
+      for (let k = islands.length - 1; k >= 1; k--) {
+        if (islands[k].s - islands[k - 1].e - 1 >= minEdgeGapFrames) {
+          cut = k;
+          break;
+        }
+      }
+      if (cut < 0) break;
+      const clusterSpan = islands[islands.length - 1].e - islands[cut].s + 1;
+      let clusterActive = 0;
+      for (let k = cut; k < islands.length; k++) clusterActive += islands[k].e - islands[k].s + 1;
+      if (clusterActive < minEdgeIslandFrames && clusterSpan <= maxClusterFrames) {
+        islands.splice(cut);
+      } else {
+        break;
+      }
+    }
+  };
+  stripLeadingNoise();
+  stripTrailingNoise();
+
+  let activeTotal = 0;
+  for (const isl of islands) activeTotal += isl.e - isl.s + 1;
+  if (!islands.length || activeTotal < Math.max(3, Math.round(0.2 / hopSec))) {
+    return { ...empty, durSec: Number(totalDurSec.toFixed(3)) };
+  }
+
+  const firstAct = islands[0].s;
+  const lastAct = islands[islands.length - 1].e;
+
+  const onsetSec = Number((firstAct * hopSec).toFixed(3));
+  const offsetSec = Number(Math.min(totalDurSec, (lastAct + 1) * hopSec + winMs / 2000).toFixed(3));
+  const speechDurSec = Number(Math.max(0.1, offsetSec - onsetSec).toFixed(3));
+
+  // Extract pauses >= minPauseSec (0.35s) and bottom speech bars within [firstAct..lastAct]
+  const pauses = [];
+  const speechBars = [];
+  let inSil = false;
+  let silStart = firstAct;
+  let barStart = firstAct;
+  for (let i = firstAct; i <= lastAct; i++) {
+    if (!smoothAct[i]) {
+      if (!inSil) {
+        inSil = true;
+        silStart = i;
+      }
+    } else if (inSil) {
+      const gapDur = (i - silStart) * hopSec;
+      if (gapDur >= minPauseSec) {
+        const sRel = Number(((silStart - firstAct) * hopSec).toFixed(3));
+        const eRel = Number(((i - firstAct) * hopSec).toFixed(3));
+        pauses.push({ startRel: sRel, endRel: eRel, dur: Number(gapDur.toFixed(3)) });
+        if (silStart > barStart) {
+          speechBars.push({
+            startRel: Number(((barStart - firstAct) * hopSec).toFixed(3)),
+            endRel: sRel,
+          });
+        }
+        barStart = i;
+      }
+      inSil = false;
+    }
+  }
+  const finalEndRel = Number(Math.max(0.05, speechDurSec).toFixed(3));
+  const lastBarStartRel = Number(((barStart - firstAct) * hopSec).toFixed(3));
+  if (finalEndRel > lastBarStartRel + 0.04) {
+    speechBars.push({ startRel: lastBarStartRel, endRel: finalEndRel });
+  }
+
+  // 2) YIN pitch tracking within [firstAct..lastAct]
+  const rmsGate = Math.max(0.005, peakRms * 0.12);
+  const spanCount = lastAct - firstAct + 1;
+  const rawHz = new Array(spanCount).fill(null);
+  const frameBuf = new Float32Array(win);
+  for (let k = 0; k < spanCount; k++) {
+    const f = firstAct + k;
+    if (frameRms[f] < rmsGate) continue;
+    const start = f * hop;
+    frameBuf.set(pcm.subarray(start, start + win));
+    rawHz[k] = estimateSingleFramePitchHz(frameBuf, sr, opts);
+  }
+
+  const voiced = rawHz.filter((v) => v !== null).sort((a, b) => a - b);
+  const medianHz = voiced.length ? voiced[Math.floor(voiced.length * 0.5)] : 180;
+
+  // Semitone conversion relative to speaker median; reject extreme octave/glottal errors outside [-11, +13]st, clamp natural steep falls to chart bounds
+  const stRaw = rawHz.map((hz) => {
+    if (hz === null) return null;
+    const st = 12 * Math.log2(hz / medianHz);
+    if (st < -11 || st > 13) return null;
+    return Math.max(PITCH_ST_MIN, Math.min(PITCH_ST_MAX, st));
+  });
+
+  // 5-frame median filter + local jump rejection
+  const med = stRaw.map((v, i) => {
+    if (v === null) return null;
+    const vals = [];
+    for (let k = Math.max(0, i - 2); k <= Math.min(stRaw.length - 1, i + 2); k++) {
+      if (stRaw[k] !== null) vals.push(stRaw[k]);
+    }
+    if (vals.length < 3) return null;
+    vals.sort((a, b) => a - b);
+    const m = vals[Math.floor(vals.length / 2)];
+    if (Math.abs(v - m) > 3.5) return null;
+    return m;
+  });
+
+  // Break runs at >2.8st discontinuity, drop <40ms islands, apply 5-pt Gaussian smoothing inside each run
+  const clean = new Array(med.length).fill(null);
+  const wts = [1, 2, 3, 2, 1];
+  let runStart = -1;
+  const flushRun = (endExcl) => {
+    if (runStart < 0) return;
+    if (endExcl - runStart >= 4) {
+      for (let i = runStart; i < endExcl; i++) {
+        let num = 0;
+        let den = 0;
+        for (let k = -2; k <= 2; k++) {
+          const j = i + k;
+          if (j >= runStart && j < endExcl) {
+            const w = wts[k + 2];
+            num += med[j] * w;
+            den += w;
+          }
+        }
+        clean[i] = Number((num / den).toFixed(2));
+      }
+    }
+    runStart = -1;
+  };
+  for (let i = 0; i < med.length; i++) {
+    if (med[i] === null) {
+      flushRun(i);
+    } else if (runStart < 0) {
+      runStart = i;
+    } else if (Math.abs(med[i] - med[i - 1]) > 2.8) {
+      flushRun(i);
+      runStart = i;
+    }
+  }
+  flushRun(med.length);
+
+  let voicedCount = 0;
+  for (let i = 0; i < clean.length; i++) if (clean[i] !== null) voicedCount++;
+
+  return {
+    hasSpeech: true,
+    st: clean,
+    hopSec,
+    durSec: Number(totalDurSec.toFixed(3)),
+    onsetSec,
+    offsetSec,
+    speechDurSec,
+    medianHz: Math.round(medianHz),
+    voicedCount,
+    pauses,
+    speechBars,
+  };
+}
+
+export function alignShadowContours(modelContour, userContour) {
+  const mDur = Math.max(0.2, Number(modelContour?.speechDurSec) || 1);
+  const uDur = userContour?.hasSpeech ? Math.max(0.1, Number(userContour.speechDurSec) || 0) : 0;
+  const maxAxisSec = Number(Math.max(mDur * 1.25, uDur, 0.8).toFixed(3));
+  const deltaSec = userContour?.hasSpeech ? Number((uDur - mDur).toFixed(2)) : 0;
+  const absDelta = Math.abs(deltaSec);
+  const isSimilar = absDelta < 0.2;
+  const deltaText = isSimilar ? '비슷해요' : `${deltaSec > 0 ? '+' : '-'}${absDelta.toFixed(1)}초`;
+  return {
+    maxAxisSec,
+    modelDurSec: mDur,
+    userDurSec: uDur,
+    deltaSec,
+    isSimilar,
+    deltaText,
+    modelPauseCount: Array.isArray(modelContour?.pauses) ? modelContour.pauses.length : 0,
+    userPauseCount: Array.isArray(userContour?.pauses) ? userContour.pauses.length : 0,
+  };
+}
+
+export function computeLiveVoiceThreshold(rmsWindow, nowMs, windowMs = 3000) {
+  let minRms = Infinity;
+  const cutoff = nowMs - windowMs;
+  for (let i = 0; i < rmsWindow.length; i++) {
+    const item = rmsWindow[i];
+    if (item.t >= cutoff && item.rms > 1e-5 && item.rms < minRms) {
+      minRms = item.rms;
+    }
+  }
+  const floor = Number.isFinite(minRms) ? Math.min(0.06, minRms) : 0.004;
+  return Math.max(0.006, floor * 2.4);
+}
+
+export function buildPitchSvgPath(stArr, hopSec, maxAxisSec, x0, plotW, y0, plotH, stMin = PITCH_ST_MIN, stMax = PITCH_ST_MAX) {
+  if (!Array.isArray(stArr) || !stArr.length || !(maxAxisSec > 0) || !(plotW > 0) || !(plotH > 0)) {
+    return { d: '', endX: null, endY: null };
+  }
+  let d = '';
+  let inRun = false;
+  let lastVal = null;
+  let gapCount = 0;
+  let endX = null;
+  let endY = null;
+  const stSpan = Math.max(1, stMax - stMin);
+
+  for (let i = 0; i < stArr.length; i++) {
+    const v = stArr[i];
+    if (v === null || !Number.isFinite(v)) {
+      gapCount++;
+      if (gapCount > 3) {
+        inRun = false;
+        lastVal = null;
+      }
+      continue;
+    }
+    if (inRun && lastVal !== null && Math.abs(v - lastVal) > 2.5) {
+      inRun = false;
+    }
+    gapCount = 0;
+    const t = i * hopSec;
+    const x = x0 + Math.min(1, Math.max(0, t / maxAxisSec)) * plotW;
+    const norm = (Math.max(stMin, Math.min(stMax, v)) - stMin) / stSpan;
+    const y = y0 + plotH - norm * plotH;
+    d += (inRun ? ' L' : ' M') + x.toFixed(1) + ',' + y.toFixed(1);
+    inRun = true;
+    lastVal = v;
+    endX = Number(x.toFixed(1));
+    endY = Number(y.toFixed(1));
+  }
+  return { d: d.trim(), endX, endY };
+}
