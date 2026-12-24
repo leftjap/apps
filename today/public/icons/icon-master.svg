@@ -1,7 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <rect width="1024" height="1024" fill="#fdfdfd"/>
-  <text x="512" y="540" text-anchor="middle" dominant-baseline="central"
-        font-family="'Pretendard', 'Apple SD Gothic Neo', 'AppleGothic', 'Noto Sans CJK KR', sans-serif"
-        font-weight="700" font-size="640" fill="#332f2b" letter-spacing="-12">투</text>
-  <circle cx="780" cy="244" r="34" fill="#d97757"/>
+  <rect width="1024" height="1024" fill="#332f2b"/>
+  <path fill="#d97757" transform="translate(512 512) scale(1.1) translate(-514 -519)" d="M512 232C626 232 704 316 704 436C704 612 592 748 420 806L392 756C476 718 534 664 550 604C538 608 525 610 512 610C402 610 324 530 324 421C324 312 402 232 512 232Z"/>
 </svg>

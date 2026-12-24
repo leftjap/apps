@@ -1,64 +1,35 @@
+// 쉼표 아이콘 PNG 생성. 원본은 public/icons 의 SVG 두 개이고, 그림을 바꿀 때는 SVG 만 고친 뒤 이 스크립트를 돌린다.
+// - icon-master.svg: 모서리를 깎지 않은 정사각형(iOS·Android 가 깎는다). 쉼표가 안전 영역(80%) 안이라 maskable 도 같은 그림.
+// - favicon-master.svg: 탭 크기용. 쉼표를 더 크게 두고 모서리를 둥글게 깎아 바깥은 투명.
+// PNG 를 다시 만들면 index.html 과 manifest.webmanifest 의 ?v= 값도 함께 올린다.
 import { chromium } from '@playwright/test';
-import { writeFileSync, mkdirSync } from 'fs';
-import { dirname, resolve } from 'path';
+import { readFileSync, writeFileSync } from 'fs';
+import { resolve } from 'path';
 
-const root = resolve(import.meta.dirname, '..');
-const pub = resolve(root, 'public');
-
-// 마스크 가능(maskable) 변형은 SVG 내부에서 안전 영역(80%)에 맞춰 축소
-function buildSVG({ maskable = false } = {}) {
-  const scale = maskable ? 0.78 : 1;
-  const off = (1024 - 1024 * scale) / 2;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-    <rect width="1024" height="1024" fill="#fdfdfd"/>
-    <g transform="translate(${off},${off}) scale(${scale})">
-      <text x="512" y="540" text-anchor="middle" dominant-baseline="central"
-            font-family="'Pretendard', 'Apple SD Gothic Neo', 'AppleGothic', system-ui, sans-serif"
-            font-weight="700" font-size="640" fill="#332f2b" letter-spacing="-12">투</text>
-      <circle cx="780" cy="244" r="34" fill="#d97757"/>
-    </g>
-  </svg>`;
-}
+const pub = resolve(import.meta.dirname, '..', 'public');
+const icon = readFileSync(resolve(pub, 'icons/icon-master.svg'), 'utf8');
+const favicon = readFileSync(resolve(pub, 'icons/favicon-master.svg'), 'utf8');
 
 const targets = [
-  { path: 'favicon-16.png',           size: 16,  maskable: false },
-  { path: 'favicon-32.png',           size: 32,  maskable: false },
-  { path: 'icons/icon-180.png',       size: 180, maskable: false },
-  { path: 'icons/icon-192.png',       size: 192, maskable: false },
-  { path: 'icons/icon-512.png',       size: 512, maskable: false },
-  { path: 'icons/icon-512-maskable.png', size: 512, maskable: true  },
+  { path: 'favicon-16.png', size: 16, svg: favicon },
+  { path: 'favicon-32.png', size: 32, svg: favicon },
+  { path: 'icons/icon-180.png', size: 180, svg: icon },
+  { path: 'icons/icon-192.png', size: 192, svg: icon },
+  { path: 'icons/icon-512.png', size: 512, svg: icon },
+  { path: 'icons/icon-512-maskable.png', size: 512, svg: icon },
 ];
 
 const browser = await chromium.launch();
 try {
-  for (const t of targets) {
-    const ctx = await browser.newContext({
-      viewport: { width: t.size, height: t.size },
-      deviceScaleFactor: 1,
-    });
-    const page = await ctx.newPage();
-    const svg = buildSVG({ maskable: t.maskable });
-    const html = `<!doctype html><html><head>
-      <link rel="preconnect" href="https://cdn.jsdelivr.net">
-      <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
-      <style>
-        html,body{margin:0;padding:0;background:transparent}
-        body{width:${t.size}px;height:${t.size}px;font-family:'Pretendard',sans-serif}
-        svg{display:block;width:${t.size}px;height:${t.size}px}
-      </style></head><body>${svg}</body></html>`;
-    await page.setContent(html, { waitUntil: 'networkidle' });
-    await page.evaluate(async () => {
-      if (document.fonts) {
-        await document.fonts.load('700 640px Pretendard');
-        await document.fonts.ready;
-      }
-    });
-    const buf = await page.screenshot({ type: 'png', omitBackground: false, clip: { x: 0, y: 0, width: t.size, height: t.size } });
-    const out = resolve(pub, t.path);
-    mkdirSync(dirname(out), { recursive: true });
-    writeFileSync(out, buf);
-    console.log(`wrote ${t.path} (${t.size}×${t.size}, maskable=${t.maskable}) — ${buf.length} bytes`);
-    await ctx.close();
+  for (const { path, size, svg } of targets) {
+    const page = await browser.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 1 });
+    await page.setContent(
+      `<!doctype html><style>html,body{margin:0;background:transparent}svg{display:block;width:${size}px;height:${size}px}</style>${svg}`,
+    );
+    const buf = await page.screenshot({ type: 'png', omitBackground: true });
+    writeFileSync(resolve(pub, path), buf);
+    console.log(`wrote ${path} (${size}×${size}) — ${buf.length} bytes`);
+    await page.close();
   }
 } finally {
   await browser.close();
