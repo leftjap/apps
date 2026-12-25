@@ -16,9 +16,11 @@ fail() { print -u2 "$1"; print -u2 -- "--- 요청 ---"; cat "$CALLS" >&2; print 
 # 암호화된 DB = SQLite 머리말이 없는 파일
 head -c 8192 /dev/urandom > "$MDB"
 
-# 맥에서 밀리를 쓴 구간: 오늘 09:00~10:00
+# 맥에서 밀리를 쓴 구간: 전날 23:50~오늘 00:30(자정 넘김) + 오늘 09:00~10:00
 sqlite3 "$KDB" <<'SQL'
 CREATE TABLE ZOBJECT (ZSTREAMNAME TEXT, ZVALUESTRING TEXT, ZSTARTDATE REAL, ZENDDATE REAL);
+INSERT INTO ZOBJECT VALUES ('/app/usage','kr.co.millie.MillieShelf',
+  strftime('%s','now','localtime','start of day','utc')-978307200-600, strftime('%s','now','localtime','start of day','utc')-978307200+1800);
 INSERT INTO ZOBJECT VALUES ('/app/usage','kr.co.millie.MillieShelf',
   strftime('%s','now','localtime','start of day','utc')-978307200+32400, strftime('%s','now','localtime','start of day','utc')-978307200+36000);
 SQL
@@ -53,6 +55,10 @@ close(33995)
 open_(34300, B(9), "멈췄다 훑은 책");  move(34301, A(1), 5)
 for i in range(11): move(34510+i, A(2+i), 6+i)
 close(34522)
+# 뷰어를 켜 둔 채 20분 방치했다가 돌아와 2쪽만 짧게(6초+6초) 넘긴 책 — 방치 시간이 span 에 들어가면 안 된다 (2026-12-25 교차 검증)
+open_(33150, B(15), "방치 후 짧게 넘긴 책"); move(33151, A(1), 10); move(34360, A(2), 11); move(34366, A(3), 12); close(34370)
+# 자정 전에 시작한 맥 세션으로 자정 뒤에 읽은 책 — start_ts < lo 여도 end_ts > lo 이면 포함해야 한다 (2026-12-25 교차 검증)
+open_(60, B(16), "자정 넘어 읽은 책"); move(61, A(1), 20); move(130, A(2), 21); move(210, A(3), 23); close(220)
 # 쪽수가 많은 책을 2초에 한 쪽씩 넘김 (실측 09-06: 244초에 167번) — 퍼센트가 정수라 속도로는 안 걸린다
 open_(35400, B(13), "빨리 넘긴 책")
 for i in range(45): move(35401+2*i, A(1+i), 10+i//5)
@@ -108,12 +114,13 @@ META=$(grep 'book_millie_books' "$CALLS" || true)
 grep -q '"읽은 책"' <<< "$BOOKS" || fail "실패한 전송을 다시 시도하지 않음"
 grep -q '숫자 위치 책' <<< "$BOOKS" || fail "위치가 숫자인 책의 독서를 놓침"
 grep -q '퍼센트가 튄 책' <<< "$BOOKS" || fail "연 직후 퍼센트가 튄 책의 독서를 놓침"
-for t in '빨리 넘긴 책' '멈췄다 훑은 책' '튀고 한 쪽 넘긴 책' '눌러만 본 책' '창만 키운 책' '훑은 책' '되돌아간 책' '다른 시간대 책' '줄이 섞인 책'; do
+grep -q '자정 넘어 읽은 책' <<< "$BOOKS" || fail "자정을 걸친 세션의 독서를 놓침"
+for t in '빨리 넘긴 책' '멈췄다 훑은 책' '방치 후 짧게 넘긴 책' '튀고 한 쪽 넘긴 책' '눌러만 본 책' '창만 키운 책' '훑은 책' '되돌아간 책' '다른 시간대 책' '줄이 섞인 책'; do
   ! grep -q "$t" <<< "$BOOKS$CUR" || fail "'$t' 을 독서로 저장함"
 done
 grep -q '퍼센트가 튄 책' <<< "$CUR" && grep -q '"read_percent":63' <<< "$CUR" || fail "현재 읽는 책이 마지막으로 읽은 책이 아님"
 grep -q '"읽은 책"' <<< "$META" && grep -q '0000000000000001.jpg' <<< "$META" || fail "새 책의 제목·표지가 카탈로그에 없음"
-[[ $(sqlite3 "$CAT" "SELECT COUNT(*) FROM usage_sessions;") -eq 1 ]] || fail "DB 를 못 읽어도 맥 사용 구간은 보관해야 한다"
+[[ $(sqlite3 "$CAT" "SELECT COUNT(*) FROM usage_sessions;") -eq 2 ]] || fail "DB 를 못 읽어도 맥 사용 구간은 보관해야 한다"
 ! grep -qiE 'error|not a database|no such table' "$TMPDIR/out.log" || fail "실행마다 오류가 로그에 쌓임"
 
 # ③ 바뀐 것이 없으면 보내지 않는다

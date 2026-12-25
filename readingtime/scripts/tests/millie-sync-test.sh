@@ -41,7 +41,7 @@ if [[ "$method" == "GET" ]]; then
   fi
 else
   print -r -- "${url}\t${prefer}\t${payload}" >> "$MILLIE_TEST_CALLS"
-  print -r -- '200'
+  print -r -- "${MILLIE_TEST_CODE:-200}"
 fi
 SH
 chmod +x "$BIN/curl"
@@ -69,5 +69,12 @@ done
 # 감소 차단은 PATCH URL 의 seconds=lt.N 이 한다 — 이게 빠지면 잘린 합계가 정본을 파괴한다
 grep -q 'seconds=lt.60' "$CALLS" || { print -u2 "감소 차단 조건(seconds=lt.N)이 PATCH 에 없음"; cat "$CALLS"; exit 1; }
 grep -q 'resolution=ignore-duplicates' "$CALLS" || { print -u2 "삽입이 신규일 전용(ignore-duplicates)이 아님"; cat "$CALLS"; exit 1; }
+
+# HTTP 실패 시 비정상 종료 코드를 반환해 launchd 가 실패를 감지할 수 있어야 한다 (2026-12-25 교차 검증)
+if PATH="$BIN:/usr/bin:/bin" MILLIE_ENV_FILE=/dev/null MILLIE_KDB="$KDB" \
+   MILLIE_SQL_ERR_LOG="$TMPDIR/sql-err.log" MILLIE_TEST_CALLS="$CALLS" MILLIE_TEST_CODE=500 \
+   SUPABASE_URL=https://example.invalid SUPABASE_SERVICE_ROLE_KEY=test "$SYNC" >/dev/null 2>&1; then
+  print -u2 "HTTP 500 인데 0 으로 종료함"; exit 1
+fi
 
 print "millie-sync-test: PASS"
