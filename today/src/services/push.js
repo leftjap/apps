@@ -138,6 +138,42 @@ export function mountBadgeClear(opts = {}) {
   return supported;
 }
 
+/**
+ * 앱 시작 시 기존 브라우저 구독을 서버에 조용히 재동기화 (D3).
+ * iOS 정책상 requestPermission 은 절대 호출하지 않는다: 이미 권한='granted' 이고
+ * getSubscription() 이 존재할 때만 upsert 한다(꺼 둔 사용자는 그대로 둠).
+ */
+export async function syncExistingPushSubscription(user, opts = {}) {
+  const sb = 'supabase' in opts ? opts.supabase : supabase;
+  if (!sb) return { ok: false, reason: 'no_supabase' };
+  if (!user?.id) return { ok: false, reason: 'no_user' };
+  const Notif =
+    opts.Notification || (typeof Notification !== 'undefined' ? Notification : null);
+  if (!Notif || Notif.permission !== 'granted') return { ok: false, reason: 'not_granted' };
+  const registration = await resolveRegistration(opts);
+  const subscription = registration?.pushManager
+    ? await registration.pushManager.getSubscription()
+    : null;
+  if (!subscription) return { ok: false, reason: 'no_subscription' };
+  const { endpoint, p256dh, auth } = serializeSubscription(subscription);
+  if (!endpoint || !p256dh || !auth) return { ok: false, reason: 'invalid_subscription' };
+  const { error } = await sb
+    .from('today_push_subscriptions')
+    .upsert({
+      user_id: user.id,
+      endpoint,
+      p256dh,
+      auth,
+      user_agent: opts.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : null),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'endpoint' });
+  if (error) {
+    console.warn('[push] 시작 시 구독 재등록 실패', error.message || error);
+    return { ok: false, reason: 'upsert_failed', error };
+  }
+  return { ok: true, endpoint };
+}
+
 /** 현재 구독 상태 — { supported, permission, subscribed }. */
 export async function getPushStatus(opts = {}) {
   const supported = opts.supported ?? isPushSupported();

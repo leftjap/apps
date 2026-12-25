@@ -1,44 +1,28 @@
 /**
- * 동기화 어댑터 (Wave 11.5.3.1 — Study 11.13.1 패턴 답습).
+ * Dexie ↔ Supabase 동기화.
  *
- * 책임 (1차 — 다운로드만):
- *  - Supabase → Dexie 단방향 다운로드 (pull).
- *  - entries 1 테이블 (Wave 11.5.3.1). expenses/comments/notifications 는 후행.
- *  - signOut 시 sync 플래그 리셋 (auth.registerOnSignOut 으로 main.js 에서 등록).
- *
- * Wave 11.5.3.2 추가:
- *  - 업로드 (pushEntry / queueUpload) — 800ms debounce, id 단위 큐
- *
- * 다음 Wave 보강:
- *  - 11.5.3.3: 충돌 해결 (updated_at 비교)
- *  - 11.5.4: Realtime 구독
- *  - 11.5.5: 오프라인 큐 + flush
- *  - 11.6: expenses 테이블 매핑 추가
- *  - 11.7: comments / notifications 매핑 추가
- *
- * 안전장치:
- *  - supabase 미설정 / db 없음 / user 없음 → no-op + 사유 반환.
- *  - pullAll 부분 실패 시 로컬 데이터 보존 (실패 결과만 보고).
- *  - pushEntry 실패 시 로컬 보존 + 콘솔 경고 (오프라인 큐는 11.5.5).
+ * 지키는 것:
+ *  1. 이 기기에서 고친 행(pending_sync=1)은 서버에 반영된 것을 확인할 때까지 받은 내용으로 덮어쓰지 않는다.
+ *  2. 올릴 때는 서버가 이 기기가 아는 버전(sync_meta.sync_base)일 때만 바꾼다. 다른 기기가 먼저 고쳤으면 합친 뒤 다시 올린다.
+ *  3. 같은 글의 본문을 두 기기가 따로 고쳤으면 밀려난 본문을 비공개 새 글로 남긴다 (규칙은 merge.js).
+ *  4. 동기화 메타(sync_base·sync_sent·local_rev)는 별도 스토어(sync_meta)에 두어 구 번들 탭의 PGRST204 를 막는다.
  */
 import { supabase } from '../services/supabase.js';
-import { listPendingEntries, setPendingSync } from './queries.js';
+import {
+  changesSince, isComplete, isOlder, mergeRow, nextStamp,
+  sameContent, sameInstant, sameVersionStamp, serverRow, syncMetaId,
+} from './merge.js';
+import { keepLostText } from './queries.js';
 
-/**
- * UUID v4 형식 검증 (Wave 11.6.11). Supabase 컬럼 = uuid 타입 →
- * 비-UUID id (devSeed fixture: tx-XX, entry-fixture-navi-X 등) push 시 22P02 mismatch.
- * 검증 실패 시 push skip + pending_sync=0 마킹 (무한 retry 차단).
- */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PERMANENT_PG_CODES = new Set(['23514', '22P02', 'PGRST204']);
+
+/** devSeed 예시 글의 id(entry-fixture-… 등)는 서버의 uuid 컬럼에 넣을 수 없다. */
 export function isValidUuid(id) {
   return typeof id === 'string' && UUID_RE.test(id);
 }
 
-/**
- * Error / PostgrestError → 사람 읽을 수 있는 string (별 wave hotfix 2026-04-30).
- * console.error/warn 의 객체 직접 출력 시 환경에 따라 `[object Object]` 로 보이는 문제 회피.
- * Supabase PostgrestError 는 `{ message, code, hint, details }` — message 우선 + code/hint 부가.
- */
+/** 오류 → 읽을 수 있는 문자열. 객체를 그대로 찍으면 `[object Object]` 로만 보이는 환경이 있다. */
 export function formatError(e) {
   if (e == null) return '(no error)';
   if (typeof e === 'string') return e;
@@ -51,894 +35,740 @@ export function formatError(e) {
   try { return JSON.stringify(e); } catch (_) { return String(e); }
 }
 
-/**
- * Dexie ↔ Supabase 단순 1:1 매핑 (Wave 11.5.3.1 — entries 만).
- * dexie 스토어 이름 = createTodayDB 의 키. supabase 테이블 = `today_` 접두사.
- *
- * filterColumn — Supabase 에서 사용자 필터 컬럼명 (지정 시 .eq(col, userId) 적용).
- *                null = RLS 가 알아서 본인 + partner.is_shared 처리 (entries / comments).
- *                expenses 는 partner 공유 없음 → owner_id 명시.
- */
-export const TABLE_MAP = Object.freeze([
-  // 2026-05-05 — entries filterColumn 제거. RLS 가 본인 + partner.is_shared 통과 (spec L278-282).
-  // owner_id eq 강제 시 partner 글이 client-side 에서 차단되어 navi 합집합 (spec L127-129) 무력화.
-  Object.freeze({ dexie: 'entries', supabase: 'today_entries', filterColumn: null }),
-  Object.freeze({ dexie: 'expenses', supabase: 'today_expenses', filterColumn: 'owner_id' }),
-  // 사용자 학습 룰 — 수동 카테고리 변경 시 자동 INSERT/UPDATE 후 supabase 에 sync,
-  // sms-card-ingest Edge Function 이 enrichByKind 에서 user-scope 룰 조회해 자동 적용.
-  // global 룰은 RLS 가 모두에게 노출, user 룰은 본인만 (RLS 정책으로 강제).
-  Object.freeze({ dexie: 'merchant_rules', supabase: 'today_merchant_rules', filterColumn: null }),
-  // Wave 11.7.2 — comments 는 본인 작성한 것 + (RLS 가) 본인 entries 에 달린 것 자동 노출.
-  // 단순 user_id 필터 없음 — Supabase 가 RLS 로 처리. select * 으로 충분.
-  Object.freeze({ dexie: 'comments', supabase: 'today_comments', filterColumn: null }),
-  // notifications 는 recipient_id 필터.
-  Object.freeze({ dexie: 'notifications', supabase: 'today_notifications', filterColumn: 'recipient_id' }),
-  // reactions (이모지 리액션) — RLS 가 본인 + 파트너 공유글 가시성 처리. replace: 하드삭제 반영 위해
-  // 콜드 pull 시 clear+refill(권위적). raw: is_shared/pinned 정규화 대상 아님.
-  Object.freeze({ dexie: 'reactions', supabase: 'today_reactions', filterColumn: null, replace: true, raw: true }),
-  // Wave 11.8 — 사용자별 매핑 (admin UI 편집 대상).
-  // user_id 필터 — 본인 매핑만. RLS 가 강제하지만 client-side 도 명시.
-  Object.freeze({ dexie: 'user_categories', supabase: 'today_user_categories', filterColumn: 'user_id' }),
-  Object.freeze({ dexie: 'user_brand_categories', supabase: 'today_user_brand_categories', filterColumn: 'user_id' }),
-  Object.freeze({ dexie: 'user_merchant_aliases', supabase: 'today_user_merchant_aliases', filterColumn: 'user_id' }),
-  // 글쓰기 시간 — 기기별 행. keepGreater: 로컬 seconds 가 더 크면(아직 못 올린 이 기기 행) 로컬 유지.
-  Object.freeze({ dexie: 'writing_time', supabase: 'today_writing_time', filterColumn: 'user_id', raw: true, keepGreater: true }),
-]);
+const isMine = (row, userId) => (row.owner_id ?? row.author_id) === userId;
 
-let _syncActive = false;
-
-/** 0/1 정규화 — Supabase boolean → Dexie indexable integer. */
-function normalizeRow(row) {
-  return {
-    ...row,
-    is_shared: row.is_shared ? 1 : 0,
-    pinned: row.pinned ? 1 : 0,
-  };
+function storesWithMeta(db, store) {
+  return db.sync_meta ? [store, db.sync_meta] : [store];
 }
 
 /**
- * 한 테이블 다운로드. Supabase 에서 사용자 필터로 select → Dexie bulkPut (id upsert).
- * Dexie 스키마에 없는 필드는 자동 무시되므로 변환 없이 normalize 후 put.
+ * Dexie 스토어 ↔ Supabase 표.
+ *  - filterColumn : 본인 행만 받을 때 쓰는 컬럼. null = RLS 가 본인 + 파트너 공유분을 가려 준다
+ *  - key          : 기본키
+ *  - live         : Realtime 으로 받는 이벤트
+ *  - versioned    : updated_at 이 버전인 표. 앱에 돌아왔을 때 바뀐 행만 받는다
+ *  - pushed       : 이 앱이 고쳐서 올리는 표 (pending_sync 색인이 있다)
+ *  - grows        : 줄어들지 않는 값. 더 작은 값은 옛것으로 본다
+ *  - prune        : 서버가 더는 주지 않을 때 이 기기에서도 지울 행
  */
-// Supabase REST default 가 1000-row truncation — pagination 으로 회피
-// (lesson `~/apps/lessons/supabase-select-default-1000-limit.md`).
-const PULL_PAGE_SIZE = 1000;
+export const TABLE_MAP = Object.freeze([
+  {
+    dexie: 'entries', supabase: 'today_entries', filterColumn: null, live: '*', versioned: true, pushed: true,
+    // 공유를 풀었거나 지운 파트너 글. 본인 글은 서버에 없다는 이유로 지우지 않는다.
+    prune: (row, userId) => !isMine(row, userId),
+  },
+  { dexie: 'expenses', supabase: 'today_expenses', filterColumn: 'owner_id', live: '*', versioned: true, pushed: true },
+  // 가맹점 분류 규칙 — 문자 수집 서버(sms-card-ingest)가 user 규칙을 읽어 새 문자에 적용한다.
+  { dexie: 'merchant_rules', supabase: 'today_merchant_rules', filterColumn: null, pushed: true },
+  { dexie: 'comments', supabase: 'today_comments', filterColumn: null, live: '*', versioned: true, pushed: true },
+  // 알림은 서버 트리거가 만든다. 앱은 read_at 만 고친다.
+  { dexie: 'notifications', supabase: 'today_notifications', filterColumn: 'recipient_id', live: 'INSERT', pushed: true },
+  { dexie: 'reactions', supabase: 'today_reactions', filterColumn: null, live: '*', pushed: true, prune: () => true },
+  // 사용자별 분류 설정 — 관리 화면이 서버에 먼저 쓴다.
+  { dexie: 'user_categories', supabase: 'today_user_categories', filterColumn: 'user_id', live: '*', key: ['user_id', 'id'] },
+  { dexie: 'user_brand_categories', supabase: 'today_user_brand_categories', filterColumn: 'user_id', live: '*', key: ['user_id', 'brand'] },
+  { dexie: 'user_merchant_aliases', supabase: 'today_user_merchant_aliases', filterColumn: 'user_id', live: '*', key: ['user_id', 'merchant_pattern'] },
+  // 글쓰기 시간 — 기기마다 하루 한 행. 초는 늘기만 한다.
+  {
+    dexie: 'writing_time', supabase: 'today_writing_time', filterColumn: 'user_id', live: '*', pushed: true,
+    key: ['user_id', 'day', 'device_id'], grows: 'seconds',
+  },
+].map((mapping) => Object.freeze({ key: ['id'], ...mapping })));
 
-export async function pullTable(mapping, db, userId) {
+function keyOf(mapping, row) {
+  return mapping.key.length === 1 ? row[mapping.key[0]] : mapping.key.map((column) => row[column]);
+}
+
+/** 서버 행 → Dexie 행. 색인할 수 있게 boolean 을 0/1 로 바꾼다. */
+function toLocal(mapping, row) {
+  const local = mapping.pushed ? { ...row, pending_sync: 0 } : { ...row };
+  if (mapping.dexie === 'entries') {
+    local.is_shared = row.is_shared ? 1 : 0;
+    local.pinned = row.pinned ? 1 : 0;
+  }
+  return local;
+}
+
+let _userId = null; // 동기화 중인 사용자. null = 멈춤
+let _onPulled = null;
+let _pulled = false; // 이번 실행에서 전체를 한 번 받았는가
+let _resyncing = null;
+let _subscribedOnce = false;
+
+/** 로그인이 살아 있는가. 만료되면 서버는 오류 대신 0행을 주므로, 받은 목록이나 지운 결과를 믿기 전에 확인한다. */
+async function signedIn(userId) {
+  if (!supabase?.auth?.getSession) return Boolean(userId);
+  const { data } = await supabase.auth.getSession();
+  return Boolean(userId) && data?.session?.user?.id === userId;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 받기
+// ═══════════════════════════════════════════════════════════════════════════
+
+const PULL_PAGE_SIZE = 1000; // Supabase REST 가 한 번에 주는 최대 행 수
+const IDS_PER_REQUEST = 100; // URL 길이 제한
+
+async function fetchAll(mapping, userId, columns) {
+  const rows = [];
+  for (;;) {
+    let query = supabase.from(mapping.supabase).select(columns);
+    if (mapping.filterColumn && query.eq) query = query.eq(mapping.filterColumn, userId);
+    if (query.order) {
+      for (const column of mapping.key) query = query.order(column);
+    }
+    const { data, error } = await query.range(rows.length, rows.length + PULL_PAGE_SIZE - 1);
+    if (error) throw error;
+    const chunk = data || [];
+    rows.push(...chunk);
+    if (chunk.length < PULL_PAGE_SIZE) return rows;
+  }
+}
+
+async function fetchByIds(mapping, ids) {
+  const rows = [];
+  for (let from = 0; from < ids.length; from += IDS_PER_REQUEST) {
+    const { data, error } = await supabase.from(mapping.supabase).select('*')
+      .in('id', ids.slice(from, from + IDS_PER_REQUEST));
+    if (error) throw error;
+    rows.push(...(data || []));
+  }
+  return rows;
+}
+
+async function fetchRow(mapping, id) {
+  const { data, error } = await supabase.from(mapping.supabase).select('*').eq('id', id).maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * 한 테이블 받기. changedOnly = 버전 목록을 견줘 바뀐 행만 받는다.
+ *
+ * 아직 올리지 못한 행과, 받는 사이 이 기기에서 바뀐 행은 그대로 둔다 (받은 내용이 더 옛것일 수 있다).
+ */
+export async function pullTable(mapping, db, userId, { changedOnly = false } = {}) {
   if (!supabase) return { table: mapping.dexie, status: 'skipped', reason: 'no_supabase' };
   if (!db) return { table: mapping.dexie, status: 'skipped', reason: 'no_db' };
   if (!userId) return { table: mapping.dexie, status: 'skipped', reason: 'no_user' };
+  const store = db[mapping.dexie];
+  if (!store) return { table: mapping.dexie, status: 'skipped', reason: 'no_store' };
+
+  const slot = (row) => String(keyOf(mapping, row));
+  const hasRealDexie = typeof db.transaction === 'function' && typeof store.toArray === 'function';
+
   try {
-    let from = 0;
-    let collected = [];
-    while (true) {
-      let query = supabase.from(mapping.supabase).select('*');
-      if (mapping.filterColumn) {
-        query = query.eq(mapping.filterColumn, userId);
+    if (!hasRealDexie) {
+      // 단위 테스트의 경량 mock store (bulkPut 만 제공) 호환.
+      const listed = await fetchAll(mapping, userId, '*');
+      if (listed.length) await store.bulkPut(listed.map((r) => toLocal(mapping, r)));
+      return { table: mapping.dexie, status: 'ok', count: listed.length };
+    }
+
+    const readLocals = async () => new Map((await store.toArray()).map((row) => [slot(row), row]));
+    const before = await readLocals();
+    const byVersion = changedOnly && mapping.versioned;
+    const listed = await fetchAll(mapping, userId, byVersion ? 'id,updated_at' : '*');
+    const rows = byVersion
+      ? await fetchByIds(
+          mapping,
+          listed.filter(({ id, updated_at }) => !sameVersionStamp(before.get(id)?.updated_at, updated_at))
+            .map(({ id }) => id),
+        )
+      : listed;
+
+    // prune 은 받기 전·후 세션이 모두 살아 있고, entries 전체가 빈 응답이 아닐 때만 수행 (F6).
+    const canPrune = Boolean(mapping.prune)
+      && !(mapping.dexie === 'entries' && listed.length === 0)
+      && (await signedIn(userId));
+
+    const prunedPartnerEntryIds = [];
+    const txStores = canPrune && mapping.dexie === 'entries'
+      ? [store, db.comments, db.reactions].filter(Boolean)
+      : [store];
+
+    await db.transaction('rw', txStores, async () => {
+      const locals = await readLocals();
+      const untouched = (key) => {
+        const [old, now] = [before.get(key), locals.get(key)];
+        if (old?.pending_sync || now?.pending_sync) return false;
+        if (!old !== !now) return false;
+        if (old?.updated_at !== now?.updated_at) return false;
+        if (mapping.dexie === 'notifications' && old?.read_at !== now?.read_at) return false;
+        return true;
+      };
+      const writes = [];
+      for (const row of rows) {
+        const key = slot(row);
+        const local = locals.get(key);
+        if (!untouched(key)) continue;
+        if (mapping.grows && local?.[mapping.grows] > row[mapping.grows]) continue;
+        // 알림: 이 기기에서 이미 읽은 항목을 서버의 옛 미읽음 상태로 되돌리지 않는다.
+        if (mapping.dexie === 'notifications' && local?.read_at && !row.read_at) continue;
+        // 서버보다 새로운데 올릴 표시가 없다 = 옛 버전 앱이 올리기 전에 닫혔다. 덮어쓰지 말고 올릴 대상으로 바꾼다.
+        if (mapping.versioned && local && isOlder(row.updated_at, local.updated_at)) {
+          if (isMine(row, userId)) writes.push({ ...local, pending_sync: 1 });
+          continue;
+        }
+        writes.push(toLocal(mapping, row));
       }
-      query = query.range(from, from + PULL_PAGE_SIZE - 1);
-      const { data, error } = await query;
-      if (error) {
-        console.error(`[sync] pullTable ${mapping.supabase} 실패:`, formatError(error));
-        return { table: mapping.dexie, status: 'error', error };
+      if (writes.length) await store.bulkPut(writes);
+
+      if (canPrune) {
+        const alive = new Set(listed.map(slot));
+        const toDelete = [...locals.values()]
+          .filter((row) => !alive.has(slot(row)) && untouched(slot(row)) && mapping.prune(row, userId));
+        if (toDelete.length) {
+          await store.bulkDelete(toDelete.map((row) => keyOf(mapping, row)));
+          if (mapping.dexie === 'entries') {
+            for (const row of toDelete) prunedPartnerEntryIds.push(row.id);
+            if (db.comments) {
+              const orphanedComments = await db.comments.where('entry_id').anyOf(prunedPartnerEntryIds).toArray();
+              const commentIds = orphanedComments.filter((c) => !c.pending_sync).map((c) => c.id);
+              if (commentIds.length) await db.comments.bulkDelete(commentIds);
+              if (db.reactions && commentIds.length) {
+                const cReacts = await db.reactions.where('comment_id').anyOf(commentIds).toArray();
+                const cReactIds = cReacts.filter((r) => !r.pending_sync).map((r) => r.id);
+                if (cReactIds.length) await db.reactions.bulkDelete(cReactIds);
+              }
+            }
+            if (db.reactions) {
+              const eReacts = await db.reactions.where('entry_id').anyOf(prunedPartnerEntryIds).toArray();
+              const eReactIds = eReacts.filter((r) => !r.pending_sync).map((r) => r.id);
+              if (eReactIds.length) await db.reactions.bulkDelete(eReactIds);
+            }
+          }
+        }
       }
-      const page = data || [];
-      collected = collected.concat(page);
-      if (page.length < PULL_PAGE_SIZE) break;
-      from += PULL_PAGE_SIZE;
+    });
+
+    // 공유 해제·삭제된 파트너 글이 화면에 열려 있으면 닫히도록 알린다.
+    for (const id of prunedPartnerEntryIds) {
+      announce({ table: 'today_entries', eventType: 'DELETE', old: { id }, applied: true });
     }
-    const store = db[mapping.dexie];
-    if (!store?.bulkPut) {
-      return { table: mapping.dexie, status: 'error', reason: 'no_store' };
-    }
-    // replace: 하드삭제(리액션 토글 오프)를 콜드 pull 에 반영 — clear 후 refill(빈 결과여도 clear).
-    if (mapping.replace && typeof store.clear === 'function') {
-      await store.clear();
-    }
-    if (collected.length === 0) {
-      return { table: mapping.dexie, status: 'empty', count: 0 };
-    }
-    // raw: is_shared/pinned 없는 테이블(reactions)은 정규화 스킵 + pending_sync 초기화.
-    const rows = mapping.raw
-      ? collected.map((r) => ({ ...r, pending_sync: 0 }))
-      : collected.map(normalizeRow);
-    if (mapping.keepGreater) await putWritingTimeKeepGreater(store, rows);
-    else await store.bulkPut(rows);
-    return { table: mapping.dexie, status: 'ok', count: collected.length };
+    return { table: mapping.dexie, status: 'ok', count: rows.length };
   } catch (e) {
-    console.error(`[sync] pullTable ${mapping.supabase} 예외:`, formatError(e));
+    console.warn(`[sync] ${mapping.supabase} 받기 실패:`, formatError(e));
     return { table: mapping.dexie, status: 'error', error: e };
   }
 }
 
-function writingTimeKey(r) {
-  return [r.user_id, r.day, r.device_id];
-}
-
-/** writing_time 받기 — 로컬 seconds 가 더 큰 행은 건너뛰고 나머지만 put (pull·realtime 공용). */
-async function putWritingTimeKeepGreater(store, rows) {
-  await store.db.transaction('rw', store, async () => {
-    const locals = await store.bulkGet(rows.map(writingTimeKey));
-    const fresh = rows.filter((r, i) => !(locals[i] && locals[i].seconds > r.seconds));
-    if (fresh.length) await store.bulkPut(fresh);
-  });
-}
-
-/**
- * TABLE_MAP 전부 동시 다운로드.
- * 부분 실패 시 로컬 데이터 보존 (Promise.all + 실패 카운트).
- */
-export async function pullAll(db, userId) {
+/** 모든 테이블 받기. 일부가 실패해도 나머지는 반영한다. */
+export async function pullAll(db, userId, options) {
   if (!supabase) return { ok: false, reason: 'no_supabase', results: [], failed: 0 };
   if (!db || !userId) return { ok: false, reason: 'preconditions', results: [], failed: 0 };
-  const results = await Promise.all(TABLE_MAP.map((m) => pullTable(m, db, userId)));
+  if (!(await signedIn(userId))) return { ok: false, reason: 'no_session', results: [], failed: 0 };
+  const results = await Promise.all(TABLE_MAP.map((m) => pullTable(m, db, userId, options)));
   const failed = results.filter((r) => r.status === 'error').length;
   return { ok: failed === 0, results, failed };
 }
 
 /**
- * 동기화 시작. main.js 부트스트랩 + onAuthStateChange SIGNED_IN 양쪽에서 호출.
- * 1차 (Wave 11.5.3.1) 는 1회 다운로드만. 중복 호출 방지.
+ * 옛 버전 앱에서 새 글을 저장하자마자 앱이 닫히면, 그 글은 올리지 못했다는 표시도 없이 이 기기에만 남았다.
+ * 전체를 받은 뒤에도 이 기기에서 만든 모양 그대로면 (서버가 준 행에는 pending_sync 가 있다) 올릴 대상으로 바꾼다.
  */
-export async function startSync(user) {
-  if (!user?.id) return { ok: false, reason: 'no_user' };
-  const db = globalThis.todayDB;
-  if (!db) {
-    console.warn('[sync] globalThis.todayDB 없음 — startSync 무시');
-    return { ok: false, reason: 'no_db' };
+async function rescueUnsentEntries(db, userId) {
+  if (typeof db.transaction !== 'function' || !db.entries?.filter) return;
+  await db.transaction('rw', storesWithMeta(db, db.entries), async () => {
+    const rescued = await db.entries
+      .filter((row) => row.pending_sync === undefined && isMine(row, userId))
+      .toArray();
+    for (const row of rescued) {
+      await db.entries.update(row.id, { pending_sync: 1 });
+      if (db.sync_meta) {
+        const metaKey = syncMetaId('entries', row.id);
+        const cur = await db.sync_meta.get(metaKey);
+        if (!cur) {
+          await db.sync_meta.put({ id: metaKey, sync_base: null, sync_sent: [], local_rev: 1 });
+        }
+      }
+    }
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 올리기
+// ═══════════════════════════════════════════════════════════════════════════
+
+export const UPLOAD_DEBOUNCE_MS = 800;
+const MAX_REBASES = 4;
+const MAX_SENT = 20;
+
+const _timers = new Map(); // `${table}:${key}` → { timer, send }
+const _running = new Map(); // `${table}:${key}` → 진행 중인 업로드
+
+/** 고친 행을 잠시 뒤 올린다. 잇단 수정은 마지막 내용 한 번만 보낸다. */
+export function queueUpload(table, key, db = globalThis.todayDB) {
+  if (!key) return;
+  const slot = `${table}:${key}`;
+  const send = () => {
+    _timers.delete(slot);
+    return upload(table, key, db);
+  };
+  clearTimeout(_timers.get(slot)?.timer);
+  _timers.set(slot, { timer: setTimeout(send, UPLOAD_DEBOUNCE_MS), send });
+}
+
+/** 기다리던 업로드를 지금 보낸다 — 앱이 뒤로 가거나 닫힐 때. */
+export function flushUploads() {
+  const waiting = [..._timers.values()];
+  clearUploadTimers();
+  return Promise.all(waiting.map(({ send }) => send()));
+}
+
+function clearUploadTimers() {
+  for (const { timer } of _timers.values()) clearTimeout(timer);
+  _timers.clear();
+}
+
+async function pendingKeysOf(db, mapping) {
+  const store = db[mapping.dexie];
+  if (!store) return [];
+  try {
+    if (store.where && mapping.pushed) {
+      return await store.where('pending_sync').equals(1).primaryKeys();
+    }
+  } catch (_) {
+    // v9 구 스키마의 notifications 등 색인이 없는 경우 filter 로 fallback
   }
-  if (_syncActive) {
-    return { ok: true, reason: 'already_active' };
+  if (store.filter) {
+    return await store.filter((row) => row.pending_sync === 1).primaryKeys();
   }
-  _syncActive = true;
-  const result = await pullAll(db, user.id);
-  if (!result.ok) {
-    console.warn('[sync] pullAll 부분 실패:', JSON.stringify(result));
-  }
-  // Realtime 구독 (Wave 11.5.4) — 초기 다운로드 후 구독 시작
-  startRealtime();
-  // 오프라인 큐 flush (Wave 11.5.5 + 11.6.2 + 11.7.2)
-  flushPendingFromDexie().catch((e) => console.warn('[sync] flushPendingFromDexie 실패:', formatError(e)));
-  flushPendingExpensesFromDexie().catch((e) =>
-    console.warn('[sync] flushPendingExpensesFromDexie 실패:', formatError(e)),
+  return [];
+}
+
+/** 올리지 못하고 남은 행을 의존 순서(entries → comments → reactions → 나머지)로 올린다. */
+export async function flushPending(db = globalThis.todayDB) {
+  if (!supabase || !db) return [];
+  const results = [];
+  const flushOneTable = async (dexieName) => {
+    const mapping = TABLE_MAP.find((m) => m.dexie === dexieName);
+    if (!mapping) return [];
+    const keys = await pendingKeysOf(db, mapping);
+    return Promise.all(keys.map((key) => upload(dexieName, key, db)));
+  };
+  // 1) entries 먼저 (신규 글·공유 전환이 완료돼야 댓글·반응 RLS 를 통과)
+  results.push(...(await flushOneTable('entries')));
+  // 2) comments 다음 (신규 댓글이 완료돼야 댓글 반응 RLS 를 통과)
+  results.push(...(await flushOneTable('comments')));
+  // 3) reactions 다음
+  results.push(...(await flushOneTable('reactions')));
+  // 4) 나머지 테이블은 독립적이므로 병렬
+  const rest = ['expenses', 'merchant_rules', 'writing_time', 'notifications'];
+  const restResults = await Promise.all(rest.map((name) => flushOneTable(name)));
+  for (const chunk of restResults) results.push(...chunk);
+  return results;
+}
+
+/**
+ * 한 행을 지금 올린다. 같은 행은 한 번에 하나씩 올린다.
+ * 실패하면 행이 pending 으로 남고, 일시 오류일 때만 간격을 늘려 가며 다시 시도한다.
+ * @returns {{ key, status: 'ok'|'skipped'|'error', reason?, permanent?, error? }}
+ */
+export async function upload(table, key, db = globalThis.todayDB) {
+  if (!supabase) return { key, status: 'skipped', reason: 'no_supabase' };
+  if (!db) return { key, status: 'skipped', reason: 'no_db' };
+  const slot = `${table}:${key}`;
+  while (_running.has(slot)) await _running.get(slot);
+  const mapping = TABLE_MAP.find((m) => m.dexie === table);
+  if (!mapping || !SENDERS[table]) return { key, status: 'skipped', reason: 'unknown_table' };
+  const run = sendRow(mapping, db, key).then(
+    (reason) => ({ key, status: 'ok', ...(reason && { reason }) }),
+    (error) => {
+      const permanent = Boolean(error?.code && PERMANENT_PG_CODES.has(error.code));
+      console.warn(`[sync] ${mapping.supabase} 올리기 실패${permanent ? ' (영구)' : ''}:`, formatError(error));
+      if (!permanent) scheduleRetry();
+      return { key, status: 'error', permanent, error };
+    },
   );
-  flushPendingCommentsFromDexie().catch((e) =>
-    console.warn('[sync] flushPendingCommentsFromDexie 실패:', formatError(e)),
-  );
-  flushPendingReactionsFromDexie().catch((e) =>
-    console.warn('[sync] flushPendingReactionsFromDexie 실패:', formatError(e)),
-  );
-  flushPendingWritingTimeFromDexie().catch((e) =>
-    console.warn('[sync] flushPendingWritingTimeFromDexie 실패:', formatError(e)),
-  );
+  _running.set(slot, run);
+  const result = await run;
+  _running.delete(slot);
   return result;
 }
 
-/**
- * 동기화 정리. auth.registerOnSignOut 으로 main.js 가 등록.
- * 플래그 리셋 + pending upload timer 클리어.
- */
-export function stopSync() {
-  _syncActive = false;
-  for (const t of _uploadTimers.values()) clearTimeout(t);
-  _uploadTimers.clear();
-  for (const t of _expenseUploadTimers.values()) clearTimeout(t);
-  _expenseUploadTimers.clear();
-  for (const t of _commentUploadTimers.values()) clearTimeout(t);
-  _commentUploadTimers.clear();
-  for (const t of _notifUploadTimers.values()) clearTimeout(t);
-  _notifUploadTimers.clear();
-  for (const t of _reactionUploadTimers.values()) clearTimeout(t);
-  _reactionUploadTimers.clear();
-  for (const t of _writingTimeUploadTimers.values()) clearTimeout(t);
-  _writingTimeUploadTimers.clear();
-  // Realtime 도 함께 종료 (Wave 11.5.4)
-  stopRealtime();
-}
-
-export function isSyncActive() {
-  return _syncActive;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 업로드 (Wave 11.5.3.2) — Dexie 변경 → Supabase upsert
-// ═══════════════════════════════════════════════════════════════════════════
-
-const UPLOAD_DEBOUNCE_MS = 800;
-/** id → debounce timer 매핑. id 별 마지막 변경만 push. */
-const _uploadTimers = new Map();
-/** id → 마지막 push 결과 (테스트·디버그용). */
-const _lastUploadResult = new Map();
-
-/** Dexie row → Supabase row. 0/1 → boolean 역정규화. */
-function denormalizeRow(row) {
-  const out = { ...row };
-  if ('is_shared' in out) out.is_shared = Boolean(out.is_shared);
-  if ('pinned' in out) out.pinned = Boolean(out.pinned);
-  // pending_sync 는 Dexie 전용 메타. Supabase 에 보내지 않음.
-  delete out.pending_sync;
-  return out;
-}
-
-/**
- * 단일 entry id 즉시 push (Dexie → Supabase upsert).
- * RLS 가 owner_id != auth.uid() 인 row 의 write 를 막음 — 안전.
- *
- * Wave 11.5.5: 성공 시 pending_sync=0, 실패 시 pending_sync=1 마킹.
- */
-export async function pushEntry(id) {
-  if (!supabase) {
-    // 미설정 환경 — Dexie 만 사용. pending 마킹 하지 않음 (영구 미설정 상태에서 무한 큐 방지)
-    return { id, status: 'skipped', reason: 'no_supabase' };
+/** @returns 평소와 다르게 끝났으면 그 까닭. 올리지 못했으면 던진다. */
+async function sendRow(mapping, db, key) {
+  const store = db[mapping.dexie];
+  const row = await store.get(key);
+  if (!row?.pending_sync) return 'nothing_to_send';
+  if ([row.id, row.entry_id, row.comment_id].some((id) => id != null && !isValidUuid(id))) {
+    await store.update(key, { pending_sync: 0 });
+    if (db.sync_meta) await db.sync_meta.delete(syncMetaId(mapping.dexie, key));
+    return 'non_uuid_local_only';
   }
-  const db = globalThis.todayDB;
-  if (!db) return { id, status: 'skipped', reason: 'no_db' };
-  const row = await db.entries.get(id);
-  if (!row) return { id, status: 'skipped', reason: 'not_found' };
-  // Wave 11.6.11 — 비-UUID id (devSeed fixture: entry-fixture-navi-X 등) push 시 Supabase 22P02. skip + pending_sync=0.
-  if (!isValidUuid(id)) {
-    try { await setPendingSync(id, 0); } catch (_) { /* 무시 */ }
-    return { id, status: 'skipped', reason: 'non_uuid_local_only' };
-  }
+  if (!(await signedIn(_userId))) throw new Error('로그인이 확인되지 않아 올리지 않음');
+  await sendParents(db, row);
   try {
-    const { error } = await supabase
-      .from('today_entries')
-      .upsert(denormalizeRow(row), { onConflict: 'id' });
-    if (error) {
-      console.error('[sync] pushEntry 실패:', formatError(error));
-      // Wave 11.5.5 — 오프라인/RLS/네트워크 실패 시 pending 마킹
-      try { await setPendingSync(id, 1); } catch (e) { /* DB 미초기화 등 무시 */ }
-      const result = { id, status: 'error', error };
-      _lastUploadResult.set(id, result);
-      return result;
+    return await SENDERS[mapping.dexie](mapping, db, key);
+  } catch (error) {
+    if (error?.code !== '42501' || mapping.dexie !== 'comments') throw error;
+    // 부모 글이 아직 서버에 올라가지 않은 상태이거나 세션이 끊겼으면 버리지 않고 대기 유지.
+    const parent = row.entry_id ? await db.entries?.get(row.entry_id) : null;
+    if (parent?.pending_sync || !(await signedIn(_userId))) throw error;
+    // 글이 지워졌거나 공유가 풀려 서버가 받지 않는 댓글. 다시 보내도 같으므로 이 기기에만 남긴다.
+    await store.update(key, { pending_sync: 0 });
+    if (db.sync_meta) await db.sync_meta.delete(syncMetaId('comments', key));
+    return 'refused';
+  }
+}
+
+/** 댓글·반응은 달린 글·댓글이 서버에 반영돼 있어야 받아 준다 (신규 또는 공유 전환 포함). */
+async function sendParents(db, row) {
+  for (const [table, id] of [['entries', row.entry_id], ['comments', row.comment_id]]) {
+    const parent = id && await db[table]?.get(id);
+    if (parent?.pending_sync) await uploadOrThrow(table, id, db);
+  }
+}
+
+async function uploadOrThrow(table, key, db) {
+  const { status, error } = await upload(table, key, db);
+  if (status === 'error') throw error;
+}
+
+/** updated_at 으로 버전을 가리는 행 (글·가계부·댓글). */
+async function sendVersioned(mapping, db, id) {
+  const store = db[mapping.dexie];
+  if (mapping.dexie === 'entries') await sendKeptCopies(db, id);
+  let onServer = true;
+  for (let attempt = 0; attempt < MAX_REBASES; attempt += 1) {
+    const taken = await takeForUpload(mapping.dexie, db, id);
+    if (!taken) return null;
+    const written = await writeVersion(mapping, taken.row, taken.meta, onServer);
+    if (written.ok) {
+      await settle(mapping, db, taken.row, taken.meta, written.serverUpdatedAt);
+      return null;
     }
-    // 성공 — pending 해제
-    try { await setPendingSync(id, 0); } catch (e) { /* 무시 */ }
-    const result = { id, status: 'ok' };
-    _lastUploadResult.set(id, result);
-    return result;
-  } catch (e) {
-    console.error('[sync] pushEntry 예외:', formatError(e));
-    try { await setPendingSync(id, 1); } catch (_) { /* 무시 */ }
-    const result = { id, status: 'error', error: e };
-    _lastUploadResult.set(id, result);
-    return result;
+    const remote = await fetchRow(mapping, id);
+    onServer = Boolean(remote);
+    if (!remote) {
+      if (!(await isSameMessage(mapping, taken.row))) continue;
+      await db.transaction('rw', storesWithMeta(db, store), async () => {
+        await store.delete(id);
+        if (db.sync_meta) await db.sync_meta.delete(syncMetaId(mapping.dexie, id));
+      });
+      return 'duplicate';
+    }
+    if (!isMine(remote, _userId)) {
+      await db.transaction('rw', storesWithMeta(db, store), async () => {
+        await store.put(toLocal(mapping, remote));
+        if (db.sync_meta) await db.sync_meta.delete(syncMetaId(mapping.dexie, id));
+      });
+      return 'not_mine';
+    }
+    await rebase(mapping, db, id, remote);
   }
+  throw new Error(`다른 기기의 수정과 계속 겹쳐 올리지 못함 (${id})`);
 }
 
-/**
- * id 별 800ms debounce 큐. 빠른 연속 변경은 마지막 1회만 push.
- * queries.js 의 createEntry/updateEntry 가 호출.
- */
-export function queueUpload(id) {
-  if (!id) return;
-  const existing = _uploadTimers.get(id);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(() => {
-    _uploadTimers.delete(id);
-    pushEntry(id);
-  }, UPLOAD_DEBOUNCE_MS);
-  _uploadTimers.set(id, t);
+/** 밀려난 본문의 사본부터 올린다. 원래 글을 덮어쓴 뒤에 사본을 잃는 일이 없게 한다. */
+async function sendKeptCopies(db, id) {
+  const copies = await db.entries.where('pending_sync').equals(1)
+    .filter((row) => row.meta?.conflict_of === id).primaryKeys();
+  for (const copy of copies) await uploadOrThrow('entries', copy, db);
 }
 
-/** 모든 pending push 즉시 flush (signOut · 페이지 unload 대비). */
-export async function flushPendingUploads() {
-  const ids = [...new Set(_uploadTimers.keys())];
-  for (const id of ids) {
-    const t = _uploadTimers.get(id);
-    if (t) clearTimeout(t);
-    _uploadTimers.delete(id);
+/** 보낼 내용과 sync_meta 를 꺼낸다. 응답을 받지 못해도 나중에 알아볼 수 있게 보내기 전에 버전을 적어 둔다. */
+function takeForUpload(table, db, id) {
+  const store = db[table];
+  const metaKey = syncMetaId(table, id);
+  return db.transaction('rw', storesWithMeta(db, store), async () => {
+    const row = await store.get(id);
+    if (!row?.pending_sync) return null;
+    let meta = db.sync_meta ? await db.sync_meta.get(metaKey) : null;
+    if (!meta) {
+      // 옛 버전 앱이 남긴 행 또는 테스트에서 직접 put 한 행.
+      meta = {
+        id: metaKey,
+        sync_base: 'sync_base' in row ? row.sync_base : undefined,
+        sync_sent: Array.isArray(row.sync_sent) ? [...row.sync_sent] : [],
+        local_rev: 0,
+      };
+    }
+    const sent = meta.sync_sent ?? [];
+    if (!sent.includes(row.updated_at)) {
+      meta = { ...meta, sync_sent: [...sent, row.updated_at].slice(-MAX_SENT) };
+      if (db.sync_meta) await db.sync_meta.put(meta);
+    }
+    return { row, meta };
+  });
+}
+
+/** @returns {{ ok: boolean, serverUpdatedAt?: string }} */
+async function writeVersion(mapping, row, meta, onServer) {
+  const table = supabase.from(mapping.supabase);
+  if (onServer && meta.sync_base === undefined) return { ok: false }; // 기준 버전을 모른다 — 서버 내용부터 견준다
+  if (onServer && meta.sync_base) {
+    const { data, error } = await table.update(changesSince(mapping.dexie, meta.sync_base, row))
+      .eq('id', row.id).eq('updated_at', meta.sync_base.updated_at).select('id,updated_at');
+    if (error) throw error;
+    if (!data || data.length !== 1) return { ok: false };
+    return { ok: true, serverUpdatedAt: data[0].updated_at || row.updated_at };
   }
-  const results = await Promise.all(ids.map((id) => pushEntry(id)));
-  return { count: ids.length, results };
+  const { error } = await table.insert(serverRow(mapping.dexie, row));
+  if (error && error.code !== '23505') throw error;
+  if (error) return { ok: false };
+  return { ok: true, serverUpdatedAt: row.updated_at };
 }
 
-/**
- * Dexie 의 pending_sync=1 entries 를 모두 재push (Wave 11.5.5).
- * online 이벤트 시 + startSync 시점에 1회 호출.
- */
-export async function flushPendingFromDexie() {
-  if (!supabase) return { count: 0, reason: 'no_supabase', results: [] };
-  const db = globalThis.todayDB;
-  if (!db) return { count: 0, reason: 'no_db', results: [] };
-  let pending;
-  try {
-    pending = await listPendingEntries();
-  } catch (e) {
-    return { count: 0, reason: 'list_failed', error: e, results: [] };
-  }
-  if (!pending.length) return { count: 0, results: [] };
-  const results = await Promise.all(pending.map((p) => pushEntry(p.id)));
-  const recovered = results.filter((r) => r.status === 'ok').length;
-  if (recovered > 0) {
-    console.info(`[sync] flushPendingFromDexie — ${recovered}/${pending.length} 복구`);
-  }
-  return { count: pending.length, recovered, results };
-}
-
-/** 테스트용 — 내부 debounce timer 모두 클리어 (push 없이). */
-export function _clearUploadTimers() {
-  for (const t of _uploadTimers.values()) clearTimeout(t);
-  _uploadTimers.clear();
-}
-
-/** 테스트용 — id 의 마지막 upload 결과 조회. */
-export function _getLastUploadResult(id) {
-  return _lastUploadResult.get(id);
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// expenses 업로드 (Wave 11.6.2) — entries 와 동일 패턴
-// ───────────────────────────────────────────────────────────────────────────
-
-const _expenseUploadTimers = new Map();
-
-/** 단일 expense id 즉시 push. */
-export async function pushExpense(id) {
-  if (!supabase) return { id, status: 'skipped', reason: 'no_supabase' };
-  const db = globalThis.todayDB;
-  if (!db) return { id, status: 'skipped', reason: 'no_db' };
-  const row = await db.expenses.get(id);
-  if (!row) return { id, status: 'skipped', reason: 'not_found' };
-  // Wave 11.6.11 — 비-UUID id (devSeed fixture: tx-XX 등) push 시 22P02. skip + pending_sync=0.
-  if (!isValidUuid(id)) {
-    try { await db.expenses.put({ ...row, pending_sync: 0 }); } catch (_) { /* 무시 */ }
-    return { id, status: 'skipped', reason: 'non_uuid_local_only' };
-  }
-  try {
-    const payload = { ...row };
-    delete payload.pending_sync;
-    // 2026-05-12 — normalizeRow 가 모든 store 에 무차별 추가하는 entries 전용 필드 정제.
-    // today_expenses 테이블엔 is_shared/pinned 컬럼이 없어서 포함 시 PGRST204 (schema cache).
-    // 결과: 모든 expense update 가 Supabase 까지 도달 못 하고 Dexie 만 변경되어
-    // 새로고침 시 pullTable 이 옛 Supabase 데이터로 덮어쓰는 silent revert 발생.
-    delete payload.is_shared;
-    delete payload.pinned;
-    // Server-owned ingest evidence must survive an edit made from an older
-    // offline copy. CAS also prevents a simultaneous alert claim being erased.
-    let error = null;
-    let saved = false;
-    for (let attempt = 0; attempt < 3 && !saved; attempt++) {
-      const { data: current, error: readError } = await supabase.from('today_expenses')
-        .select('id,meta').eq('id', id).eq('owner_id', row.owner_id).maybeSingle();
-      if (readError) { error = readError; break; }
-      if (!current) {
-        const result = await supabase.from('today_expenses').insert(payload);
-        if (result.error?.code === '23505') continue;
-        error = result.error;
-        saved = !error;
-        break;
+/** 서버에 반영된 버전을 확정한다. local_rev 로 비교해 보내는 사이 더 고쳤으면 그 수정만 남긴다. */
+async function settle(mapping, db, sentRow, sentMeta, serverUpdatedAt) {
+  const store = db[mapping.dexie];
+  const metaKey = syncMetaId(mapping.dexie, sentRow.id);
+  await db.transaction('rw', storesWithMeta(db, store), async () => {
+    const row = await store.get(sentRow.id);
+    if (!row?.pending_sync) return;
+    const curMeta = db.sync_meta ? await db.sync_meta.get(metaKey) : null;
+    const sameRev = curMeta
+      ? curMeta.local_rev === sentMeta.local_rev
+      : row.updated_at === sentRow.updated_at;
+    if (sameRev) {
+      await store.update(row.id, { pending_sync: 0 });
+      if (db.sync_meta) await db.sync_meta.delete(metaKey);
+    } else {
+      const nextBase = { ...serverRow(mapping.dexie, sentRow), updated_at: serverUpdatedAt || sentRow.updated_at };
+      if (db.sync_meta) {
+        await db.sync_meta.put({
+          id: metaKey,
+          sync_base: nextBase,
+          sync_sent: [],
+          local_rev: curMeta?.local_rev ?? (sentMeta.local_rev + 1),
+        });
       }
-      const before = current.meta || {};
-      payload.meta = { ...(row.meta || {}), ...before };
-      const result = await supabase.from('today_expenses').update(payload)
-        .eq('id', id).eq('owner_id', row.owner_id)
-        .eq('meta', JSON.stringify(before)).select('id');
-      if (result.error) { error = result.error; break; }
-      saved = result.data?.length === 1;
+      queueUpload(mapping.dexie, row.id, db);
     }
-    if (!saved && !error) error = new Error('Expense changed during upload; retry pending');
-    if (error) {
-      console.error('[sync] pushExpense 실패:', formatError(error));
-      try {
-        await db.expenses.put({ ...row, pending_sync: 1 });
-      } catch (_) { /* 무시 */ }
-      return { id, status: 'error', error };
-    }
-    try {
-      await db.expenses.put({ ...row, meta: payload.meta, pending_sync: 0 });
-    } catch (_) { /* 무시 */ }
-    return { id, status: 'ok' };
-  } catch (e) {
-    console.error('[sync] pushExpense 예외:', formatError(e));
-    try {
-      await db.expenses.put({ ...row, pending_sync: 1 });
-    } catch (_) { /* 무시 */ }
-    return { id, status: 'error', error: e };
-  }
+  });
 }
 
-/** id 별 800ms debounce 큐 (expenses 전용). */
-export function queueUploadExpense(id) {
-  if (!id) return;
-  const existing = _expenseUploadTimers.get(id);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(() => {
-    _expenseUploadTimers.delete(id);
-    pushExpense(id);
-  }, UPLOAD_DEBOUNCE_MS);
-  _expenseUploadTimers.set(id, t);
-}
-
-/** Dexie 의 pending_sync=1 expenses 재push. */
-export async function flushPendingExpensesFromDexie() {
-  if (!supabase) return { count: 0, reason: 'no_supabase', results: [] };
-  const db = globalThis.todayDB;
-  if (!db) return { count: 0, reason: 'no_db', results: [] };
-  let pending;
-  try {
-    pending = await db.expenses.where('pending_sync').equals(1).toArray();
-  } catch (e) {
-    return { count: 0, reason: 'list_failed', error: e, results: [] };
-  }
-  if (!pending.length) return { count: 0, results: [] };
-  const results = await Promise.all(pending.map((p) => pushExpense(p.id)));
-  return { count: pending.length, results };
-}
-
-export function _clearExpenseUploadTimers() {
-  for (const t of _expenseUploadTimers.values()) clearTimeout(t);
-  _expenseUploadTimers.clear();
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// comments 업로드 (Wave 11.7.2)
-// ───────────────────────────────────────────────────────────────────────────
-
-const _commentUploadTimers = new Map();
-
-export async function pushComment(id) {
-  if (!supabase) return { id, status: 'skipped', reason: 'no_supabase' };
-  const db = globalThis.todayDB;
-  if (!db) return { id, status: 'skipped', reason: 'no_db' };
-  const row = await db.comments.get(id);
-  if (!row) return { id, status: 'skipped', reason: 'not_found' };
-  // Wave 11.6.11 — 비-UUID id 또는 entry_id (devSeed fixture entry 의 댓글) push 시 22P02. skip.
-  if (!isValidUuid(id) || !isValidUuid(row.entry_id)) {
-    try { await db.comments.put({ ...row, pending_sync: 0 }); } catch (_) { /* 무시 */ }
-    return { id, status: 'skipped', reason: 'non_uuid_local_only' };
-  }
-  try {
-    const payload = { ...row };
-    delete payload.pending_sync;
-    // 2026-05-12 — normalizeRow 의 entries 전용 필드 (is_shared/pinned) 가 comments
-    // payload 에 섞이면 PGRST204. expense 와 동일 패턴 fix.
-    delete payload.is_shared;
-    delete payload.pinned;
-    const { error } = await supabase
-      .from('today_comments')
-      .upsert(payload, { onConflict: 'id' });
-    if (error) {
-      // RLS 거부 (42501) — entry 삭제·공유 취소 상태. 재시도해도 영구 거부 →
-      // pending_sync=0 로 outbox 빼서 무한 루프 차단. Dexie row 는 유지 (로컬 데이터 보존).
-      if (error?.code === '42501') {
-        try { await db.comments.put({ ...row, pending_sync: 0 }); } catch (_) {}
-        console.warn('[sync] 댓글 RLS 거부 — outbox 에서 제거:', { id, entry_id: row.entry_id });
-        return { id, status: 'error', error, reason: 'rls_denied' };
+/** 서버에 다른 버전이 있다 — 그 위에 이 기기의 수정을 다시 얹는다. */
+async function rebase(mapping, db, id, remote) {
+  const table = mapping.dexie;
+  const store = db[table];
+  const metaKey = syncMetaId(table, id);
+  let merged = null;
+  let copy = null;
+  await db.transaction('rw', storesWithMeta(db, store), async () => {
+    const local = await store.get(id);
+    if (!local?.pending_sync) return;
+    const curMeta = db.sync_meta ? await db.sync_meta.get(metaKey) : null;
+    const sentList = curMeta?.sync_sent ?? local.sync_sent ?? [];
+    const base = curMeta ? curMeta.sync_base : local.sync_base;
+    // 응답을 못 받았을 뿐 이 기기가 보낸 내용이면 그것이 곧 기준이다.
+    const ours = sentList.some((stamp) => sameInstant(stamp, remote.updated_at));
+    const { row, lost } = mergeRow(table, ours ? remote : base, local, remote);
+    if (lost) copy = await keepLostText(lost, { db, deletedAt: row.deleted_at });
+    if (sameContent(table, row, remote)) {
+      merged = toLocal(mapping, remote);
+      await store.put(merged);
+      if (db.sync_meta) await db.sync_meta.delete(metaKey);
+    } else {
+      merged = { ...toLocal(mapping, row), pending_sync: 1 };
+      if (!isOlder(remote.updated_at, row.updated_at)) merged.updated_at = nextStamp(remote.updated_at);
+      await store.put(merged);
+      if (db.sync_meta) {
+        await db.sync_meta.put({
+          id: metaKey,
+          sync_base: serverRow(table, remote),
+          sync_sent: [],
+          local_rev: (curMeta?.local_rev ?? 0) + 1,
+        });
       }
-      try { await db.comments.put({ ...row, pending_sync: 1 }); } catch (_) {}
-      return { id, status: 'error', error };
     }
-    try { await db.comments.put({ ...row, pending_sync: 0 }); } catch (_) {}
-    return { id, status: 'ok' };
-  } catch (e) {
-    try { await db.comments.put({ ...row, pending_sync: 1 }); } catch (_) {}
-    return { id, status: 'error', error: e };
+  });
+  if (merged) announce({ table: mapping.supabase, eventType: 'UPDATE', new: merged, applied: true });
+  if (copy) {
+    announceCopy(copy);
+    await uploadOrThrow(table, copy.id, db);
   }
 }
 
-export function queueUploadComment(id) {
-  if (!id) return;
-  const existing = _commentUploadTimers.get(id);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(() => {
-    _commentUploadTimers.delete(id);
-    pushComment(id);
-  }, UPLOAD_DEBOUNCE_MS);
-  _commentUploadTimers.set(id, t);
+/** 같은 문자를 서버가 이미 받아 두었는가. (owner_id, sms_raw, spent_at) 이 같으면 서버는 두 번째를 거부한다. */
+async function isSameMessage(mapping, row) {
+  if (mapping.dexie !== 'expenses' || !row.sms_raw) return false;
+  const { data, error } = await supabase.from(mapping.supabase).select('id')
+    .eq('owner_id', row.owner_id).eq('sms_raw', row.sms_raw).eq('spent_at', row.spent_at).maybeSingle();
+  if (error) throw error;
+  return Boolean(data);
 }
 
-export async function flushPendingCommentsFromDexie() {
-  if (!supabase) return { count: 0, reason: 'no_supabase', results: [] };
-  const db = globalThis.todayDB;
-  if (!db) return { count: 0, reason: 'no_db', results: [] };
-  let pending;
-  try {
-    pending = await db.comments.where('pending_sync').equals(1).toArray();
-  } catch (e) {
-    return { count: 0, reason: 'list_failed', error: e, results: [] };
-  }
-  if (!pending.length) return { count: 0, results: [] };
-  const results = await Promise.all(pending.map((p) => pushComment(p.id)));
-  return { count: pending.length, results };
+async function sendRule(mapping, db, id) {
+  const row = await db.merchant_rules.get(id);
+  if (!row) return 'gone';
+  const { user_id, scope, pattern, brand, category, priority, updated_at } = row;
+  const { error } = await supabase.from(mapping.supabase)
+    .upsert({ id, user_id, scope, pattern, brand, category, priority, updated_at }, { onConflict: 'id' });
+  if (error) throw error;
+  await clearPendingIf(db.merchant_rules, id, (now) => now.updated_at === updated_at);
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// reactions 업로드/삭제 (이모지 리액션) — 추가는 upsert(debounce), 토글 오프는 즉시 delete.
-// ───────────────────────────────────────────────────────────────────────────
-
-const _reactionUploadTimers = new Map();
-
-export async function pushReaction(id) {
-  if (!supabase) return { id, status: 'skipped', reason: 'no_supabase' };
-  const db = globalThis.todayDB;
-  if (!db) return { id, status: 'skipped', reason: 'no_db' };
-  const row = await db.reactions.get(id);
-  if (!row) return { id, status: 'skipped', reason: 'not_found' };
-  const targetId = row.entry_id || row.comment_id;
-  if (!isValidUuid(id) || !isValidUuid(targetId)) {
-    try { await db.reactions.put({ ...row, pending_sync: 0 }); } catch (_) { /* 무시 */ }
-    return { id, status: 'skipped', reason: 'non_uuid_local_only' };
-  }
-  try {
-    const payload = {
-      id: row.id, entry_id: row.entry_id ?? null, comment_id: row.comment_id ?? null,
-      author_id: row.author_id, emoji: row.emoji, created_at: row.created_at,
-    };
-    const { error } = await supabase.from('today_reactions').upsert(payload, { onConflict: 'id' });
-    if (error) {
-      // RLS 거부(42501) 또는 유니크 충돌(23505: 이미 같은 반응) — 재시도 무의미. outbox 에서 제거.
-      if (error?.code === '42501' || error?.code === '23505') {
-        try { await db.reactions.put({ ...row, pending_sync: 0 }); } catch (_) {}
-        return { id, status: 'error', error, reason: 'rls_or_dup' };
-      }
-      try { await db.reactions.put({ ...row, pending_sync: 1 }); } catch (_) {}
-      return { id, status: 'error', error };
-    }
-    try { await db.reactions.put({ ...row, pending_sync: 0 }); } catch (_) {}
-    return { id, status: 'ok' };
-  } catch (e) {
-    try { await db.reactions.put({ ...row, pending_sync: 1 }); } catch (_) {}
-    return { id, status: 'error', error: e };
-  }
-}
-
-/** 토글 오프 — 원격 리액션 삭제. (Dexie 삭제는 queries.removeReaction 이 선행.) */
-export async function deleteReactionRemote(id) {
-  if (!supabase) return { id, status: 'skipped', reason: 'no_supabase' };
-  if (!isValidUuid(id)) return { id, status: 'skipped', reason: 'non_uuid_local_only' };
-  try {
-    const { error } = await supabase.from('today_reactions').delete().eq('id', id);
-    if (error) return { id, status: 'error', error };
-    return { id, status: 'ok' };
-  } catch (e) {
-    return { id, status: 'error', error: e };
-  }
-}
-
-export function queueUploadReaction(id) {
-  if (!id) return;
-  const existing = _reactionUploadTimers.get(id);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(() => {
-    _reactionUploadTimers.delete(id);
-    pushReaction(id);
-  }, UPLOAD_DEBOUNCE_MS);
-  _reactionUploadTimers.set(id, t);
-}
-
-export async function flushPendingReactionsFromDexie() {
-  if (!supabase) return { count: 0, reason: 'no_supabase', results: [] };
-  const db = globalThis.todayDB;
-  if (!db) return { count: 0, reason: 'no_db', results: [] };
-  let pending;
-  try {
-    pending = await db.reactions.where('pending_sync').equals(1).toArray();
-  } catch (e) {
-    return { count: 0, reason: 'list_failed', error: e, results: [] };
-  }
-  if (!pending.length) return { count: 0, results: [] };
-  const results = await Promise.all(pending.map((p) => pushReaction(p.id)));
-  return { count: pending.length, results };
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// writing_time 업로드 (글쓰기 시간) — 기기별 자기 행만 upsert. 서버 트리거가 seconds 감소를 막는다.
-// ───────────────────────────────────────────────────────────────────────────
-
-const _writingTimeUploadTimers = new Map();
-
-/** key = [user_id, day, device_id]. */
-export async function pushWritingTime(key) {
-  if (!supabase) return { key, status: 'skipped', reason: 'no_supabase' };
-  const db = globalThis.todayDB;
-  if (!db?.writing_time) return { key, status: 'skipped', reason: 'no_db' };
-  const row = await db.writing_time.get(key);
-  if (!row) return { key, status: 'skipped', reason: 'not_found' };
-  try {
-    const payload = { user_id: row.user_id, day: row.day, device_id: row.device_id, seconds: row.seconds };
-    const { error } = await supabase
-      .from('today_writing_time')
-      .upsert(payload, { onConflict: 'user_id,day,device_id' });
-    if (error) return { key, status: 'error', error };
-    // 올리는 사이 더 쌓였으면 pending 유지 — 다음 업로드가 올린다.
-    // 확인과 해제를 한 트랜잭션으로 묶어 그 사이에 addWritingSeconds 가 끼지 못하게 한다.
-    await db.transaction('rw', db.writing_time, async () => {
-      const cur = await db.writing_time.get(key);
-      if (cur && cur.seconds === row.seconds) await db.writing_time.update(key, { pending_sync: 0 });
+async function sendReaction(mapping, db, id) {
+  const store = db.reactions;
+  const row = await store.get(id);
+  if (!row) return 'gone';
+  const { entry_id, comment_id, author_id, emoji, created_at, removed } = row;
+  const table = supabase.from(mapping.supabase);
+  if (removed) {
+    const { error } = await table.delete().eq('id', id);
+    if (error) throw error;
+    await db.transaction('rw', store, async () => {
+      if ((await store.get(id))?.removed) await store.delete(id);
     });
-    return { key, status: 'ok' };
-  } catch (e) {
-    return { key, status: 'error', error: e };
+    return;
   }
-}
-
-export function queueUploadWritingTime(key) {
-  if (!key) return;
-  const id = key.join('|');
-  const existing = _writingTimeUploadTimers.get(id);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(() => {
-    _writingTimeUploadTimers.delete(id);
-    pushWritingTime(key);
-  }, UPLOAD_DEBOUNCE_MS);
-  _writingTimeUploadTimers.set(id, t);
-}
-
-export async function flushPendingWritingTimeFromDexie() {
-  if (!supabase) return { count: 0, reason: 'no_supabase', results: [] };
-  const db = globalThis.todayDB;
-  if (!db?.writing_time) return { count: 0, reason: 'no_db', results: [] };
-  let pending;
-  try {
-    pending = await db.writing_time.where('pending_sync').equals(1).toArray();
-  } catch (e) {
-    return { count: 0, reason: 'list_failed', error: e, results: [] };
+  const { error } = await table.insert({ id, entry_id, comment_id, author_id, emoji, created_at });
+  if (error) {
+    // 42501 은 세션이 살아 있을 때만 영구 거절(삭제/공유 해제)로 본다. 세션이 끊겼으면 대기 유지.
+    if (error.code === '42501' && !(await signedIn(_userId))) throw error;
+    if (!['23505', '42501'].includes(error.code)) throw error;
+    if (!(await fetchRow(mapping, id))) {
+      await store.delete(id);
+      return 'refused';
+    }
   }
-  if (!pending.length) return { count: 0, results: [] };
-  const results = await Promise.all(pending.map((p) => pushWritingTime(writingTimeKey(p))));
-  return { count: pending.length, results };
+  await clearPendingIf(store, id, (now) => !now.removed);
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// notifications read_at 갱신 (Wave 11.7.2)
-// 알림은 서버 INSERT (트리거) — 클라이언트는 read_at 만 update.
-// ───────────────────────────────────────────────────────────────────────────
+/** key = [user_id, day, device_id]. 서버 트리거가 seconds 감소를 막는다. */
+async function sendWritingTime(mapping, db, key) {
+  const row = await db.writing_time.get(key);
+  if (!row) return 'gone';
+  const { user_id, day, device_id, seconds } = row;
+  const { error } = await supabase.from(mapping.supabase)
+    .upsert({ user_id, day, device_id, seconds }, { onConflict: 'user_id,day,device_id' });
+  if (error) throw error;
+  await clearPendingIf(db.writing_time, key, (now) => now.seconds === seconds);
+}
 
-const _notifUploadTimers = new Map();
-
-export async function pushNotification(id) {
-  if (!supabase) return { id, status: 'skipped', reason: 'no_supabase' };
-  const db = globalThis.todayDB;
-  if (!db) return { id, status: 'skipped', reason: 'no_db' };
+async function sendReadAt(mapping, db, id) {
   const row = await db.notifications.get(id);
-  if (!row) return { id, status: 'skipped', reason: 'not_found' };
-  // Wave 11.6.11 — 비-UUID id (devSeed dummy notification) push 시 22P02. skip.
-  if (!isValidUuid(id)) {
-    return { id, status: 'skipped', reason: 'non_uuid_local_only' };
-  }
-  try {
-    const { error } = await supabase
-      .from('today_notifications')
-      .update({ read_at: row.read_at })
-      .eq('id', id);
-    if (error) return { id, status: 'error', error };
-    return { id, status: 'ok' };
-  } catch (e) {
-    return { id, status: 'error', error: e };
-  }
+  if (!row) return 'gone';
+  const { read_at } = row;
+  const { error } = await supabase.from(mapping.supabase).update({ read_at }).eq('id', id);
+  if (error) throw error;
+  await clearPendingIf(db.notifications, id, () => true);
 }
 
-export function queueUploadNotification(id) {
-  if (!id) return;
-  const existing = _notifUploadTimers.get(id);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(() => {
-    _notifUploadTimers.delete(id);
-    pushNotification(id);
-  }, UPLOAD_DEBOUNCE_MS);
-  _notifUploadTimers.set(id, t);
+/** 올리는 사이 다시 바뀌지 않았을 때만 pending 을 끈다. 확인과 해제를 한 트랜잭션으로 묶는다. */
+function clearPendingIf(store, key, unchanged) {
+  return store.db.transaction('rw', store, async () => {
+    const now = await store.get(key);
+    if (now && unchanged(now)) await store.update(key, { pending_sync: 0 });
+  });
 }
+
+const SENDERS = Object.freeze({
+  entries: sendVersioned,
+  expenses: sendVersioned,
+  comments: sendVersioned,
+  merchant_rules: sendRule,
+  reactions: sendReaction,
+  writing_time: sendWritingTime,
+  notifications: sendReadAt,
+});
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Realtime 구독 (Wave 11.5.4) — spec §8 line 341-344
+// Realtime
 // ═══════════════════════════════════════════════════════════════════════════
 
 let _channel = null;
-let _realtimeListeners = new Set();
+const _listeners = new Set();
 
-/**
- * 'today_entries' 테이블 postgres_changes 구독.
- * RLS 가 자동 필터링 — own + partner.is_shared=true 만 수신.
- *
- * Supabase 대시보드에서 alter publication 1회 실행 필요 (0004_realtime_publication.sql).
- */
 export function startRealtime() {
   if (!supabase) return { ok: false, reason: 'no_supabase' };
   if (_channel) return { ok: true, reason: 'already_subscribed' };
-
-  _channel = supabase
-    .channel('today_realtime')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_entries' },
-      (payload) => handleEntryChange(payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_expenses' },
-      (payload) => handleExpenseChange(payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_comments' },
-      (payload) => handleCommentChange(payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: 'INSERT', schema: 'public', table: 'today_notifications' },
-      (payload) => handleNotificationChange(payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_reactions' },
-      (payload) => handleReactionChange(payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_user_categories' },
-      (payload) => handleUserMappingChange('user_categories', ['user_id', 'id'], payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_user_brand_categories' },
-      (payload) => handleUserMappingChange('user_brand_categories', ['user_id', 'brand'], payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_user_merchant_aliases' },
-      (payload) => handleUserMappingChange('user_merchant_aliases', ['user_id', 'merchant_pattern'], payload),
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'today_writing_time' },
-      (payload) => handleWritingTimeChange(payload),
-    )
-    .subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        console.info('[sync] realtime SUBSCRIBED (entries + expenses + comments + notifications + user_mappings)');
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        console.warn('[sync] realtime status:', formatError(status));
-      }
-    });
+  _channel = supabase.channel('today_realtime');
+  for (const mapping of TABLE_MAP) {
+    if (!mapping.live) continue;
+    _channel.on('postgres_changes', { event: mapping.live, schema: 'public', table: mapping.supabase },
+      (payload) => handleServerChange(mapping, payload));
+  }
+  _subscribedOnce = false;
+  _channel.subscribe((status) => {
+    if (status === 'SUBSCRIBED') {
+      // 끊겼다 다시 붙었거나, 최초 받기가 구독 완료보다 먼저 끝났으면 그 사이 변경을 메운다 (F4).
+      if (_subscribedOnce || _pulled) resync();
+      _subscribedOnce = true;
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      console.warn('[sync] realtime status:', status);
+    }
+  });
   return { ok: true };
 }
 
-/**
- * Wave 11.8 — 사용자 매핑 테이블 (today_user_categories / brand_categories / merchant_aliases)
- * realtime payload 처리. 복합 PK 라 delete 시 [user_id, key2] 배열 키 사용.
- * payload 는 _realtimeListeners 로 전파 → main.js 가 expense-classifier 캐시 invalidate.
- */
-function handleUserMappingChange(storeName, keyFields, payload) {
-  const db = globalThis.todayDB;
-  if (!db?.[storeName]) return;
-  const { eventType, new: newRow, old: oldRow } = payload;
+/** 알림을 Dexie 에 반영한 뒤 화면에 알린다. 리스너가 읽는 Dexie 는 이미 새 내용이다. */
+async function handleServerChange(mapping, payload) {
+  const store = globalThis.todayDB?.[mapping.dexie];
+  if (!store) return;
   try {
-    if (eventType === 'DELETE') {
-      if (oldRow) {
-        const key = keyFields.map((f) => oldRow[f]);
-        db[storeName].delete(key);
-      }
-    } else if (newRow) {
-      db[storeName].put(newRow);
+    let applied = false;
+    let effectiveRow = payload.new;
+    if (payload.eventType === 'DELETE') {
+      applied = await applyDelete(mapping, store, payload.old);
+    } else {
+      const res = await applyRow(mapping, store, payload.new);
+      applied = res.applied;
+      if (res.row) effectiveRow = res.row;
     }
+    announce({ ...payload, new: effectiveRow, applied });
   } catch (e) {
-    console.error(`[sync] realtime ${storeName} 실패:`, formatError(e));
-  }
-  for (const fn of _realtimeListeners) {
-    try { fn(payload); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
+    console.error(`[sync] realtime ${mapping.supabase} 반영 실패:`, formatError(e));
+    scheduleRetry(); // 이 알림은 다시 오지 않는다 — 다음 받기에서 채운다
   }
 }
 
-function handleCommentChange(payload) {
-  const db = globalThis.todayDB;
-  if (!db?.comments) return;
-  const { eventType, new: newRow, old: oldRow } = payload;
-  try {
-    if (eventType === 'DELETE') {
-      if (oldRow?.id) db.comments.delete(oldRow.id);
-    } else if (newRow) {
-      db.comments.put({ ...newRow, pending_sync: 0 });
-    }
-  } catch (e) {
-    console.error('[sync] realtime comment put 실패:', formatError(e));
-  }
-  for (const fn of _realtimeListeners) {
-    try { fn(payload); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
+function applyDelete(mapping, store, old) {
+  if (!old) return false;
+  const key = keyOf(mapping, old);
+  return store.db.transaction('rw', store, async () => {
+    const local = await store.get(key);
+    if (!local || local.pending_sync) return false;
+    await store.delete(key);
+    return true;
+  });
+}
+
+async function applyRow(mapping, store, incoming) {
+  if (!incoming) return { applied: false, row: null };
+  // 긴 칸을 그대로 둔 수정은 알림에 그 칸이 빠져 온다(TOAST). 빈 글로 덮어쓰지 않도록 서버에서 다시 읽는다.
+  const row = !mapping.versioned || isComplete(mapping.dexie, incoming)
+    ? incoming
+    : await fetchRow(mapping, incoming.id);
+  if (!row) return { applied: false, row: null };
+  const localRow = toLocal(mapping, row);
+  const applied = await store.db.transaction('rw', store, async () => {
+    const local = await store.get(keyOf(mapping, row));
+    if (local && (local.pending_sync || isStale(mapping, local, row))) return false;
+    await store.put(localRow);
+    return true;
+  });
+  return { applied, row: localRow };
+}
+
+/** 늦게 도착한 옛 알림인가. updated_at 이 없는 표(알림·반응)는 만들어진 뒤 바뀌지 않으므로 이미 있으면 옛것이다. */
+function isStale(mapping, local, row) {
+  if (mapping.grows) return local[mapping.grows] > row[mapping.grows];
+  if (mapping.dexie === 'notifications' && local.read_at && !row.read_at) return true;
+  return !row.updated_at || isOlder(row.updated_at, local.updated_at);
+}
+
+function announce(event) {
+  for (const listener of _listeners) {
+    try { listener(event); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
   }
 }
 
-/** Realtime writing_time payload — 다른 기기 행 반영. 로컬이 더 크면 로컬 유지. */
-async function handleWritingTimeChange(payload) {
-  const db = globalThis.todayDB;
-  if (!db?.writing_time) return;
-  const newRow = payload.new;
-  if (newRow?.user_id) {
-    try {
-      await putWritingTimeKeepGreater(db.writing_time, [{ ...newRow, pending_sync: 0 }]);
-    } catch (e) {
-      console.error('[sync] realtime writing_time put 실패:', formatError(e));
-    }
-  }
-  for (const fn of _realtimeListeners) {
-    try { fn(payload); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
-  }
+/** 밀려난 본문을 새 글로 남겼음을 화면에 알린다 (queries.js 의 저장도 부른다). */
+export function announceCopy(copy) {
+  announce({ table: 'today_entries', eventType: 'INSERT', new: copy, applied: true, conflict: true });
 }
 
-/** Realtime reaction payload → Dexie 동기화 + 리스너 통지(UI 바 재렌더). */
-function handleReactionChange(payload) {
-  const db = globalThis.todayDB;
-  if (!db?.reactions) return;
-  const { eventType, new: newRow, old: oldRow } = payload;
-  try {
-    if (eventType === 'DELETE') {
-      if (oldRow?.id) db.reactions.delete(oldRow.id);
-    } else if (newRow) {
-      db.reactions.put({ ...newRow, pending_sync: 0 });
-    }
-  } catch (e) {
-    console.error('[sync] realtime reaction put 실패:', formatError(e));
-  }
-  for (const fn of _realtimeListeners) {
-    try { fn(payload); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
-  }
+/** 데이터가 바뀔 때 부를 함수 등록. 반환: 해제 함수. */
+export function onRealtimeChange(listener) {
+  _listeners.add(listener);
+  return () => _listeners.delete(listener);
 }
 
-async function handleNotificationChange(payload) {
-  const db = globalThis.todayDB;
-  if (!db?.notifications) return;
-  const newRow = payload.new;
-  if (!newRow) return;
-  // 회귀 2 fix — put 을 await. listener (handleRealtimeNotificationChange) 가 Dexie fresh fetch 시 race 방지.
-  try {
-    await db.notifications.put(newRow);
-  } catch (e) {
-    console.error('[sync] realtime notification put 실패:', formatError(e));
-  }
-  for (const fn of _realtimeListeners) {
-    try { fn(payload); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
-  }
-}
-
-/** Realtime expense payload 처리 — Dexie 동기화. */
-function handleExpenseChange(payload) {
-  const db = globalThis.todayDB;
-  if (!db?.expenses) return;
-  const { eventType, new: newRow, old: oldRow } = payload;
-  try {
-    if (eventType === 'DELETE') {
-      if (oldRow?.id) db.expenses.delete(oldRow.id);
-    } else if (newRow) {
-      db.expenses.put({ ...newRow, pending_sync: 0 });
-    }
-  } catch (e) {
-    console.error('[sync] realtime expense put 실패:', formatError(e));
-  }
-  for (const fn of _realtimeListeners) {
-    try { fn(payload); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
-  }
-}
-
-/**
- * Realtime payload 처리. Dexie 에 put/delete 반영.
- * 편집 중 문서 (isEditorDirty) 처리는 Wave 11.5.2b 의 entries.js 가 listener 등록.
- */
-function handleEntryChange(payload) {
-  const db = globalThis.todayDB;
-  if (!db?.entries) return;
-  const { eventType, new: newRow, old: oldRow } = payload;
-  try {
-    if (eventType === 'DELETE') {
-      if (oldRow?.id) db.entries.delete(oldRow.id);
-    } else if (newRow) {
-      db.entries.put(normalizeRow(newRow));
-    }
-  } catch (e) {
-    console.error('[sync] realtime put 실패:', formatError(e));
-  }
-  // 외부 리스너 알림 (entries.js 등)
-  for (const fn of _realtimeListeners) {
-    try { fn(payload); } catch (e) { console.error('[sync] listener 실패:', formatError(e)); }
-  }
-}
-
-/** 외부 리스너 등록 (UI 갱신용). 반환: unregister 함수. */
-export function onRealtimeChange(fn) {
-  _realtimeListeners.add(fn);
-  return () => _realtimeListeners.delete(fn);
-}
-
-/** Realtime 구독 해제. signOut · 페이지 unload 대비. */
+/** Realtime 채널만 닫는다 — UI 리스너는 유지해 재구독 시 유실을 막는다 (F4). */
 export function stopRealtime() {
   if (!_channel) return;
   try {
@@ -947,54 +777,116 @@ export function stopRealtime() {
     console.error('[sync] removeChannel 실패:', formatError(e));
   }
   _channel = null;
-  _realtimeListeners.clear();
+  _subscribedOnce = false;
 }
 
-/** 테스트용 — 현재 channel 존재 여부. */
-export function _isRealtimeActive() {
-  return _channel !== null;
+// ═══════════════════════════════════════════════════════════════════════════
+// 시작 · 복귀 · 재시도 · 종료
+// ═══════════════════════════════════════════════════════════════════════════
+
+const RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 300_000];
+const _retry = { timer: null, count: 0 };
+
+/**
+ * 동기화 시작 (로그인마다 한 번). 구독을 먼저 걸어 받는 사이의 변경도 놓치지 않는다.
+ * onPulled = 서버 내용을 받을 때마다 부를 함수 (화면 갱신).
+ */
+export async function startSync(user, { onPulled } = {}) {
+  if (!user?.id) return { ok: false, reason: 'no_user' };
+  if (!globalThis.todayDB) {
+    console.warn('[sync] globalThis.todayDB 없음 — startSync 무시');
+    return { ok: false, reason: 'no_db' };
+  }
+  if (_userId) return { ok: true, reason: 'already_active' };
+  _userId = user.id;
+  _onPulled = onPulled ?? null;
+  startRealtime();
+  return resync();
 }
+
+/** 서버에서 바뀐 것을 받고 못 올린 것을 올린다 — 시작할 때, 앱에 돌아왔을 때, 연결이 돌아왔을 때. */
+export function resync() {
+  if (!_userId) return Promise.resolve({ ok: false, reason: 'inactive' });
+  if (!_resyncing) {
+    const run = resyncOnce(_userId, globalThis.todayDB).finally(() => {
+      if (_resyncing === run) _resyncing = null;
+    });
+    _resyncing = run;
+  }
+  return _resyncing;
+}
+
+async function resyncOnce(userId, db) {
+  const result = await pullAll(db, userId, { changedOnly: _pulled });
+  if (_userId !== userId || result.reason === 'no_supabase') return result; // 받는 사이 로그아웃했다
+  if (result.ok && !_pulled) {
+    _pulled = true;
+    await rescueUnsentEntries(db, userId);
+  }
+  if (result.ok) {
+    try { await _onPulled?.(result); } catch (e) { console.warn('[sync] onPulled 실패:', formatError(e)); }
+  }
+  const sent = await flushPending(db);
+  if (!result.ok) scheduleRetry();
+  else if (sent.every(({ status }) => status !== 'error')) _retry.count = 0;
+  return result;
+}
+
+function scheduleRetry() {
+  if (!_userId || _retry.timer) return;
+  const delay = RETRY_DELAYS_MS[Math.min(_retry.count, RETRY_DELAYS_MS.length - 1)];
+  _retry.count += 1;
+  _retry.timer = setTimeout(() => {
+    _retry.timer = null;
+    resync();
+  }, delay);
+}
+
+/** 동기화 정리 (로그아웃). 올리지 못한 수정은 pending 으로 남아 다음 로그인 때 올라간다. */
+export function stopSync() {
+  _userId = null;
+  _onPulled = null;
+  _pulled = false;
+  _resyncing = null;
+  clearUploadTimers();
+  clearTimeout(_retry.timer);
+  Object.assign(_retry, { timer: null, count: 0 });
+  stopRealtime();
+  _listeners.clear();
+}
+
+export function isSyncActive() {
+  return _userId !== null;
+}
+
+// 하위 호환 별칭 (구 호출부·테스트 호환)
+export const flushPendingUploads = flushUploads;
+export const flushPendingFromDexie = flushPending;
+export const flushPendingExpensesFromDexie = flushPending;
+export const flushPendingWritingTimeFromDexie = flushPending;
 
 export const Sync = {
   TABLE_MAP,
-  pullTable,
-  pullAll,
+  UPLOAD_DEBOUNCE_MS,
   startSync,
+  resync,
   stopSync,
   isSyncActive,
-  pushEntry,
-  isValidUuid,
+  pullTable,
+  pullAll,
   queueUpload,
+  flushUploads,
+  flushPending,
   flushPendingUploads,
   flushPendingFromDexie,
-  UPLOAD_DEBOUNCE_MS,
+  flushPendingExpensesFromDexie,
+  flushPendingWritingTimeFromDexie,
+  upload,
   startRealtime,
   stopRealtime,
   onRealtimeChange,
-  // Wave 11.6.2 — expenses
-  pushExpense,
-  queueUploadExpense,
-  flushPendingExpensesFromDexie,
-  // Wave 11.7.2 — comments / notifications
-  pushComment,
-  queueUploadComment,
-  flushPendingCommentsFromDexie,
-  pushNotification,
-  queueUploadNotification,
-  // reactions (이모지 리액션)
-  pushReaction,
-  deleteReactionRemote,
-  queueUploadReaction,
-  flushPendingReactionsFromDexie,
-  // writing_time (글쓰기 시간)
-  pushWritingTime,
-  queueUploadWritingTime,
-  flushPendingWritingTimeFromDexie,
-  _clearUploadTimers,
-  _clearExpenseUploadTimers,
-  _getLastUploadResult,
-  _isRealtimeActive,
-  // 별 wave hotfix — error 직렬화
+  announceCopy,
+  isValidUuid,
   formatError,
 };
 

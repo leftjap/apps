@@ -45,11 +45,27 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     (async () => {
       const scope = self.registration.scope;
-      const target = event.notification.data?.section === 'expense' ? new URL('#/expense', scope).href : null;
+      const data = event.notification.data || {};
+      const isExpense = data.section === 'expense';
+      const entryId = !isExpense && data.entryId ? String(data.entryId) : null;
+      const commentId = entryId && data.commentId ? String(data.commentId) : null;
+      let target = null;
+      if (isExpense) {
+        target = new URL('#/expense', scope).href;
+      } else if (entryId) {
+        const url = new URL(scope);
+        url.searchParams.set('openEntry', entryId);
+        if (commentId) url.searchParams.set('openComment', commentId);
+        target = url.href;
+      }
       const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const c of all) {
         if (c.url?.startsWith(scope) && 'focus' in c) {
-          if (target && 'navigate' in c) await c.navigate(target);
+          if (isExpense && target && 'navigate' in c) {
+            await c.navigate(target);
+          } else if (entryId && typeof c.postMessage === 'function') {
+            c.postMessage({ type: 'today-open-entry', entryId, commentId });
+          }
           try {
             if (self.navigator && self.navigator.clearAppBadge) await self.navigator.clearAppBadge();
           } catch (e) {

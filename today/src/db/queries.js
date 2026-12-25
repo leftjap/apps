@@ -12,8 +12,9 @@
  *  - 오프라인 큐 + flush (Wave 11.5.5)
  */
 
-import { countedChars, entryCreatedDay } from '../features/entryVolume.js';
+import { countedChars, entryCreatedDay, htmlToText } from '../features/entryVolume.js';
 import { isoDay } from '../features/writingClock.js';
+import { copyOfLost, hasText, nextStamp, prepareEdit, sameValue, syncMetaId } from './merge.js';
 
 const ENTRY_KINDS = Object.freeze([
   'navi', 'fiction', 'blog', 'memo',
@@ -29,12 +30,37 @@ function db() {
   return inst;
 }
 
-/** Supabase 업로드 큐 등록 (sync.js 의 queueUpload 동적 lookup — 순환 참조 회피). */
-function enqueueSync(id) {
-  const sync = globalThis.todaySync;
-  if (sync && typeof sync.queueUpload === 'function') {
-    sync.queueUpload(id);
-  }
+/** 업로드 예약 (sync.js 동적 lookup — 순환 참조 회피). */
+function enqueueSync(table, key) {
+  globalThis.todaySync?.queueUpload?.(table, key);
+}
+
+/** sync_meta 포함 트랜잭션 대상 스토어 목록 (구 mock DB 호환). */
+function storesWithMeta(inst, store) {
+  return inst.sync_meta ? [store, inst.sync_meta] : [store];
+}
+
+/** 한 행 고치기. change(지금 행) 이 돌려준 내용을 업로드 대상으로 표시해 저장한다.
+ *  change 가 null 을 돌려주면 바뀐 내용이 없는 것으로 보고 쓰기를 생략한다. */
+async function editRow(table, id, label, change) {
+  const inst = db();
+  const store = inst[table];
+  let changed = false;
+  const row = await inst.transaction('rw', storesWithMeta(inst, store), async () => {
+    const existing = await store.get(id);
+    if (!existing) throw new Error(`[todayQueries] ${label} not found: ${id}`);
+    const draft = await change(existing);
+    if (!draft) return existing;
+    changed = true;
+    const metaKey = syncMetaId(table, id);
+    const existingMeta = inst.sync_meta ? await inst.sync_meta.get(metaKey) : null;
+    const { row: next, meta } = prepareEdit(table, existing, existingMeta, draft);
+    await store.put(next);
+    if (inst.sync_meta) await inst.sync_meta.put(meta);
+    return next;
+  });
+  if (changed) enqueueSync(table, id);
+  return row;
 }
 
 function nowIso() {
@@ -77,15 +103,21 @@ export async function getEntry(id) {
   return await db().entries.get(id);
 }
 
-/** (owner_id, kind, kind_number) 복합키로 단일 엔트리 조회 — deep link `#/navi/79` 라우팅용. */
+/** (owner_id, kind, kind_number) 복합키로 단일 엔트리 조회 — deep link `#/navi/79` 라우팅용.
+ *  소연 옛 글은 kind='soyoun_navi' 로 저장돼 있어 'navi' 조회 실패 시 fallback 탐색. */
 export async function getEntryByKindNumber(ownerId, kind, kindNumber) {
   if (!ownerId || !kind || kindNumber == null) return null;
   const num = parseInt(kindNumber, 10);
   if (!Number.isFinite(num)) return null;
-  return await db().entries
+  const hit = await db().entries
     .where('[owner_id+kind+kind_number]')
     .equals([ownerId, kind, num])
     .first();
+  if (hit || kind !== 'navi') return hit || null;
+  return await db().entries
+    .where('[owner_id+kind+kind_number]')
+    .equals([ownerId, 'soyoun_navi', num])
+    .first() || null;
 }
 
 /** is_shared = true entries (피드 화면용) — Wave 11.7 본격 사용 */
@@ -136,7 +168,7 @@ export async function searchEntries(q, opts = {}) {
     if (!q_l) return true;
     return (
       (r.title || '').toLowerCase().includes(q_l) ||
-      (r.content || '').toLowerCase().includes(q_l)
+      htmlToText(r.content).toLowerCase().includes(q_l)
     );
   });
   return matched.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
@@ -178,58 +210,87 @@ export async function createEntry(input, { trackDay = false } = {}) {
   const ts = nowIso();
   // 사용자 결정 (2026-05-04): navi/soyoun_navi 는 공유가 default. input 미지정 시 1, 명시 시 그 값.
   const sharedDefault = input.kind === 'navi' || input.kind === 'soyoun_navi' ? 1 : 0;
-  // owner_id + kind 별 max(kind_number) + 1 부여 (deep link 영구 안정).
-  // Dexie 로컬 + 동시 작성 race condition 은 사용 패턴(1일 1편)상 실 발생 거의 없음.
-  // 만약 race 발생 시 Supabase 단일 INSERT 가 마지막에 처리되어 한쪽이 max+1, 다른쪽이 max+1 (충돌 가능).
-  // 향후 server side trigger 로 강제할 수 있음 — 본 wave 범위 외.
-  let kind_number = input.kind_number;
-  if (kind_number == null) {
-    const peers = await db().entries
-      .where('[owner_id+kind+kind_number]')
-      .between([input.owner_id, input.kind, 0], [input.owner_id, input.kind, Infinity])
-      .toArray();
-    const maxNum = peers.reduce((m, r) => Math.max(m, r.kind_number || 0), 0);
-    kind_number = maxNum + 1;
-  }
-  const row = {
-    id: input.id || newId(),
-    owner_id: input.owner_id,
-    kind: input.kind,
-    kind_number,
-    title: input.title ?? null,
-    content: input.content ?? null,
-    meta: input.meta ?? {},
-    is_shared: 'is_shared' in input ? (input.is_shared ? 1 : 0) : sharedDefault,
-    pinned: input.pinned ? 1 : 0,
-    created_at: input.created_at || ts,
-    updated_at: input.updated_at || ts,
-    deleted_at: input.deleted_at || null,
-  };
-  if (trackDay) {
-    row.meta = { ...row.meta, day_counts: { ...row.meta.day_counts, [isoDay(ts)]: countedChars(row) } };
-  }
-  await db().entries.add(row);
-  enqueueSync(row.id);
+  const inst = db();
+  const row = await inst.transaction('rw', storesWithMeta(inst, inst.entries), async () => {
+    const draft = {
+      id: input.id || newId(),
+      owner_id: input.owner_id,
+      kind: input.kind,
+      kind_number: input.kind_number ?? await nextKindNumber(input.owner_id, input.kind, inst),
+      title: input.title ?? null,
+      content: input.content ?? null,
+      meta: input.meta ?? {},
+      is_shared: 'is_shared' in input ? (input.is_shared ? 1 : 0) : sharedDefault,
+      pinned: input.pinned ? 1 : 0,
+      created_at: input.created_at || ts,
+      updated_at: input.updated_at || ts,
+      deleted_at: input.deleted_at || null,
+    };
+    if (trackDay) {
+      draft.meta = { ...draft.meta, day_counts: { ...draft.meta.day_counts, [isoDay(ts)]: countedChars(draft) } };
+    }
+    const { row: next, meta } = prepareEdit('entries', null, null, draft);
+    await inst.entries.add(next);
+    if (inst.sync_meta) await inst.sync_meta.put(meta);
+    return next;
+  });
+  enqueueSync('entries', row.id);
   return row;
 }
 
 /**
- * 부분 업데이트. id + patch 필드.
- * updated_at 자동 갱신 (호출자가 명시 시 그대로).
- * Wave 11.5.3.2 — 업데이트 후 Supabase 업로드 큐에 등록.
+ * owner_id + kind 별 max(kind_number) + 1 (deep link 영구 안정).
+ * 두 기기가 오프라인에서 함께 새 글을 만들면 같은 번호가 나올 수 있다 (1일 1편이라 거의 없음).
  */
-export async function updateEntry(id, patch, { aiChars = 0 } = {}) {
-  const inst = db();
-  const store = inst.entries;
-  const next = await inst.transaction('rw', store, async () => {
-    const existing = await store.get(id);
-    if (!existing) throw new Error(`[todayQueries] entry not found: ${id}`);
+async function nextKindNumber(ownerId, kind, inst = db()) {
+  const peers = await inst.entries
+    .where('[owner_id+kind+kind_number]')
+    .between([ownerId, kind, 0], [ownerId, kind, Infinity])
+    .toArray();
+  return peers.reduce((max, r) => Math.max(max, r.kind_number || 0), 0) + 1;
+}
+
+/** 밀려난 본문을 새 글로 남긴다. entries(+sync_meta) 트랜잭션 안에서 부른다. */
+export async function keepLostText(lost, { db: inst = db(), deletedAt } = {}) {
+  const copy = copyOfLost(lost, {
+    id: newId(), kindNumber: await nextKindNumber(lost.owner_id, lost.kind, inst), deletedAt,
+  });
+  await inst.entries.add(copy);
+  if (inst.sync_meta) {
+    await inst.sync_meta.put({
+      id: syncMetaId('entries', copy.id),
+      sync_base: null,
+      sync_sent: [],
+      local_rev: 1,
+    });
+  }
+  return copy;
+}
+
+/**
+ * 부분 업데이트. id + patch 필드. updated_at 자동 갱신 (호출자가 명시 시 그대로).
+ *
+ * seen = 편집기가 마지막으로 본 저장 본문. 그 뒤 저장된 본문이 다른 것으로 바뀌었으면
+ * (다른 기기에서 온 내용·다른 탭에서 저장한 내용) 그 본문을 새 글로 남기고 나서 덮어쓴다.
+ */
+export async function updateEntry(id, patch, { aiChars = 0, seen } = {}) {
+  let copy = null;
+  const next = await editRow('entries', id, 'entry', async (existing) => {
+    const p = patch || {};
+    // 실제로 바뀐 필드가 없고 aiChars·명시 updated_at 도 없으면 불필요한 저장·업로드 생략.
+    const patchKeys = Object.keys(p).filter((k) => k !== 'updated_at');
+    const hasFieldChange = patchKeys.some((k) => !sameValue(k, existing[k], p[k]));
+    if (!hasFieldChange && !aiChars && !p.updated_at) return null;
     const now = nowIso();
     const row = {
       ...existing,
-      ...patch,
-      updated_at: patch?.updated_at || now,
+      ...p,
+      updated_at: p.updated_at || nextStamp(existing.updated_at),
     };
+    if (seen !== undefined && 'content' in p && (existing.content || '') !== (seen || '')
+      && existing.content !== p.content && hasText(existing.content)) {
+      copy = await keepLostText(existing);
+    }
     const savedCounts = existing.meta?.day_counts;
     if (savedCounts && row.meta?.day_counts == null) {
       row.meta = { ...row.meta, day_counts: savedCounts };
@@ -251,24 +312,26 @@ export async function updateEntry(id, patch, { aiChars = 0 } = {}) {
     // boolean 필드는 0/1 정규화
     if (patch && 'is_shared' in patch) row.is_shared = patch.is_shared ? 1 : 0;
     if (patch && 'pinned' in patch) row.pinned = patch.pinned ? 1 : 0;
-    await store.put(row);
     return row;
   });
-  enqueueSync(id);
+  if (copy) {
+    enqueueSync('entries', copy.id);
+    globalThis.todaySync?.announceCopy?.(copy);
+  }
   return next;
 }
 
-export async function addEntryAiChars(id, n, { content } = {}) {
+export async function addEntryAiChars(id, n, { content, seen } = {}) {
   const aiChars = Number.isInteger(n) && n > 0 ? n : 0;
   if (!aiChars && content === undefined) return null;
-  return updateEntry(id, content === undefined ? {} : { content }, { aiChars });
+  return updateEntry(id, content === undefined ? {} : { content }, { aiChars, seen });
 }
 
 /** AI 고쳐 쓰기를 되돌릴 때 — 그때 더한 AI 글자 수를 뺀다(0 아래로는 내려가지 않음). */
-export async function removeEntryAiChars(id, n, { content } = {}) {
+export async function removeEntryAiChars(id, n, { content, seen } = {}) {
   const aiChars = Number.isInteger(n) && n > 0 ? -n : 0;
   if (!aiChars && content === undefined) return null;
-  return updateEntry(id, content === undefined ? {} : { content }, { aiChars });
+  return updateEntry(id, content === undefined ? {} : { content }, { aiChars, seen });
 }
 
 /** soft delete — deleted_at 마킹 */
@@ -296,31 +359,13 @@ export async function countEntriesByKind(kind) {
 
 /**
  * Wave 11.5.9 — 휴지통 (deleted_at not null entries 전체).
- * 모든 kind 합집합. updated_at desc.
- * spec §6 line 70 — 30일 soft delete (자동 purge 는 별 wave Edge Function).
+ * 모든 kind 합집합. updated_at desc. (soft delete 항목은 복원 가능하며 자동 영구 삭제는 수행하지 않음)
  */
 export async function listDeletedEntries() {
   const all = await db().entries.toArray();
   return all
     .filter((r) => !!r.deleted_at)
     .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// 오프라인 큐 (Wave 11.5.5) — pending_sync 플래그 헬퍼
-// ───────────────────────────────────────────────────────────────────────────
-
-/** pending_sync = 1 인 entries 전부 (오프라인 → online 복귀 시 flush 대상). */
-export async function listPendingEntries() {
-  return await db().entries.where('pending_sync').equals(1).toArray();
-}
-
-/** pending_sync 플래그 직접 설정 (sync.js 가 호출). */
-export async function setPendingSync(id, value) {
-  const flag = value ? 1 : 0;
-  // updated_at 은 의도적으로 갱신 안 함 (sync 메타 변경은 기록상 변경 아님)
-  const updated = await db().entries.update(id, { pending_sync: flag });
-  return updated ? flag : null;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -342,31 +387,37 @@ export async function createExpense(input) {
     throw new Error(`[todayQueries] expense unknown source: ${input.source}`);
   }
   const ts = nowIso();
-  const row = {
-    id: input.id || newId(),
-    owner_id: input.owner_id,
-    spent_at: input.spent_at,
-    amount_krw: input.amount_krw,
-    foreign_amount: input.foreign_amount ?? null,
-    currency: input.currency ?? null,
-    merchant_raw: input.merchant_raw ?? null,
-    merchant: input.merchant ?? null,
-    brand: input.brand ?? null,
-    category: input.category ?? null,
-    card: input.card ?? null,
-    memo: input.memo ?? null,
-    merchant_url: input.merchant_url ?? null,
-    source: input.source,
-    sms_raw: input.sms_raw ?? null,
-    received_at: input.received_at ?? null,
-    meta: input.meta ?? {},
-    created_at: input.created_at || ts,
-    updated_at: input.updated_at || ts,
-    deleted_at: input.deleted_at || null,
-    pending_sync: 0,
-  };
-  await db().expenses.add(row);
-  enqueueExpenseSync(row.id);
+  const inst = db();
+  const row = await inst.transaction('rw', storesWithMeta(inst, inst.expenses), async () => {
+    const draft = {
+      id: input.id || newId(),
+      owner_id: input.owner_id,
+      spent_at: input.spent_at,
+      amount_krw: input.amount_krw,
+      foreign_amount: input.foreign_amount ?? null,
+      currency: input.currency ?? null,
+      merchant_raw: input.merchant_raw ?? null,
+      merchant: input.merchant ?? null,
+      brand: input.brand ?? null,
+      category: input.category ?? null,
+      card: input.card ?? null,
+      memo: input.memo ?? null,
+      merchant_url: input.merchant_url ?? null,
+      installment_months: input.installment_months ?? null,
+      source: input.source,
+      sms_raw: input.sms_raw ?? null,
+      received_at: input.received_at ?? null,
+      meta: input.meta ?? {},
+      created_at: input.created_at || ts,
+      updated_at: input.updated_at || ts,
+      deleted_at: input.deleted_at || null,
+    };
+    const { row: next, meta } = prepareEdit('expenses', null, null, draft);
+    await inst.expenses.add(next);
+    if (inst.sync_meta) await inst.sync_meta.put(meta);
+    return next;
+  });
+  enqueueSync('expenses', row.id);
   return row;
 }
 
@@ -375,16 +426,11 @@ export async function getExpense(id) {
 }
 
 export async function updateExpense(id, patch) {
-  const existing = await db().expenses.get(id);
-  if (!existing) throw new Error(`[todayQueries] expense not found: ${id}`);
-  const next = {
+  return editRow('expenses', id, 'expense', (existing) => ({
     ...existing,
     ...patch,
-    updated_at: patch?.updated_at || nowIso(),
-  };
-  await db().expenses.put(next);
-  enqueueExpenseSync(id);
-  return next;
+    updated_at: patch?.updated_at || nextStamp(existing.updated_at),
+  }));
 }
 
 export async function softDeleteExpense(id) {
@@ -395,8 +441,37 @@ export async function restoreExpense(id) {
   return await updateExpense(id, { deleted_at: null });
 }
 
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * [fromMs, toMsExclusive) 시각 구간 내 expenses (deleted 제외, spent_at desc).
+ * 서버 행('+00:00')과 클라이언트 행('.000Z')의 문자열 정렬 차이('+' < '.') 때문에
+ * 정확히 자정(15:00:00+00:00) 거래가 누락되지 않도록 ±1일 여유 색인 조회 후 인스턴트 비교.
+ */
+async function listExpensesByInstantRange(fromMs, toMsExclusive) {
+  const padFrom = new Date(fromMs - DAY_MS).toISOString();
+  const padTo = new Date(toMsExclusive + DAY_MS).toISOString();
+  const rows = await db().expenses
+    .where('spent_at')
+    .between(padFrom, padTo, true, true)
+    .toArray();
+  return rows
+    .filter((r) => {
+      if (r.deleted_at) return false;
+      const t = Date.parse(r.spent_at);
+      return Number.isFinite(t) && t >= fromMs && t < toMsExclusive;
+    })
+    .sort((a, b) => Date.parse(b.spent_at || '') - Date.parse(a.spent_at || ''));
+}
+
 /** [fromISO, toISO] 범위 내 expenses (deleted 제외, spent_at desc). */
 export async function listExpensesByRange(fromISO, toISO) {
+  const fromMs = Date.parse(fromISO);
+  const toMs = Date.parse(toISO);
+  if (Number.isFinite(fromMs) && Number.isFinite(toMs)) {
+    return await listExpensesByInstantRange(fromMs, toMs + 1);
+  }
   const rows = await db().expenses
     .where('spent_at')
     .between(fromISO, toISO, true, true)
@@ -406,24 +481,20 @@ export async function listExpensesByRange(fromISO, toISO) {
     .sort((a, b) => (b.spent_at || '').localeCompare(a.spent_at || ''));
 }
 
-/** 월 단위 listByRange (year, monthOneBased) — KST(UTC+9) 월 경계.
- *  사용자는 KST 달력으로 가계부를 봄. 캘린더/타임라인 버킷(isoToMockDate)도 로컬(KST) 기준이라,
- *  월 합계도 KST 로 맞춰야 일관됨. 이전 UTC 'Z' 경계는 매월 1일 0~9시(KST) 거래를 전월로 오집계했음
- *  (예: 5/1 05:00 KST = 4/30 20:00 UTC → 4월로 샜음). spent_at 은 UTC 인스턴트라 인스턴트 경계로 환산.
- *  KST 1일 00:00 = UTC 전날 15:00 (= Date.UTC(...) - 9h). */
+/** 월 단위 조회 (year, monthOneBased) — KST(UTC+9) 월 경계, 자정 정각 행 안전 포함. */
 export async function listExpensesByMonth(year, monthOneBased) {
-  const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-  const from = new Date(Date.UTC(year, monthOneBased - 1, 1, 0, 0, 0, 0) - KST_OFFSET_MS).toISOString();
-  const to = new Date(Date.UTC(year, monthOneBased, 1, 0, 0, 0, 0) - KST_OFFSET_MS - 1).toISOString();
-  return await listExpensesByRange(from, to);
+  const fromMs = Date.UTC(year, monthOneBased - 1, 1, 0, 0, 0, 0) - KST_OFFSET_MS;
+  const toMs = Date.UTC(year, monthOneBased, 1, 0, 0, 0, 0) - KST_OFFSET_MS;
+  return await listExpensesByInstantRange(fromMs, toMs);
 }
 
-/** 일 단위 listByRange (isoDate='YYYY-MM-DD'). 일자 시트 popover 용. */
+/** 일 단위 조회 (isoDate='YYYY-MM-DD') — KST(UTC+9) 일 경계. 일자 시트 popover·모바일 일간 카드용. */
 export async function listExpensesByDate(isoDate) {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return [];
-  const from = `${isoDate}T00:00:00.000Z`;
-  const to = `${isoDate}T23:59:59.999Z`;
-  return await listExpensesByRange(from, to);
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const fromMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) - KST_OFFSET_MS;
+  const toMs = fromMs + DAY_MS;
+  return await listExpensesByInstantRange(fromMs, toMs);
 }
 
 /** 카테고리별 합계 (월 단위). 사이드바·통계 화면용. */
@@ -453,13 +524,6 @@ export async function findExpenseBySmsRaw(ownerId, smsRaw, spentAt) {
     .filter((r) => r.sms_raw === smsRaw && r.spent_at === spentAt)
     .toArray();
   return rows[0] || null;
-}
-
-function enqueueExpenseSync(id) {
-  const sync = globalThis.todaySync;
-  if (sync && typeof sync.queueUploadExpense === 'function') {
-    sync.queueUploadExpense(id);
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -494,9 +558,10 @@ export async function createMerchantRule(input) {
     category: input.category ?? null,
     priority: typeof input.priority === 'number' ? input.priority : 0,
     updated_at: input.updated_at || ts,
-    pending_sync: 0,
+    pending_sync: input.scope === 'user' ? 1 : 0,
   };
   await db().merchant_rules.add(row);
+  if (row.pending_sync) enqueueSync('merchant_rules', row.id);
   return row;
 }
 
@@ -535,6 +600,7 @@ export async function upsertUserMerchantRule(pattern, values, userId) {
       pending_sync: 1,
     };
     await db().merchant_rules.update(hit.id, patch);
+    enqueueSync('merchant_rules', hit.id);
     return { ...hit, ...patch };
   }
   return await createMerchantRule({
@@ -596,18 +662,23 @@ export async function createComment(input) {
   if (!input?.author_id) throw new Error('[todayQueries] comment author_id 누락');
   if (!input?.body) throw new Error('[todayQueries] comment body 누락');
   const ts = nowIso();
-  const row = {
-    id: input.id || newId(),
-    entry_id: input.entry_id,
-    author_id: input.author_id,
-    body: input.body,
-    created_at: input.created_at || ts,
-    updated_at: input.updated_at || ts,
-    deleted_at: input.deleted_at || null,
-    pending_sync: 0,
-  };
-  await db().comments.add(row);
-  enqueueCommentSync(row.id);
+  const inst = db();
+  const row = await inst.transaction('rw', storesWithMeta(inst, inst.comments), async () => {
+    const draft = {
+      id: input.id || newId(),
+      entry_id: input.entry_id,
+      author_id: input.author_id,
+      body: input.body,
+      created_at: input.created_at || ts,
+      updated_at: input.updated_at || ts,
+      deleted_at: input.deleted_at || null,
+    };
+    const { row: next, meta } = prepareEdit('comments', null, null, draft);
+    await inst.comments.add(next);
+    if (inst.sync_meta) await inst.sync_meta.put(meta);
+    return next;
+  });
+  enqueueSync('comments', row.id);
   return row;
 }
 
@@ -616,16 +687,11 @@ export async function getComment(id) {
 }
 
 export async function updateComment(id, patch) {
-  const existing = await db().comments.get(id);
-  if (!existing) throw new Error(`[todayQueries] comment not found: ${id}`);
-  const next = {
+  return editRow('comments', id, 'comment', (existing) => ({
     ...existing,
     ...patch,
-    updated_at: patch?.updated_at || nowIso(),
-  };
-  await db().comments.put(next);
-  enqueueCommentSync(id);
-  return next;
+    updated_at: patch?.updated_at || nextStamp(existing.updated_at),
+  }));
 }
 
 export async function softDeleteComment(id) {
@@ -659,13 +725,6 @@ export async function countCommentsByEntries(entryIds) {
   return map;
 }
 
-function enqueueCommentSync(id) {
-  const sync = globalThis.todaySync;
-  if (sync && typeof sync.queueUploadComment === 'function') {
-    sync.queueUploadComment(id);
-  }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // reactions (이모지 리액션) — 0027 마이그 / schema v8. entry/comment 이중타겟 토글.
 // 순수 집계·토글 판정은 features/reactions.js. 여기선 Dexie CRUD + 조회만.
@@ -678,42 +737,49 @@ export async function createReaction(input) {
   const hasEntry = !!input.entry_id;
   const hasComment = !!input.comment_id;
   if (hasEntry === hasComment) throw new Error('[todayQueries] reaction 은 entry_id/comment_id 중 정확히 하나');
-  const row = {
-    id: input.id || newId(),
-    entry_id: input.entry_id ?? null,
-    comment_id: input.comment_id ?? null,
-    author_id: input.author_id,
-    emoji: input.emoji,
-    created_at: input.created_at || nowIso(),
-    pending_sync: 0,
-  };
-  await db().reactions.add(row);
-  enqueueReactionSync(row.id);
+  const store = db().reactions;
+  const row = await db().transaction('rw', store, async () => {
+    // 방금 지운 같은 반응이 서버에서 아직 지워지지 않았으면 그것을 되살린다 (새로 만들면 서버의 중복 금지에 걸린다).
+    const target = hasEntry ? { entry_id: input.entry_id } : { comment_id: input.comment_id };
+    const revived = await store.where(target)
+      .filter((r) => r.removed && r.author_id === input.author_id && r.emoji === input.emoji).first();
+    const next = revived ? { ...revived, removed: 0, pending_sync: 1 } : {
+      id: input.id || newId(),
+      entry_id: input.entry_id ?? null,
+      comment_id: input.comment_id ?? null,
+      author_id: input.author_id,
+      emoji: input.emoji,
+      created_at: input.created_at || nowIso(),
+      pending_sync: 1,
+    };
+    await store.put(next);
+    return next;
+  });
+  enqueueSync('reactions', row.id);
   return row;
 }
 
-/** 리액션 제거 (토글 오프) — Dexie 삭제 + 원격 delete. */
+/** 리액션 제거 (토글 오프). 서버에서 지워질 때까지 removed 표시로 남겨 두고 조회에서만 뺀다. */
 export async function removeReaction(id) {
   if (!id) return;
-  await db().reactions.delete(id);
-  const sync = globalThis.todaySync;
-  if (sync && typeof sync.deleteReactionRemote === 'function') sync.deleteReactionRemote(id);
+  await db().reactions.update(id, { removed: 1, pending_sync: 1 });
+  enqueueSync('reactions', id);
 }
 
 /** comment_id 별 리액션 rows. */
 export async function listReactionsByComment(commentId) {
-  return await db().reactions.where('comment_id').equals(commentId).toArray();
+  return await db().reactions.where('comment_id').equals(commentId).filter((r) => !r.removed).toArray();
 }
 
 /** entry_id 별 리액션 rows. */
 export async function listReactionsByEntry(entryId) {
-  return await db().reactions.where('entry_id').equals(entryId).toArray();
+  return await db().reactions.where('entry_id').equals(entryId).filter((r) => !r.removed).toArray();
 }
 
 /** comment_id 배열별 리액션 map (N+1 회피). */
 export async function listReactionsForComments(commentIds) {
   if (!commentIds?.length) return new Map();
-  const rows = await db().reactions.where('comment_id').anyOf(commentIds).toArray();
+  const rows = await db().reactions.where('comment_id').anyOf(commentIds).filter((r) => !r.removed).toArray();
   const map = new Map(commentIds.map((id) => [id, []]));
   for (const r of rows) { if (map.has(r.comment_id)) map.get(r.comment_id).push(r); }
   return map;
@@ -722,17 +788,10 @@ export async function listReactionsForComments(commentIds) {
 /** entry_id 배열별 리액션 map. */
 export async function listReactionsForEntries(entryIds) {
   if (!entryIds?.length) return new Map();
-  const rows = await db().reactions.where('entry_id').anyOf(entryIds).toArray();
+  const rows = await db().reactions.where('entry_id').anyOf(entryIds).filter((r) => !r.removed).toArray();
   const map = new Map(entryIds.map((id) => [id, []]));
   for (const r of rows) { if (map.has(r.entry_id)) map.get(r.entry_id).push(r); }
   return map;
-}
-
-function enqueueReactionSync(id) {
-  const sync = globalThis.todaySync;
-  if (sync && typeof sync.queueUploadReaction === 'function') {
-    sync.queueUploadReaction(id);
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -757,8 +816,7 @@ export async function addWritingSeconds(userId, deviceId, day, seconds) {
     await store.put(next);
     return next;
   });
-  const sync = globalThis.todaySync;
-  if (sync && typeof sync.queueUploadWritingTime === 'function') sync.queueUploadWritingTime(key);
+  enqueueSync('writing_time', key);
   return row;
 }
 
@@ -795,13 +853,9 @@ export async function markNotificationRead(id) {
   const existing = await db().notifications.get(id);
   if (!existing) return null;
   if (existing.read_at) return existing; // 이미 읽음
-  const next = { ...existing, read_at: nowIso() };
+  const next = { ...existing, read_at: nowIso(), pending_sync: 1 };
   await db().notifications.put(next);
-  // Supabase 측도 갱신 (Wave 11.7.2 sync 통합 예정 — 지금은 placeholder)
-  const sync = globalThis.todaySync;
-  if (sync && typeof sync.queueUploadNotification === 'function') {
-    sync.queueUploadNotification(id);
-  }
+  enqueueSync('notifications', id);
   return next;
 }
 
@@ -846,8 +900,6 @@ export const Queries = {
   togglePin,
   countEntriesByKind,
   listDeletedEntries,
-  listPendingEntries,
-  setPendingSync,
   // Wave 11.6.1 — expenses
   EXPENSE_SOURCES,
   createExpense,

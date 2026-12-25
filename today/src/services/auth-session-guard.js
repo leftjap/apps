@@ -7,6 +7,7 @@
  *  - 사용자/allowlist 명시 logout 직후엔 retry 우회 (markExplicitSignOut sentinel).
  */
 const REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+const REFRESH_EXPIRY_MARGIN_SEC = 10 * 60; // 만료 10분 이내일 때만 선제 refresh (오프라인 25초 락 차단)
 const SIGNED_OUT_RETRY_COOLDOWN_MS = 60 * 1000;
 const EXPLICIT_SIGNOUT_WINDOW_MS = 5 * 1000;
 
@@ -21,12 +22,19 @@ export function markExplicitSignOut() {
 
 async function safeRefresh(supabase) {
   if (_refreshing) return { skipped: 'in-flight' };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { skipped: 'offline' };
   if (Date.now() - _lastRefreshAt < REFRESH_COOLDOWN_MS) return { skipped: 'cooldown' };
   _refreshing = true;
   try {
     // 세션 없으면 refresh 시도 자체 무의미 (콘솔 noise + 만료 토큰 401 회피).
     const cur = await supabase.auth.getSession().catch(() => null);
-    if (!cur?.data?.session) return { skipped: 'no-session' };
+    const session = cur?.data?.session;
+    if (!session) return { skipped: 'no-session' };
+    // 토큰이 아직 충분히 유효하면 선제 refresh 생략 — 오프라인/저속망에서 auth-js 25초 락 회피.
+    if (typeof session.expires_at === 'number') {
+      const remainSec = session.expires_at - Math.floor(Date.now() / 1000);
+      if (remainSec > REFRESH_EXPIRY_MARGIN_SEC) return { skipped: 'still-fresh' };
+    }
     const { data, error } = await supabase.auth.refreshSession();
     if (!error && data?.session) {
       _lastRefreshAt = Date.now();

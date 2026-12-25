@@ -98,6 +98,12 @@ export function createTodayDB(name = 'today') {
   db.version(9).stores({
     writing_time: '&[user_id+day+device_id], user_id, day, pending_sync',
   });
+  // v10 — 동기화 메타 별도 보관(sync_meta: 구 번들 PGRST204 방지) + notifications.pending_sync 색인.
+  db.version(10).stores({
+    notifications:
+      '&id, recipient_id, kind, entry_id, comment_id, read_at, created_at, pending_sync',
+    sync_meta: '&id',
+  });
   return db;
 }
 

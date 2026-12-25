@@ -38,17 +38,36 @@ export async function mountPushToggle(user, opts = {}) {
   const getPushStatus = opts.getPushStatus || _getPushStatus;
 
   const { label } = await applyState(item, getPushStatus);
+  let lastEnableFailed = false;
 
   item.addEventListener('click', async (e) => {
     if (e && e.preventDefault) e.preventDefault();
     const cur = await getPushStatus();
     if (pushToggleLabel(cur).disabled) return;
+    let failedReason = null;
     try {
-      if (cur.subscribed) await disablePush();
-      else await enablePush(user);
+      // 이전 서버 등록 실패 상태('등록 실패')에서 재클릭하면 해제가 아니라 다시 등록 시도.
+      if (cur.subscribed && !lastEnableFailed) {
+        await disablePush();
+      } else {
+        const res = await enablePush(user);
+        if (res && res.ok === false) failedReason = res.reason;
+      }
     } catch (err) {
+      failedReason = 'exception';
       console.warn('[pushToggle] 토글 실패', err && err.message);
     }
+    if (failedReason && failedReason !== 'denied') {
+      lastEnableFailed = true;
+      const sub = item.querySelector('.shortcut') || item.querySelector('#pushToggleState');
+      if (sub) sub.textContent = '등록 실패';
+      item.setAttribute('aria-checked', 'false');
+      if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert('알림 등록을 서버에 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      }
+      return;
+    }
+    lastEnableFailed = false;
     await applyState(item, getPushStatus);
   });
 

@@ -279,25 +279,25 @@ describe('본문 저장일별 분량', () => {
     });
   });
 
-  it.each([false, true])('자동 저장과 같은 날 AI 누적 및 pending 변경을 보존한다 (AI 먼저: %s)', async (aiFirst) => {
+  it.each([false, true])('자동 저장과 같은 날 AI 누적 변경을 보존한다 (AI 먼저: %s)', async (aiFirst) => {
     const e = await createEntry({ ...(await legacyEntry()), id: 'tracked', meta: { day_counts: { [yesterday]: 600 } } });
     const save = () => updateEntry(e.id, { content: '가'.repeat(900) });
     const addAi = () => Queries.addEntryAiChars(e.id, 100);
-    await Promise.all([aiFirst ? addAi() : save(), setPendingSync(e.id, 1), aiFirst ? save() : addAi()]);
+    await Promise.all([aiFirst ? addAi() : save(), aiFirst ? save() : addAi()]);
     expect(await getEntry(e.id)).toMatchObject({
       pending_sync: 1, meta: { ai_chars: 100, day_counts: { [yesterday]: 600, [today]: 800 } },
     });
   });
 });
 
-describe('setPendingSync', () => {
-  it('업로드 완료와 동시에 저장한 AI 글자 수를 보존한다', async () => {
+describe('동시 갱신 보존', () => {
+  it('본문 수정과 동시에 저장한 AI 글자 수를 보존한다', async () => {
     const e = await createEntry({ owner_id: OWNER, kind: 'navi' });
     await Promise.all([
-      setPendingSync(e.id, 0),
+      updateEntry(e.id, { title: '동시 제목' }),
       Queries.addEntryAiChars(e.id, 5),
     ]);
-    expect(await getEntry(e.id)).toMatchObject({ pending_sync: 0, meta: { ai_chars: 5 } });
+    expect(await getEntry(e.id)).toMatchObject({ pending_sync: 1, title: '동시 제목', meta: { ai_chars: 5 } });
   });
 });
 
@@ -532,43 +532,28 @@ describe('window.todayDB 미초기화', () => {
 // Wave 11.5.5 — 오프라인 큐 헬퍼
 // ─────────────────────────────────────────────────────────────────────────
 
-describe('listPendingEntries / setPendingSync', () => {
-  it('생성 직후 pending_sync = 0 (기본 미마킹)', async () => {
+describe('오프라인 대기 플래그 (쓰기 시점 즉시 pending_sync = 1)', () => {
+  it('createEntry 직후 pending_sync = 1 이고 sync_meta 가 기록된다', async () => {
     const e = await createEntry({ owner_id: OWNER, kind: 'navi' });
     const got = await getEntry(e.id);
-    // createEntry 가 명시 안 함 — undefined 또는 0
-    expect(got.pending_sync ?? 0).toBe(0);
+    expect(got.pending_sync).toBe(1);
+    expect('sync_base' in got).toBe(false);
+    const meta = await globalThis.todayDB.sync_meta.get(`entries:${e.id}`);
+    expect(meta).toMatchObject({ sync_base: null, local_rev: 1 });
   });
 
-  it('setPendingSync(id, true) 후 listPendingEntries 에 포함', async () => {
-    const e1 = await createEntry({ owner_id: OWNER, kind: 'navi' });
-    const e2 = await createEntry({ owner_id: OWNER, kind: 'fiction' });
-    await setPendingSync(e1.id, true);
-    const pending = await listPendingEntries();
-    expect(pending).toHaveLength(1);
-    expect(pending[0].id).toBe(e1.id);
-  });
-
-  it('setPendingSync(id, false) 로 해제', async () => {
-    const e = await createEntry({ owner_id: OWNER, kind: 'navi' });
-    await setPendingSync(e.id, true);
-    expect((await listPendingEntries()).length).toBe(1);
-    await setPendingSync(e.id, false);
-    expect((await listPendingEntries()).length).toBe(0);
-  });
-
-  it('setPendingSync 없는 id 는 null 반환', async () => {
-    const r = await setPendingSync('nonexistent', true);
-    expect(r).toBeNull();
-  });
-
-  it('updated_at 은 setPendingSync 로 변경되지 않음 (sync 메타 변경 ≠ 기록 변경)', async () => {
-    const e = await createEntry({ owner_id: OWNER, kind: 'navi' });
-    const before = (await getEntry(e.id)).updated_at;
+  it('변경이 없는 updateEntry 는 updated_at 을 바꾸지 않고 쓰기를 생략한다', async () => {
+    const e = await createEntry({ owner_id: OWNER, kind: 'navi', title: '같음', content: '<p>본문</p>' });
+    const before = e.updated_at;
     await new Promise((r) => setTimeout(r, 5));
-    await setPendingSync(e.id, true);
-    const after = (await getEntry(e.id)).updated_at;
-    expect(after).toBe(before);
+    const after = await updateEntry(e.id, { title: '같음', content: '<p>본문</p>' });
+    expect(after.updated_at).toBe(before);
+  });
+
+  it('getEntryByKindNumber — navi 조회 실패 시 소연 옛 soyoun_navi 로 fallback', async () => {
+    const e = await createEntry({ owner_id: OWNER, kind: 'soyoun_navi', kind_number: 4, title: '소연 옛글' });
+    const found = await Queries.getEntryByKindNumber(OWNER, 'navi', 4);
+    expect(found?.id).toBe(e.id);
   });
 });
 
@@ -590,7 +575,7 @@ describe('createExpense', () => {
     expect(e.amount_krw).toBe(5500);
     expect(e.merchant).toBe('GS25');
     expect(e.deleted_at).toBeNull();
-    expect(e.pending_sync).toBe(0);
+    expect(e.pending_sync).toBe(1);
     expect(e.created_at).toBe(e.updated_at);
   });
 
@@ -653,18 +638,19 @@ describe('listExpensesByRange / listExpensesByMonth (KST 월 경계)', () => {
   });
 });
 
-describe('listExpensesByDate (Wave 11.6.3.2 — 일자 popover)', () => {
+describe('listExpensesByDate (KST 일 경계 — 자정 정각 +00:00 포함)', () => {
   beforeEach(async () => {
-    await createExpense({ owner_id: OWNER, spent_at: '2026-04-15T03:00:00.000Z', amount_krw: 1000, source: 'manual' });
-    await createExpense({ owner_id: OWNER, spent_at: '2026-04-15T15:00:00.000Z', amount_krw: 2000, source: 'manual' });
-    await createExpense({ owner_id: OWNER, spent_at: '2026-04-15T23:59:00.000Z', amount_krw: 3000, source: 'manual' });
-    await createExpense({ owner_id: OWNER, spent_at: '2026-04-16T00:00:00.000Z', amount_krw: 9999, source: 'manual' });
+    // KST 2026-04-15 = 2026-04-14T15:00:00Z ~ 2026-04-15T14:59:59.999Z
+    await createExpense({ owner_id: OWNER, spent_at: '2026-04-14T15:00:00+00:00', amount_krw: 1000, source: 'manual' }); // KST 4/15 00:00 정각 (+00:00)
+    await createExpense({ owner_id: OWNER, spent_at: '2026-04-14T20:00:00.000Z', amount_krw: 2000, source: 'manual' }); // KST 4/15 05:00 새벽
+    await createExpense({ owner_id: OWNER, spent_at: '2026-04-15T14:59:00.000Z', amount_krw: 3000, source: 'manual' }); // KST 4/15 23:59
+    await createExpense({ owner_id: OWNER, spent_at: '2026-04-15T15:00:00+00:00', amount_krw: 9999, source: 'manual' }); // KST 4/16 00:00 정각 (다음날)
   });
 
-  it('정상 ISO date → 해당 일자 row 만 (15일 3건)', async () => {
+  it('정상 ISO date → KST 해당 일자 row 만 (15일 3건, 00:00~08:59 KST 포함)', async () => {
     const rows = await listExpensesByDate('2026-04-15');
     expect(rows).toHaveLength(3);
-    expect(rows.every((r) => r.spent_at.startsWith('2026-04-15'))).toBe(true);
+    expect(rows.map((r) => r.amount_krw)).toEqual([3000, 2000, 1000]);
   });
 
   it('spent_at desc 정렬', async () => {
@@ -678,6 +664,11 @@ describe('listExpensesByDate (Wave 11.6.3.2 — 일자 popover)', () => {
     await softDeleteExpense(rows[0].id);
     const after = await listExpensesByDate('2026-04-15');
     expect(after).toHaveLength(2);
+  });
+
+  it('KST 4/16 00:00 정각(+00:00)은 16일에 속한다', async () => {
+    const rows = await listExpensesByDate('2026-04-16');
+    expect(rows.map((r) => r.amount_krw)).toEqual([9999]);
   });
 
   it('null/빈/형식 mismatch → []', async () => {

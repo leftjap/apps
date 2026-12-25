@@ -14,7 +14,7 @@
 import { Auth } from './services/auth.js';
 import { supabase, storageKey } from './services/supabase.js';
 import { installAuthSessionGuard } from './services/auth-session-guard.js';
-import { backupSession, restoreSessionIfMissing } from './services/auth-session-backup.js';
+import { backupSession, readBackupUser, restoreSessionIfMissing } from './services/auth-session-backup.js';
 import { markLogin } from './services/auth-diag.js';
 import { Profile } from './services/profile.js';
 import { Entries } from './features/entries.js';
@@ -31,7 +31,7 @@ import { Account } from './features/account.js';
 import { Admin } from './features/admin.js';
 import { Comments } from './features/comments.js';
 import { mountPushToggle } from './features/pushToggle.js';
-import { mountBadgeClear } from './services/push.js';
+import { mountBadgeClear, syncExistingPushSubscription } from './services/push.js';
 import { Sync } from './db/sync.js';
 import { DevSeed } from './db/devSeed.js';
 import { showAuthenticated, showLogin, setRouterUser } from './app.js';
@@ -41,21 +41,92 @@ Auth.registerOnSignOut(() => Sync.stopSync());
 // 글쓰기 시간 — DB 가 닫히기 전에 저장하고 시계를 멈춤 (다음 계정 DB 에 섞이지 않게)
 Auth.registerOnSignOut(() => WritingTime.stopWritingTime());
 
-// 페이지 unload 시 pending upload flush (Wave 11.5.3.2)
+// 페이지 이탈·숨김 시 미저장 편집본 Dexie 저장 + 대기 업로드 즉시 발송 (A3/NEW-28).
+// 포그라운드 복귀(30초 이상 숨김 후)·online 복귀 시 전체 테이블 resync (A4/A10/F4).
+let _hiddenAt = 0;
+let _offlineBooted = false;
+let _pendingPushOpen = null;
+
+function flushEditorAndUploads() {
+  // 1) 이미 예약된 업로드 타이머 즉시 발송
+  try { (Sync.flushUploads || Sync.flushPendingUploads)?.(); } catch (_) { /* noop */ }
+  // 2) 미저장 편집본 Dexie 저장 완료 직후 새로 예약된 타이머도 이어서 발송 (순서 경합 해소)
+  try {
+    const p = Entries.flushDirtyNow?.();
+    if (p && typeof p.finally === 'function') {
+      p.finally(() => {
+        try { (Sync.flushUploads || Sync.flushPendingUploads)?.(); } catch (_) { /* noop */ }
+      });
+    }
+  } catch (_) { /* noop */ }
+}
+
+async function tryRecoverOfflineSession() {
+  if (!_offlineBooted) return false;
+  const r = await restoreSessionIfMissing(supabase, storageKey).catch(() => ({ restored: false }));
+  if (r.restored) {
+    _offlineBooted = false;
+    return true;
+  }
+  return false;
+}
+
+async function openFromPushPayload({ entryId, commentId }) {
+  if (!entryId) return;
+  try { await Entries.flushDirtyNow?.(); } catch (_) { /* noop */ }
+  await Notifications.handleNotifClick?.({ entry_id: entryId, comment_id: commentId || null });
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', () => {
-    Sync.flushPendingUploads();
+  try {
+    const params = new URLSearchParams(window.location?.search || '');
+    const openEntry = params.get('openEntry');
+    const openComment = params.get('openComment');
+    if (openEntry) {
+      _pendingPushOpen = { entryId: openEntry, commentId: openComment || null };
+      params.delete('openEntry');
+      params.delete('openComment');
+      const qs = params.toString();
+      const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash || ''}`;
+      window.history?.replaceState?.(null, '', nextUrl);
+    }
+  } catch (_) { /* noop */ }
+
+  window.addEventListener('beforeunload', flushEditorAndUploads);
+  window.addEventListener('pagehide', flushEditorAndUploads);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        _hiddenAt = Date.now();
+        flushEditorAndUploads();
+      } else if (document.visibilityState === 'visible') {
+        if (_offlineBooted) {
+          tryRecoverOfflineSession().then((recovered) => {
+            if (recovered) Sync.resync?.().catch((e) => console.warn('[main] recovered resync 실패', e));
+          });
+        } else if (_hiddenAt && Date.now() - _hiddenAt >= 30_000) {
+          Sync.resync?.().catch((e) => console.warn('[main] foreground resync 실패', e));
+        }
+        _hiddenAt = 0;
+      }
+    });
+  }
+  window.addEventListener('online', async () => {
+    await tryRecoverOfflineSession();
+    if (typeof Sync.resync === 'function') {
+      Sync.resync().catch((e) => console.warn('[main] online resync 실패', e));
+    } else {
+      Sync.flushPendingFromDexie?.().catch((e) => console.warn('[main] online flush 실패', e));
+    }
   });
-  // online 복귀 시 Dexie pending 재push (Wave 11.5.5 + 11.6.2: entries + expenses)
-  window.addEventListener('online', () => {
-    Sync.flushPendingFromDexie().catch((e) => console.warn('[main] online flush entries 실패', e));
-    Sync.flushPendingExpensesFromDexie().catch((e) =>
-      console.warn('[main] online flush expenses 실패', e),
-    );
-    Sync.flushPendingWritingTimeFromDexie().catch((e) =>
-      console.warn('[main] online flush writing_time 실패', e),
-    );
-  });
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker?.addEventListener) {
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      const msg = event?.data;
+      if (msg?.type === 'today-open-entry' && msg.entryId) {
+        Sync.resync?.().catch(() => {}).finally(() => openFromPushPayload(msg));
+      }
+    });
+  }
   // 새 빌드 적용은 SW 'prompt' 모드가 담당 — 새 SW 는 대기했다가 다음 콜드스타트에 활성화
   // (vite.config.js registerType 주석 참조). 과거 controllerchange 강제 reload(ef872e0)는
   // 배포 후 첫 실행마다 "2번 로딩"을 유발해 제거 (2026-07-16).
@@ -111,8 +182,10 @@ async function handleSession(session) {
   } catch (e) {
     console.warn('[main] devSeed cleanup 실패 (무시):', e?.message || e);
   }
-  // ensureProfile 은 RLS · 네트워크 오류 시 null 반환 — 화면은 그대로 진입 (UX 우선)
-  await Profile.ensureProfile(user);
+  // ensureProfile 은 비차단 백그라운드 실행 — 오프라인/저속망에서 32초 로딩 화면 차단 (NEW-22).
+  Profile.ensureProfile(user).catch((e) =>
+    console.warn('[main] ensureProfile 실패 (무시):', e?.message || e),
+  );
   setRouterUser(user.id);
   showAuthenticated(user);
   // mocks DOM 마운트 후 entries / expenses / notifications 부착 (setTimeout 0 — 동일 task 안 mocks IIFE 실행 보장)
@@ -144,6 +217,10 @@ async function handleSession(session) {
     );
     // 앱 진입·포그라운드 복귀 시 아이콘 배지 클리어 + badge_seen_at 기록(배지 카운트 기준점).
     mountBadgeClear({ user });
+    // 이미 허용·구독된 브라우저 푸시 구독을 서버에 조용히 재확인 (D3).
+    syncExistingPushSubscription?.(user)?.catch?.((e) =>
+      console.warn('[main] syncExistingPushSubscription 실패', e?.message || e),
+    );
     // Wave 11.8 — admin UI (사용자별 매핑 편집)
     Admin.mountAdminView(user).catch((e) =>
       console.warn('[main] mountAdminView 실패', e?.message || e),
@@ -152,39 +229,45 @@ async function handleSession(session) {
       console.warn('[main] mountCommentsView 실패', e?.message || e),
     );
   }, 0);
-  // Supabase → Dexie 다운로드 동기화 (Wave 11.5.3.1) — 백그라운드, 실패해도 화면 진입.
-  // 2026-05-04 race fix: pullAll 완료 후 active 카테고리 재렌더 (mountEntriesView/mountExpensesView 가
-  // 빈 Dexie 상태에서 초기 렌더 → mocks fixture/empty state 노출되는 문제 해결).
-  Sync.startSync(user)
-    .catch((e) => { console.warn('[main] startSync 실패', e); return null; })
-    .then(async () => {
-      try {
-        // Wave 11.8 — pullAll 완료 후 사용자 매핑 DB → 캐시 재로드 (빈 Dexie 상태에서 채워진 후).
-        await Classifier.loadUserMappings(user.id);
+  // pull 완료 후 UI 갱신 — 부팅 직후뿐 아니라 포그라운드 복귀·재연결 resync 뒤에도 실행.
+  // 단 현재 작성 중인 글/열려 있는 글을 최신 글로 덮어쓰지 않고(Entries.refreshAfterSync), 가계부는 현재 월 유지.
+  const onPulled = async () => {
+    try {
+      await Classifier.loadUserMappings(user.id);
+      if (typeof Entries.refreshAfterSync === 'function') {
+        await Entries.refreshAfterSync();
+      } else {
         Entries.rebindCategoryObserver?.();
-        Expenses.rebindCategoryObserver?.();
-        Expenses.refreshSidebarExpenseTotal?.();
-        // Wave 11.8 — 모달 카테고리 picker 가 DB 매핑 반영하도록 재빌드 (mount 시점엔 Dexie 비어 있었음).
-        Expenses.rebuildExpModalCatGrid?.();
-        // Wave 11.8 — admin view 도 pullAll 완료 후 재렌더 (mount 시점엔 빈 화면이었음).
-        Admin.refreshActive?.()?.catch?.((e) =>
-          console.warn('[main] Admin.refreshActive 실패', e?.message || e),
-        );
-        // 회귀 3 fix — pullAll 완료 후 알림 배지 재계산 (Dexie 빈 상태 → 채워진 후 갱신)
-        Notifications.refreshAlertBadge?.();
-        // 사이드바 캘린더 — pullAll 완료 후 재집계 (mount 시점엔 Dexie 가 비어 있을 수 있음)
-        SidebarCal.refresh?.()?.catch?.((e) =>
-          console.warn('[main] SidebarCal.refresh 실패', e?.message || e),
-        );
-        // 회귀 5 fix — pullAll 완료 후 현재 article 댓글 영역 재마운트.
-        // 진짜 원인 fix (renderDocFromRow in-place patch) 후 setTimeout 우회 불필요. 즉시 호출.
-        Comments.refreshArticleComments?.()?.catch?.((e) =>
-          console.warn('[main] refreshArticleComments 실패', e?.message || e),
-        );
-      } catch (e) {
-        console.warn('[main] post-sync refresh 실패', e?.message || e);
       }
-    });
+      if (typeof Expenses.refreshExpenseView === 'function') {
+        await Expenses.refreshExpenseView();
+      } else {
+        Expenses.rebindCategoryObserver?.();
+      }
+      Expenses.refreshSidebarExpenseTotal?.();
+      Expenses.rebuildExpModalCatGrid?.();
+      Admin.refreshActive?.()?.catch?.((e) =>
+        console.warn('[main] Admin.refreshActive 실패', e?.message || e),
+      );
+      Notifications.refreshAlertBadge?.();
+      SidebarCal.refresh?.()?.catch?.((e) =>
+        console.warn('[main] SidebarCal.refresh 실패', e?.message || e),
+      );
+      Comments.refreshArticleComments?.()?.catch?.((e) =>
+        console.warn('[main] refreshArticleComments 실패', e?.message || e),
+      );
+      if (_pendingPushOpen) {
+        const target = _pendingPushOpen;
+        _pendingPushOpen = null;
+        await openFromPushPayload(target);
+      }
+    } catch (e) {
+      console.warn('[main] post-sync refresh 실패', e?.message || e);
+    }
+  };
+
+  Sync.startSync(user, { onPulled })
+    .catch((e) => { console.warn('[main] startSync 실패', e); return null; });
 
   // Wave 11.8 — 다른 디바이스의 admin UI 편집이 realtime 으로 들어오면 classifier 캐시 무효화.
   // sync.js handleUserMappingChange 가 Dexie put/delete 후 listener 전파 → 여기서 reload.
@@ -243,13 +326,25 @@ async function bootstrap() {
       || event === 'USER_UPDATED'
     ) {
       if (session) {
+        _offlineBooted = false;
         backupSession(storageKey, session); // 복원용 미러 (rotation OFF 라 refresh 토큰 장수명)
         markLogin(storageKey); // 진단 마커 (eviction 판별용)
         await handleSession(session);
       } else if (event === 'INITIAL_SESSION') {
         // 부팅 시 토큰 없음 → 백업으로 1회 복원 시도 (성공 시 SIGNED_IN 후속 발화로 재진입)
         const r = await restoreSessionIfMissing(supabase, storageKey);
-        if (!r.restored) await handleSession(null);
+        if (!r.restored) {
+          // 오프라인/네트워크 오류로 복원 보류 시 로컬 백업 사용자 정보로 즉시 진입 (A13/NEW-16).
+          const offlineUser = (r.reason === 'offline' || r.reason === 'network-error')
+            ? readBackupUser(storageKey)
+            : null;
+          if (offlineUser) {
+            _offlineBooted = true;
+            await handleSession({ user: offlineUser });
+          } else {
+            await handleSession(null);
+          }
+        }
       } else {
         await handleSession(session);
       }
@@ -257,6 +352,11 @@ async function bootstrap() {
       // 비정상 제거면 백업으로 복원 (명시 로그아웃은 백업이 이미 폐기돼 복원 안 됨)
       const r = await restoreSessionIfMissing(supabase, storageKey);
       if (r.restored) return;
+      // 오프라인/일시 네트워크 오류로 복원이 보류된 경우 백업 사용자 상태 유지 (로그인 화면 강제 퇴출 방지)
+      if ((r.reason === 'offline' || r.reason === 'network-error') && (_bootedUserId || readBackupUser(storageKey))) {
+        _offlineBooted = true;
+        return;
+      }
       // resetBootAndShowLogin 을 콜백으로 전달 — guard 가 실제 로그아웃(explicit/cooldown/
       // 미복원)일 때만 이를 호출해 부팅 가드를 리셋 → 동일 계정 재로그인이 정상 재부팅됨.
       // recovered:true(조용히 복원)면 콜백 미호출 → 부팅 유지(불필요 재부팅 방지).

@@ -1,67 +1,84 @@
-import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import { afterEach, describe, it, expect } from 'vitest';
+import { createFakeServer } from './testkit/fakeServer.js';
+import { createDevice } from './testkit/device.js';
 
-const state = vi.hoisted(() => ({ row: null, readError: null, race: false }));
-vi.mock('../services/supabase.js', () => ({
-  supabase: { from: () => {
-    let mode, payload, expected;
-    const q = {
-      select: () => q,
-      eq: (key, value) => { if (key === 'meta') expected = value; return q; },
-      maybeSingle: async () => ({ data: structuredClone(state.row), error: state.readError }),
-      upsert: async (value) => { state.row = structuredClone(value); return { error: null }; },
-      insert: async (value) => { state.row = structuredClone(value); return { error: null }; },
-      update: (value) => { mode = 'update'; payload = value; return q; },
-      then: (resolve) => {
-        if (state.race) {
-          state.race = false;
-          state.row.meta = { ...state.row.meta, ingest_gap_alert: { slot: 'new-week', state: 'sent' } };
-        }
-        const before = typeof expected === 'string' ? JSON.parse(expected) : expected;
-        if (mode === 'update' && JSON.stringify(before) === JSON.stringify(state.row.meta)) {
-          state.row = structuredClone(payload);
-          resolve({ data: [{ id: payload.id }], error: null });
-        } else resolve({ data: [], error: null });
-      },
-    };
-    return q;
-  } },
-}));
-const { pushExpense } = await import('./sync.js');
-const id = '11111111-1111-4111-8111-111111111111';
+const OWNER = '7bae5645-61c6-4476-9ff2-4c30a72812ff';
+const ID = '11111111-1111-4111-8111-111111111111';
+
+const devices = [];
+async function makeDevice(server) {
+  const d = await createDevice(server, OWNER);
+  devices.push(d);
+  return d;
+}
+
+afterEach(async () => {
+  while (devices.length) await devices.pop().dispose();
+});
 
 describe('expense edits preserve server ingest metadata', () => {
-  let local;
-  beforeEach(() => {
-    state.readError = null;
-    state.race = false;
-    state.row = { id, owner_id: 'owner', memo: 'before', meta: { ingest_channel: 'backfill', ingest_gap_alert: { slot: 'week', state: 'sent' } } };
-    local = { id, owner_id: 'owner', memo: 'edited offline', meta: {}, pending_sync: 1 };
-    globalThis.todayDB = { expenses: { get: async () => local, put: async (value) => { local = value; } } };
-  });
-  afterEach(() => { delete globalThis.todayDB; });
-
   it('uploads the user edit without erasing private-alert or backfill evidence', async () => {
-    const result = await pushExpense(id);
-    expect(result.status).toBe('ok');
-    expect(state.row.memo).toBe('edited offline');
-    expect(state.row.meta.ingest_gap_alert).toEqual({ slot: 'week', state: 'sent' });
-    expect(state.row.meta.ingest_channel).toBe('backfill');
-    expect(local.meta).toEqual(state.row.meta);
+    const server = createFakeServer();
+    server.seed('today_expenses', [{
+      id: ID, owner_id: OWNER, spent_at: '2026-12-20T05:00:00Z', amount_krw: 15000,
+      source: 'sms', memo: 'before',
+      meta: { ingest_channel: 'backfill', ingest_gap_alert: { slot: 'week', state: 'sent' } },
+      created_at: '2026-12-20T05:00:00Z', updated_at: '2026-12-20T05:00:00Z',
+    }]);
+
+    const dev = await makeDevice(server);
+    await dev.start();
+    await dev.edit((Q) => Q.updateExpense(ID, { memo: 'edited offline' }));
+
+    const row = server.find('today_expenses', ID);
+    expect(row.memo).toBe('edited offline');
+    expect(row.meta.ingest_gap_alert).toEqual({ slot: 'week', state: 'sent' });
+    expect(row.meta.ingest_channel).toBe('backfill');
   });
 
-  it('retries if the monitor claims an alert between the read and the edit', async () => {
-    state.race = true;
-    const result = await pushExpense(id);
-    expect(result.status).toBe('ok');
-    expect(state.row.memo).toBe('edited offline');
-    expect(state.row.meta.ingest_gap_alert).toEqual({ slot: 'new-week', state: 'sent' });
+  it('preserves server meta even if the monitor claims an alert while the edit is in flight', async () => {
+    const server = createFakeServer();
+    server.seed('today_expenses', [{
+      id: ID, owner_id: OWNER, spent_at: '2026-12-20T05:00:00Z', amount_krw: 15000,
+      source: 'sms', memo: 'before',
+      meta: { ingest_channel: 'live' },
+      created_at: '2026-12-20T05:00:00Z', updated_at: '2026-12-20T05:00:00Z',
+    }]);
+
+    const dev = await makeDevice(server);
+    await dev.start();
+    let raced = false;
+    server.before = (ctx) => {
+      if (ctx.table === 'today_expenses' && ctx.op === 'update' && !raced) {
+        raced = true;
+        // check-ingest-gap.mjs updates meta without changing updated_at
+        server.change('today_expenses', ID, {
+          meta: { ingest_channel: 'live', ingest_gap_alert: { slot: 'new-week', state: 'sent' } },
+        });
+      }
+    };
+
+    await dev.edit((Q) => Q.updateExpense(ID, { memo: 'edited offline' }));
+    const row = server.find('today_expenses', ID);
+    expect(row.memo).toBe('edited offline');
+    expect(row.meta.ingest_gap_alert).toEqual({ slot: 'new-week', state: 'sent' });
   });
 
-  it('keeps the local edit pending when server metadata cannot be read', async () => {
-    state.readError = { message: 'offline' };
-    const result = await pushExpense(id);
-    expect(result.status).toBe('error');
-    expect(state.row.memo).toBe('before');
-    expect(local.pending_sync).toBe(1);
+  it('keeps the local edit pending when offline', async () => {
+    const server = createFakeServer();
+    server.seed('today_expenses', [{
+      id: ID, owner_id: OWNER, spent_at: '2026-12-20T05:00:00Z', amount_krw: 15000,
+      source: 'sms', memo: 'before', meta: { ingest_channel: 'live' },
+      created_at: '2026-12-20T05:00:00Z', updated_at: '2026-12-20T05:00:00Z',
+    }]);
+
+    const dev = await makeDevice(server);
+    await dev.start();
+    dev.client.offline = true;
+    await dev.edit((Q) => Q.updateExpense(ID, { memo: 'offline edit' }));
+
+    expect(server.find('today_expenses', ID).memo).toBe('before');
+    expect((await dev.db.expenses.get(ID)).pending_sync).toBe(1);
   });
 });

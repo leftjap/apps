@@ -24,7 +24,12 @@ function mockClient() {
     };
     return obj;
   }
-  return { from: () => builder() };
+  return {
+    auth: { getSession: async () => ({ data: { session: { user: { id: 'u1' } } }, error: null }) },
+    channel: () => ({ on() { return this; }, subscribe() { return this; } }),
+    removeChannel() {},
+    from: () => builder(),
+  };
 }
 
 vi.mock('../services/supabase.js', () => ({
@@ -33,7 +38,7 @@ vi.mock('../services/supabase.js', () => ({
 }));
 
 const { createTodayDB } = await import('./schema.js');
-const { pullTable, pushWritingTime, TABLE_MAP } = await import('./sync.js');
+const { pullTable, upload, startSync, stopSync, TABLE_MAP } = await import('./sync.js');
 const { addWritingSeconds, listWritingTime } = await import('./queries.js');
 
 const U = 'u1';
@@ -50,15 +55,17 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  stopSync();
   globalThis.todayDB = null;
   await db.delete();
 });
 
 describe('schema — 글쓰기 시간 스토어', () => {
-  it('새 스키마 버전 9 에 writing_time 스토어 (복합 키 user_id+day+device_id)', () => {
-    expect(db.verno).toBe(9);
+  it('스키마 버전 10 에 writing_time·sync_meta 스토어와 notifications.pending_sync 색인이 있다', () => {
+    expect(db.verno).toBe(10);
     const t = db.table('writing_time');
     expect(t.schema.primKey.keyPath).toEqual(['user_id', 'day', 'device_id']);
+    expect(db.table('sync_meta').schema.primKey.keyPath).toBe('id');
   });
 });
 
@@ -94,10 +101,11 @@ describe('pullTable writing_time — 로컬이 더 크면 로컬 유지', () => 
   });
 });
 
-describe('pushWritingTime', () => {
+describe('upload writing_time', () => {
   it('복합 키로 upsert 하고 성공하면 pending_sync=0', async () => {
+    await startSync({ id: U });
     await addWritingSeconds(U, 'mac', '2026-11-29', 75);
-    const r = await pushWritingTime([U, '2026-11-29', 'mac']);
+    const r = await upload('writing_time', [U, '2026-11-29', 'mac']);
     expect(r.status).toBe('ok');
     expect(upserts[0].payload).toEqual({ user_id: U, day: '2026-11-29', device_id: 'mac', seconds: 75 });
     expect(upserts[0].opts).toEqual({ onConflict: 'user_id,day,device_id' });
@@ -105,9 +113,10 @@ describe('pushWritingTime', () => {
   });
 
   it('올리는 사이 seconds 가 늘면 pending 을 해제하지 않는다', async () => {
+    await startSync({ id: U });
     await addWritingSeconds(U, 'mac', '2026-11-29', 75);
     duringUpsert = () => addWritingSeconds(U, 'mac', '2026-11-29', 15);
-    await pushWritingTime([U, '2026-11-29', 'mac']);
+    await upload('writing_time', [U, '2026-11-29', 'mac']);
     const row = await db.writing_time.get([U, '2026-11-29', 'mac']);
     expect(row.seconds).toBe(90);
     expect(row.pending_sync).toBe(1);

@@ -12,15 +12,45 @@ function bkKey(storageKey) {
 export function backupSession(storageKey, session) {
   try {
     if (!storageKey || !session?.refresh_token) return;
+    const user = session.user
+      ? { id: session.user.id, email: session.user.email, user_metadata: session.user.user_metadata }
+      : null;
     localStorage.setItem(
       bkKey(storageKey),
-      JSON.stringify({ access_token: session.access_token, refresh_token: session.refresh_token }),
+      JSON.stringify({ access_token: session.access_token, refresh_token: session.refresh_token, user }),
     );
   } catch { /* localStorage 불가 환경 무시 */ }
 }
 
+/** 오프라인 부팅용 — 백업에 저장된 마지막 사용자 정보(비밀 토큰 제외)만 읽는다. */
+export function readBackupUser(storageKey) {
+  try {
+    if (!storageKey) return null;
+    const raw = localStorage.getItem(bkKey(storageKey));
+    if (!raw) return null;
+    const b = JSON.parse(raw);
+    return b?.user?.id ? b.user : null;
+  } catch {
+    return null;
+  }
+}
+
 export function clearBackup(storageKey) {
   try { if (storageKey) localStorage.removeItem(bkKey(storageKey)); } catch { /* noop */ }
+}
+
+/**
+ * 네트워크/일시 오류인지 판별 — 이런 오류에서는 백업을 지우면 안 된다.
+ * 서버가 실제 4xx 로 토큰을 거부한 경우에만 백업을 폐기한다.
+ */
+export function isRetryableAuthError(error) {
+  if (!error) return false;
+  if (error.name === 'AuthRetryableFetchError') return true;
+  if (typeof error.status === 'number') {
+    return error.status === 0 || error.status >= 500 || error.status === 429;
+  }
+  const msg = String(error.message || '');
+  return /failed to fetch|network|timeout|abort|load failed|offline/i.test(msg);
 }
 
 /**
@@ -29,6 +59,9 @@ export function clearBackup(storageKey) {
  */
 export async function restoreSessionIfMissing(supabase, storageKey) {
   if (!supabase || !storageKey) return { restored: false, reason: 'no-client' };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { restored: false, reason: 'offline' };
+  }
   try {
     const cur = await supabase.auth.getSession().catch(() => null);
     if (cur?.data?.session) return { restored: false, reason: 'has-session' };
@@ -42,6 +75,10 @@ export async function restoreSessionIfMissing(supabase, storageKey) {
     if (!error && data?.session) {
       console.info('[auth-backup] 세션 복원 성공');
       return { restored: true };
+    }
+    if (isRetryableAuthError(error)) {
+      console.warn('[auth-backup] 네트워크 오류로 복원 보류 (백업 유지)', error?.message || error);
+      return { restored: false, reason: 'network-error', error };
     }
     // 서버가 거부 = 세션 실제 사망 → 백업 폐기(매 부팅 재시도 루프 방지)
     clearBackup(storageKey);
