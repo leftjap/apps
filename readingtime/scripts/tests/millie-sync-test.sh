@@ -2,7 +2,9 @@
 set -eu
 
 # 데몬은 repo 밖(~/.local/bin)에 산다 — README "수집 데몬" 절.
-SYNC="${MILLIE_SYNC_BIN:-$HOME/.local/bin/millie-sync.sh}"
+# 책 수집(MILLIE_SYNC_BIN)과 변수 이름을 나눴다. 같은 이름이면 책 수집 스크립트를 여기에 넘겼을 때
+# MILLIE_CAT 이 격리되지 않아 실제 카탈로그에 가짜 사용 구간이 들어간다 (실측 2026-12-25).
+SYNC="${MILLIE_TIME_SYNC_BIN:-$HOME/.local/bin/millie-sync.sh}"
 TMPDIR=$(mktemp -d)
 trap 'rm -r "$TMPDIR"' EXIT
 KDB="$TMPDIR/knowledgeC.db"
