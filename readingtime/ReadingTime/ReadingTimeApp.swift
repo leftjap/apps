@@ -179,6 +179,8 @@ struct ReadingTimeApp: App {
                         UserDefaults.standard.removeObject(forKey: "rt.session")
                     }
                 }
+                // 일시정지로 되살린 상태를 저장본에도 적는다. 아직 답하지 않은 질문은 pendingGap 으로 함께 남는다.
+                if let s = model.session { model.onSessionPersist?(s) }
             }
 
             // 이름 수정 저장 → 즉시 영속 + 서버 갱신 (실패해도 로컬 유지 — 다음 restore() 가 서버 정본으로 수렴)
@@ -264,13 +266,18 @@ struct ReadingTimeApp: App {
         // 잠금 화면 탭 모드 버튼(RTToggleReadingIntent) — 앱 프로세스에서 실행된다. 백그라운드에선 화면의
         // onReceive 가 늦을 수 있어 Live Activity 도 여기서 바로 맞춘다.
         let la = liveActivity
-        RTLiveActivityBridge.toggle = { [weak model] in
+        RTLiveActivityBridge.setPaused = { [weak model] paused in
             guard let model, model.session?.mode == .tap else { return }
-            model.togglePause()
-            la.sync(session: model.session, bookTitle: model.sessionBook?.title ?? model.currentBook?.title)
+            model.setSessionPaused(paused)
+            la.sync(model.lockScreenState(for: model.session))
         }
         _model = StateObject(wrappedValue: model)
-        _flip = StateObject(wrappedValue: FlipEngine(model: model, motionScript: motionScript))
+        // --flip-idle <초>: 엎기 대기 제한(기본 30분)을 줄여 만료를 재현한다 (검증 전용)
+        var idleLimit = RTAppModel.flipIdleLimit
+        if let i = launchArgs.firstIndex(of: "--flip-idle"), launchArgs.count > i + 1, let sec = TimeInterval(launchArgs[i + 1]) {
+            idleLimit = sec
+        }
+        _flip = StateObject(wrappedValue: FlipEngine(model: model, motionScript: motionScript, idleLimit: idleLimit))
     }
 
     /// 아바타 사진 파일 (256px PNG) — Documents 라 iCloud/iTunes 백업 포함
@@ -556,6 +563,18 @@ struct ReadingTimeApp: App {
                     // 홈·엎기 대기·타이머 화면에서 센서 가동. keep-alive 는 녹화 대기/중에만.
                     if sensorSession { flip.startMonitoring() } else { flip.stopMonitoring() }
                     if awakeSession { keepAlive.start() } else { keepAlive.stop() }
+                    // 완료(06)로 가면 잠금 화면에서 내리고, '이어 읽기'로 타이머에 돌아오면 다시 띄운다 (세션 값은 그대로라 $session 이 오지 않는다)
+                    if route == .done || route == .flipTimer || route == .tapTimer {
+                        liveActivity.sync(model.lockScreenState(for: model.session, route: route, flipIdle: flip.idleExpired))
+                    }
+                }
+                .onAppear {
+                    // 앱을 떠나 멈춘 채 30분이 지나면 백그라운드 위치 세션도 끝낸다 — 엎기를 기다릴 이유가 없어졌다.
+                    // 앱을 다시 열면 아래 scenePhase .active 가 되살린다.
+                    flip.onIdleExpired = {
+                        keepAlive.stop()
+                        liveActivity.sync(model.lockScreenState(for: model.session, flipIdle: true))
+                    }
                 }
                 .onReceive(model.$session) { session in
                     Self.updateAwake(route: model.route, session: session)
@@ -565,11 +584,12 @@ struct ReadingTimeApp: App {
                 }
                 .onReceive(model.$sheet) { sheet in
                     // 시간 직접 추가도 읽은 위치 부착 — 시트 열림 시 캡처, 저장은 addTime 이 provider 로
-                    if sheet == .addtime { location.capture() }
+                    // 기록 고치기는 위치를 바꾸지 않으므로 잡지 않는다 (권한 대화상자가 시트를 가렸다)
+                    if sheet == .addtime, model.editingRecord == nil { location.capture() }
                 }
                 .onReceive(model.$session) { session in
                     // 잠금 화면 Live Activity — 상태 전환만 반영(초 틱은 시스템 자동 타이머)
-                    liveActivity.sync(session: session, bookTitle: model.sessionBook?.title ?? model.currentBook?.title)
+                    liveActivity.sync(model.lockScreenState(for: session, flipIdle: flip.idleExpired))
                 }
                 .onChange(of: scenePhase) { _, phase in
                     // 근접 센서는 포그라운드 전용 — 비잠금 엎힘의 화면 오프용이며 잠금 시엔
@@ -584,7 +604,14 @@ struct ReadingTimeApp: App {
                         flip.noteBackgrounded()   // 비잠금 배경 진입 = 홈 이탈 → 엎힘 무장 해제
                     }
                     if phase == .active {
+                        let idled = flip.idleExpired
                         flip.setUnlockedOnActive()   // 포그라운드 = 확실한 비잠금 (lockstate 오발화 보정)
+                        if idled, model.route == .flipWait || model.route == .flipTimer {
+                            // 엎기 대기가 끝나 꺼 둔 센서·위치 세션을 되살린다 (위치 세션은 앱이 화면에 있을 때만 만들 수 있다)
+                            flip.startMonitoring()
+                            keepAlive.start()
+                            liveActivity.sync(model.lockScreenState(for: model.session))
+                        }
                         model.refreshElapsed()   // 백그라운드 동안 멈춘 틱을 세션 벽시계 기준점으로 보정 (엎기·탭 공통)
                         // 홈으로 복귀 시 그 날짜 첫 진입이면 집어드는 안무 (§4)
                         if model.route == .home { Self.armPickupIfFirstToday(model) }

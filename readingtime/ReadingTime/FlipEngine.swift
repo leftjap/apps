@@ -82,8 +82,16 @@ final class FlipEngine: ObservableObject {
     private var lastAvailableAt: Date?
     private var pendingDown: Date?
 
-    init(model: RTAppModel, motionScript: String? = nil) {
+    // 엎기 대기 만료 — 앱을 떠나 멈춘 채(또는 03 대기로) 30분이 지나면 엎기로 이어지지 않는다 (RTAppModel.flipIdleDeadline).
+    // 끝나면 센서를 끄고 앱에 알린다(백그라운드 위치 세션 종료 + 잠금 화면 안내 변경). 앱을 다시 열면 처음부터 다시 센다.
+    private let idleLimit: TimeInterval
+    private var idleTimer: Timer?
+    private(set) var idleExpired = false
+    var onIdleExpired: (() -> Void)?
+
+    init(model: RTAppModel, motionScript: String? = nil, idleLimit: TimeInterval = RTAppModel.flipIdleLimit) {
         self.model = model
+        self.idleLimit = idleLimit
         self.script = motionScript.map(Self.parseScript) ?? []
         deviceLocked = !UIApplication.shared.isProtectedDataAvailable
         // 1차 신호: Darwin lockstate — 잠금 "순간" 발화 (개인 사이드로드 앱이라 사용 무방).
@@ -161,6 +169,8 @@ final class FlipEngine: ObservableObject {
         deviceLocked = false
         armed = false        // 다음 무장은 다음 잠금 이탈에서
         backgroundedAt = nil
+        idleTimer?.invalidate(); idleTimer = nil
+        idleExpired = false
         // 앱 복귀 = 배경 엎힘 컨텍스트 종료 — 보류가 남으면 이후 잠금에 과거 시각으로
         // 소급돼 시간 부풀림 (stopMonitoring 과 동일 선례). 복귀했으니 무효화.
         pendingDown = nil
@@ -174,6 +184,32 @@ final class FlipEngine: ObservableObject {
             armed = false
             RTDbg.p("flip: 무장 해제 (비잠금 배경 진입)")
         }
+        scheduleIdleExpiry()
+    }
+
+    /// 만료 시각에 타이머를 건다 — 앱을 떠날 때와 떠난 채 들어 멈출 때마다. 기록 중이면 만료가 없다(nil).
+    private func scheduleIdleExpiry() {
+        idleTimer?.invalidate(); idleTimer = nil
+        guard let left = backgroundedAt, let due = model.flipIdleDeadline(leftAppAt: left, limit: idleLimit) else { return }
+        let timer = Timer(timeInterval: max(0.1, due.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.expireIfDue() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        idleTimer = timer
+    }
+
+    /// 엎기 대기가 끝났으면 센서를 끄고 true. 서스펜드로 타이머가 못 돌았어도 엎힘을 처리하기 직전에 한 번 더 본다.
+    @discardableResult
+    private func expireIfDue(at now: Date = Date()) -> Bool {
+        guard let left = backgroundedAt, let due = model.flipIdleDeadline(leftAppAt: left, limit: idleLimit),
+              now >= due else { return false }
+        idleTimer?.invalidate(); idleTimer = nil
+        guard !idleExpired else { return true }
+        idleExpired = true
+        RTDbg.p("flip: 엎기 대기 종료 — 앱을 떠난 뒤 \(Int(now.timeIntervalSince(left) / 60))분")
+        stopMonitoring()
+        onIdleExpired?()
+        return true
     }
 
     private func markLocked() {
@@ -291,6 +327,7 @@ final class FlipEngine: ObservableObject {
                model.session?.status == .recording {
                 model.togglePause(at: now)   // 들어올림 → 일시정지
                 signals.signalPause()
+                scheduleIdleExpiry()   // 앱을 떠나 있을 때만 걸린다
             }
         }
     }
@@ -301,6 +338,7 @@ final class FlipEngine: ObservableObject {
         // 회귀 (실기기 버그 2026-07-15: 03 에서 엎어도 기록 시작 안 됨).
         // 홈 엎기 대상 = 캐러셀에서 고른 카드. 밀리 카드면 flipTargetISBN 이 nil → 기록 시작 안 함
         // (밀리는 자동 집계라 이중 계상 방지, 2026-08-25). 빈 홈 가드도 이 조건이 겸한다.
+        if expireIfDue(at: now) { return }   // 앱을 떠난 지 30분이 지났다 — 뒤집어 놓은 것일 뿐이다
         if model.route == .flipWait || (model.route == .home && model.flipTargetISBN != nil) {
             // 읽기 뎁스 제거(§4-1): 홈(책 있음, 포그라운드)에서 엎으면 대기 화면 없이 즉시 기록.
             // 빈 홈(책 없음)은 기록 대상이 없으므로 시작하지 않는다 (수용기준#1 — 빈 홈은 책 추가 유도).

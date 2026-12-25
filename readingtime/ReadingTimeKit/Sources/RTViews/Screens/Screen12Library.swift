@@ -13,12 +13,16 @@ public struct Screen12Library: View {
     private let filter: RTLibraryFilter
     private let sort: RTLibrarySort
     private let live: Live?
+    /// 상세에서 돌아온 책 — 그 자리로 스크롤하고 표지 등장 효과를 건너뛴다. 끄는 동안의 미리보기(route 는 아직 상세)도 같다.
+    private let returnISBN: String?
     @FocusState private var searchFocused: Bool
+    @Environment(\.rtSkipEntrance) private var skipEntrance
 
     public init(model: RTAppModel? = nil) {
         self.model = model
         self.filter = model?.libraryFilter ?? .all
         self.sort = model?.librarySort ?? .recent
+        self.returnISBN = model.flatMap { $0.route == .detail ? $0.selectedISBN : $0.libraryReturnISBN }
         if let m = model, let d = m.userData {
             let cal = Calendar(identifier: .gregorian)
             let query = m.libraryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,7 +30,10 @@ public struct Screen12Library: View {
                 query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
                     || $0.author.localizedCaseInsensitiveContains(query)
             }
-            let reading = books.filter { !$0.finished }.sorted { $0.addedAt > $1.addedAt }
+            // 정렬 고르기는 읽는 중 목록에도 적용한다 — 완독 격자만 바뀌고 이 목록은 그대로였다 (2026-12-25 점검)
+            var lastRead: [String: Date] = [:]
+            for s in d.sessions { if let i = s.isbn, s.endedAt > (lastRead[i] ?? .distantPast) { lastRead[i] = s.endedAt } }
+            let reading = books.filter { !$0.finished }.readingSortedForLibrary(m.librarySort, lastRead: lastRead)
             var meta: [String: String] = [:]
             for b in reading {
                 let days = (cal.dateComponents([.day], from: cal.startOfDay(for: b.addedAt),
@@ -50,6 +57,7 @@ public struct Screen12Library: View {
                 search
                 toolbar.padding(.top, 12)
                 GeometryReader { geo in
+                    ScrollViewReader { proxy in
                     RTCappedScroll(height: geo.size.height) {
                         VStack(alignment: .leading, spacing: 0) {
                             if filter != .finished, live == nil || !(live!.reading.isEmpty) {
@@ -85,6 +93,8 @@ public struct Screen12Library: View {
                         .padding(.bottom, 32)
                     }
                     .scrollDismissesKeyboard(.interactively)
+                    .onAppear { if let returnISBN { proxy.scrollTo(returnISBN, anchor: .center) } }
+                    }
                 }
             }
             .padding(.horizontal, 20)
@@ -311,7 +321,11 @@ public struct Screen12Library: View {
                                     stars(b.rating ?? 0)
                                 }
                                 .frame(maxWidth: .infinity)
-                                .rtEntrance(delay: 0.05 + Double(r * 3 + c) * 0.05, duration: 0.45)
+                                // 시안은 6권 기준이라 가장 늦은 표지가 0.3초 뒤다 — 책이 많아도 그보다 늦추지 않는다 (60번째 = 3초였다)
+                                .rtEntrance(delay: min(0.3, 0.05 + Double(r * 3 + c) * 0.05), duration: 0.45)
+                                .environment(\.rtSkipEntrance, returnISBN != nil || skipEntrance)
+                                // 스크롤 자리 표시 — 칸 자체에 id 를 주면 정렬을 바꿀 때 칸이 새로 만들어진다
+                                .background(Color.clear.id(b.isbn))
                                 .contentShape(Rectangle())
                                 .accessibilityLabel(b.title)   // 대체 표지엔 제목 텍스트가 없음 (VoiceOver·UI 테스트 앵커)
                                 .accessibilityIdentifier("library.grid.\(b.isbn)")
@@ -384,6 +398,7 @@ public struct Sheet13AddBook: View {
     @Environment(\.rtKeyboardInset) private var keyboardInset
     @Environment(\.rtSheetDismiss) private var dismiss
     @State private var dragY: CGFloat = 0   // 손잡이 끌어내리기 (SheetShell 과 같은 규칙)
+    @GestureState private var dragging = false
 
     public init(model: RTAppModel? = nil) {
         self.model = model
@@ -581,6 +596,7 @@ public struct Sheet13AddBook: View {
                         .frame(height: 26)
                         .contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 4)
+                            .updating($dragging) { _, on, _ in on = true }
                             .onChanged { dragY = max(0, $0.translation.height) }
                             .onEnded { v in
                                 if v.translation.height > 90 || v.predictedEndTranslation.height > 220 {
@@ -590,6 +606,7 @@ public struct Sheet13AddBook: View {
                                     withAnimation(.easeOut(duration: 0.2)) { dragY = 0 }
                                 }
                             })
+                        .rtOnGestureStop(dragging) { if dragY != 0 { withAnimation(.easeOut(duration: 0.2)) { dragY = 0 } } }
                         .accessibilityIdentifier("sheet.handle")
                 }
             }

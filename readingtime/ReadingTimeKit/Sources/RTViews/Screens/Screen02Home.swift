@@ -258,14 +258,12 @@ public struct Screen02Home: View {
                                     size: 16, stroke: RT.green, lineWidth: 2))
                 VStack(alignment: .leading, spacing: 1) {
                     Text("마지막 기록").font(.sans(11, 600)).foregroundColor(RT.muted)
-                    (Text("\(live?.lastBook ?? "몰입") · ").font(.sans(13, 700))
-                     + Text("\(live?.lastMin ?? 22)").font(.mono(13, 700))
-                     + Text("분 읽음").font(.sans(13, 700)))
+                    lastRecordLine
                         .foregroundColor(RT.ink)
                         .lineLimit(1).minimumScaleFactor(0.65)   // 긴 책 제목이 2줄로 카드 깨뜨리던 것
                 }
                 Spacer(minLength: 0)
-                Text(live?.lastWhen ?? "오늘 21:47").font(.mono(11, 600)).foregroundColor(RT.faintText)
+                Text(live == nil ? "오늘 21:47" : live?.lastWhen ?? "").font(.mono(11, 600)).foregroundColor(RT.faintText)
             }
             .padding(EdgeInsets(top: 9, leading: 4, bottom: 9, trailing: 4))
             .overlay(alignment: .top) { Rectangle().fill(RT.hair2).frame(height: 1) }
@@ -286,6 +284,24 @@ public struct Screen02Home: View {
                 .shadow(color: Color(hex: 0x16140F, alpha: 0.16), radius: 15, x: 0, y: -8)
         )
         .rtRiseIn(delay: 0.26)
+    }
+
+    /// 마지막 기록 문구 — 기록이 없는 실계정에 시안 값(몰입 · 22분)이 뜨고, 밀리에서 두 권 이상 읽은 날은 '0분 읽음' 이었다
+    /// (2026-12-25 점검). 데모(live nil)는 시안 그대로.
+    static func lastRecordText(title: String?, minutes: Int?) -> String {
+        guard let title else { return "아직 기록이 없어요" }
+        return "\(title) · " + (minutes.map { "\($0)분 읽음" } ?? "밀리에서 읽음")
+    }
+
+    private var lastRecordLine: Text {
+        let title = live == nil ? "몰입" : live?.lastBook
+        let minutes = live == nil ? 22 : live?.lastMin
+        guard let title, let minutes else {
+            return Text(Self.lastRecordText(title: title, minutes: minutes)).font(.sans(13, 700))
+        }
+        return Text("\(title) · ").font(.sans(13, 700))
+            + Text("\(minutes)").font(.mono(13, 700))
+            + Text("분 읽음").font(.sans(13, 700))
     }
 
     // ── ② 내 기록 헤더 행 ──────────────────────────────────────────────────

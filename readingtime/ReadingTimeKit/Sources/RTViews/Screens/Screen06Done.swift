@@ -5,7 +5,9 @@ import SwiftUI
 public struct Screen06Done: View {
     struct Live {
         let bookTitle: String
-        let todayMin: Int          // 저장 전 오늘 누적(분)
+        let dayTitle: String       // "오늘의 리딩타임" — 어제 끝난 세션을 오늘 저장하면 "8월 27일의 리딩타임"
+        let todayMin: Int          // 저장될 날의 저장 전 누적(분)
+        let todayAfterMin: Int     // 저장 뒤 누적(분) — 초를 더한 뒤 나눈다. 분끼리 더하면 저장 뒤 홈보다 1분 적을 수 있다
         let startHM: String
         let endHM: String
         let pauseLabel: String     // "2회 · 3분"
@@ -25,8 +27,9 @@ public struct Screen06Done: View {
     var model: RTAppModel?
     private let elapsed: Int
     private let isFlip: Bool
-    private let live: Live?
+    let live: Live?                            // 테스트 핀(원장·저장될 날)
     @State private var confirmDelete = false   // 파괴적 액션 확인 뎁스 (2026-07-04 피드백)
+    @State private var confirmShort = false    // 1분 미만 세션 — 저장할지 묻는다
 
     public init(model: RTAppModel? = nil) {
         self.model = model
@@ -36,15 +39,24 @@ public struct Screen06Done: View {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
             f.dateFormat = "HH:mm"
-            let today = m.todaySeconds
-            let pausedSec = max(0, Int(m.now().timeIntervalSince(s.startedAt)) - s.elapsed)
+            // 끝난 시각 = 마지막으로 읽은 시각(저장 시각과 같은 값). 지금 시각을 쓰면 밤에 멈추고 아침에 끝낸 세션이
+            // '종료 08:00 · 일시정지 570분' 으로 보였다 (2026-12-25 점검).
+            let end = s.stoppedAt ?? m.now()
+            let isToday = Calendar.current.isDate(end, inSameDayAs: m.now())
+            let today = m.secondsRead(on: end)
+            let pausedSec = max(0, Int(end.timeIntervalSince(s.startedAt)) - s.elapsed)
+            // 기록 중에 끝냈다 '이어 읽기' 로 돌아간 사이처럼 횟수에 안 잡힌 쉼도 있다 — 시작·종료·읽은 시간과 합이 맞게
+            let pauses = max(s.pauseCount, pausedSec >= 60 ? 1 : 0)
             let scale = Self.barScale(todaySeconds: today, sessionSeconds: s.elapsed)
             self.live = Live(
                 bookTitle: m.sessionBook?.title ?? m.currentBook?.title ?? "기록",
+                dayTitle: isToday ? "오늘의 리딩타임"
+                    : "\(Calendar.current.component(.month, from: end))월 \(Calendar.current.component(.day, from: end))일의 리딩타임",
                 todayMin: today / 60,
+                todayAfterMin: (today + s.elapsed) / 60,
                 startHM: f.string(from: s.startedAt),
-                endHM: f.string(from: m.now()),
-                pauseLabel: s.pauseCount > 0 ? "\(s.pauseCount)회 · \(pausedSec / 60)분" : "없음",
+                endHM: f.string(from: end),
+                pauseLabel: pauses > 0 ? "\(pauses)회 · \(pausedSec / 60)분" : "없음",
                 baseFrac: scale.base,
                 addFrac: scale.add,
                 axisHours: scale.hours)
@@ -140,8 +152,17 @@ public struct Screen06Done: View {
                 RTCTAPlain("저장하기")
                     .frame(width: mainW)
                     .contentShape(Rectangle())
-                    .onTapGesture { model?.saveSession() }
+                    .onTapGesture {
+                        if model?.sessionUnderOneMinute == true { confirmShort = true } else { model?.saveSession() }
+                    }
                     .accessibilityIdentifier("done.save")
+                    .alert("1분이 안 되는 기록이에요", isPresented: $confirmShort) {
+                        Button("저장하지 않기", role: .destructive) { model?.deleteSession() }
+                        Button("저장하기") { model?.saveSession() }
+                        Button("취소", role: .cancel) {}
+                    } message: {
+                        Text("저장하면 0분으로 남고, 읽은 날로 세지 않아요.")
+                    }
                 HStack(spacing: 6) {
                     RTIcon(RTIconPath.play, size: 13, fill: RT.green)
                     Text("이어 읽기").font(.sans(13.5, 700)).foregroundColor(Color(hex: 0x4A5A44))
@@ -163,10 +184,10 @@ public struct Screen06Done: View {
     var todayCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text("오늘의 리딩타임").font(.sans(14, 800)).foregroundColor(RT.ink)
+                Text(live?.dayTitle ?? "오늘의 리딩타임").font(.sans(14, 800)).foregroundColor(RT.ink)
                 Spacer()
                 (Text("\(live?.todayMin ?? 32)분 → ").foregroundColor(RT.faintText)
-                    + Text("\((live?.todayMin ?? 32) + minutes)분").fontWeight(.bold).foregroundColor(RT.green))
+                    + Text("\(live?.todayAfterMin ?? 32 + minutes)분").fontWeight(.bold).foregroundColor(RT.green))
                     .font(.mono(12, 500))
             }
             bar.padding(.top, 28)

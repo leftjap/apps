@@ -37,7 +37,7 @@ struct DarkTopBar<Trailing: View>: View {
 // 04 하단 블록 — 통계 스트립 + "여기까지 읽기" CTA (디자인 통일, 2026-07-04 피드백). 05 는 DarkTapFooter(시안 J)
 struct DarkSessionFooter: View {
     let sessionMin: Int
-    let todayBase: Int
+    let todayMin: Int
     let onEnd: () -> Void
 
     var body: some View {
@@ -51,7 +51,7 @@ struct DarkSessionFooter: View {
                 Spacer()
                 Text("오늘 누적").font(.sans(12.5, 500)).foregroundColor(RT.darkSub)
                 Spacer()
-                Text("\(todayBase + sessionMin)분").font(.mono(13, 600)).foregroundColor(Color(hex: 0xDDD8C2))
+                Text("\(todayMin)분").font(.mono(13, 600)).foregroundColor(Color(hex: 0xDDD8C2))
             }
             .padding(EdgeInsets(top: 13, leading: 16, bottom: 13, trailing: 16))
             .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.05)))
@@ -190,11 +190,12 @@ public struct Screen04FlipPaused: View {
         self.paused = model.map { $0.session?.status != .recording } ?? true
         self.elapsed = model?.session?.elapsed ?? RTAppModel.demoElapsed
         self.bookTitle = model?.sessionBook?.title ?? model?.currentBook?.title ?? "몰입"
-        // 라이브: 오늘 실누적(진행 세션 제외), 데모: 시안 값 32분
-        self.todayBase = (model?.userData != nil) ? (model!.todaySeconds / 60) : 32
+        // 라이브: 오늘 실누적(진행 세션 제외), 데모: 시안 값 32분. 초로 들고 더한 뒤 나눈다 — 분끼리 더하면 저장 뒤 홈보다 1분 적을 수 있다
+        self.todayBase = (model?.userData != nil) ? model!.todaySeconds : 32 * 60
     }
 
     var sessionMin: Int { elapsed / 60 }
+    var todayMin: Int { (todayBase + elapsed) / 60 }
 
     public var body: some View {
         let t = RTAppModel.hms(elapsed)
@@ -249,7 +250,7 @@ public struct Screen04FlipPaused: View {
             .padding(.top, 186)
             VStack(spacing: 0) {
                 Spacer()
-                DarkSessionFooter(sessionMin: sessionMin, todayBase: todayBase) {
+                DarkSessionFooter(sessionMin: sessionMin, todayMin: todayMin) {
                     model?.endSession()
                 }
             }
@@ -316,11 +317,11 @@ public struct Screen05TapRecording: View {
         self.bookTitle = model?.sessionBook?.title ?? model?.currentBook?.title ?? "몰입"
         // 라이브: 오늘 실누적(진행 세션 제외)·연속일, 데모: 시안 값 32분·9일(홈 데모 연속과 같다)
         let live = model?.userData != nil
-        self.todayBase = live ? model!.todaySeconds / 60 : 32
+        self.todayBase = live ? model!.todaySeconds : 32 * 60
         self.streak = live ? model!.streakDays : 9
     }
 
-    var todayMin: Int { todayBase + elapsed / 60 }
+    var todayMin: Int { (todayBase + elapsed) / 60 }
 
     public var body: some View {
         ZStack(alignment: .top) {

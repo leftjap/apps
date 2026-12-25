@@ -1,19 +1,19 @@
 # 리딩타임 (ReadingTime)
 
-네이티브 iOS 독서 타이머. 개인용, 앱스토어 미등록(무료 서명 사이드로드). 타깃 iPhone 17 / iOS 17+.
+네이티브 iOS 독서 타이머. 개인용, 앱스토어 미등록(무료 서명 사이드로드). 기준 기기 iPhone 11 Pro(375×812), iOS 17+.
 
 ## 무엇
-- **엎어놓기(flip) 자동 감지**: 폰을 face-down으로 두면 타이머 시작, 집으면 정지. 잠금 상태에서도 유지(목표).
+- **엎어놓기(flip) 자동 감지**: 폰을 face-down으로 두면 타이머 시작, 집으면 정지. 잠금 상태에서도 유지된다(실기기 로그로 확인).
 - **수동 버튼**: 지하철·버스·기차·기내 등 엎을 수 없을 때 버튼으로 시작/정지.
 - **책 검색·등록**: 알라딘 API — Book 앱 Edge Function 프록시 재사용(`ReadingTimeKit/BookSearch.swift`). 요청 20초 제한 + 시트 13 에 검색 중·실패(다시 시도)·0건 표시 — 2026-09-10 상류(알라딘) 무응답 장애를 앱이 `try?` 로 삼켜 "검색 자체가 안 됨"으로 보였다(`~/apps/lessons/aladin-proxy-upstream-hang.md`).
   - 2026-11-08: 시트가 다 올라오면(0.55초) 검색칸이 자동 선택된다(앱을 켠 뒤 첫 키보드는 iOS 준비 시간 0.3~0.43초 동안 무반응이었다 — 시뮬레이터 실측. 시트를 열자마자 선택하면 그 준비가 시트 첫 프레임을 189ms 막아 뒤로 미룸). 검색칸 글자가 결과를 낸 검색어와 다르면 결과를 "이전 검색 · 검색어" 로 표시한다. 키보드가 떠도 목록 끝까지 키보드 위로 스크롤된다(`RTKeyboard.canvasInset`). 행 어디를 눌러도 추가되고, 기록(완독·별점·세션·밀리 연결)이 있는 책은 검색 시트의 ✓ 로 해제되지 않는다. 표지는 프록시가 카카오 120×174 썸네일 대신 원본(실측 458×687)을 https 로 주고, 그 전에 저장된 썸네일 주소는 그릴 때 `RTCoverURL.fullSize` 가 원본으로 바꾼다.
   - 2026-11-10: 검색칸이 비어 있으면 **최근 검색어**(결과가 있었던 검색만, 최신 먼저, 최대 8개)를 보여 주고, 누르면 다시 검색, × 로 지운다. UserDefaults `rt.recentQueries`. 11-08 판은 마지막 검색 결과 한 묶음(`rt.lastSearch.*`)만 다시 보여 줘서 검색한 적이 없으면 시트가 비었고 지난 검색어를 고를 수 없었다(실기기 보고). 옛 키는 첫 실행 때 검색어만 새 목록으로 옮기고 지운다. 같은 책은 한 줄만: 제목·저자·출판사가 같거나(카카오가 판을 따로 준다 — 「예술원에 드리는 보고」 10-16판·10-29판) ISBN 이 같으면(잡지 호수는 ISBN 하나를 같이 쓴다) 먼저 나온 것만 남긴다(`RTBookHit.deduped`). 그래서 같은 ISBN 의 잡지는 첫 호만 추가할 수 있다. 인기 도서 목록은 도서관 정보나루 인증키를 받은 뒤 붙일 예정이다(알라딘 OpenAPI 는 10-30 종료, 카카오·네이버는 순위 API 가 없음).
 - **통합 기록**: 밀리의서재(PC) 독서 시간은 Book/Cue가 이미 수집 중 → 이 앱 기록과 통합(방식 조사·계획 중).
 
-## 상태 (3단계: iOS 앱)
-- 웹 프로토타입 `prototype/`(v8 14화면) = 픽셀 정본 — 스펙 기계 대조 0건.
-- **SwiftUI 이식 완료**: 14화면 픽셀 좌표 검증 + `RTAppModel` 상태머신(인터랙션 정본 `prototype/app.js`) + 모션 카탈로그(`MOTION.md` 이식) + macOS 데모 셸 `rtapp`.
-- **iOS 앱 타깃 완료**: `ReadingTime.xcodeproj` — 기기 SDK·시뮬레이터 빌드 통과, iPhone 16e 시뮬레이터 실행·라이브 타이머·위치 권한 흐름 검증. **실기기 flip 검증만 남음**(`SETUP.md`).
+## 상태 (2026-12-25)
+- 지오·소연 폰에 설치해 매일 쓰는 중. 푸시된 `origin/main` 을 맥미니가 매일 Release 로 다시 서명해 설치한다(`scripts/resign-reinstall.sh`).
+- 화면은 웹 프로토타입 `prototype/`(v8)이 픽셀 정본이고, 기록 화면·탭 모드는 각자의 정본이 따로 있다(아래 표).
+- 엎기 감지와 잠금 중 기록은 실기기에서 동작한다(지오 폰 진단 로그로 확인). 확인하지 못한 것은 맨 아래 「남은 것」.
 
 ## 파일
 | 파일 | 역할 |
@@ -31,13 +31,13 @@
 | ├ `rtshot` | 헤드리스 렌더 CLI — `rtshot <NN> out.png` / `rtshot --app <NN>`(라우팅 오라클) / `rtshot --seq <액션들>` |
 | └ `rtapp` | macOS 데모 셸(390×844 창, 모션 on, 알라딘 라이브 검색) — `rtapp --verify-search <q>` |
 | `SETUP.md` | 실기기 배포·검증 절차 |
-| `../.github/workflows/readingtime-ios.yml` | **CI 검증**(macOS 러너): `swift test` + iPhone 시뮬레이터 XCUITest(책 추가 검색 상태). 클라우드 Claude 세션(리눅스)의 시뮬레이터 대체 경로 — 스크린샷은 아티팩트 + 로그 base64 |
+| `../.github/workflows/readingtime-ios.yml` | **CI 검증**(macOS 러너): `swift test` + iPhone 시뮬레이터 XCUITest(책 추가 검색 상태). 실서버 검색 테스트는 수동 실행에서 `live` 입력을 켤 때만 돈다(서버 장애로 코드 검증이 실패하지 않게). 클라우드 Claude 세션(리눅스)의 시뮬레이터 대체 경로 — 스크린샷은 아티팩트 + 로그 base64 |
 | `scripts/resign-reinstall.sh` | 무료팀 7일 재서명·재설치 — 공용 코어 `~/apps/scripts/resign-verify.sh` 위임. **빌드 소스 = 푸시된 `origin/main` 의 `readingtime/` 스냅샷**(`~/.local/share/readingtime-resign/src`, 2026-11-08 — 작업 트리의 미커밋 변경·로컬 WIP 커밋은 폰에 안 깔린다). launchd `com.leftjap.readingtime.resign` 2분마다 확인. 잔여 <6일(서명 약 1일 경과) 시 **캐시 프로파일 purge + clean 재빌드로 새 프로파일 강제 발급** → **embedded 만료일 사후 검증** → 두 기기(지오 11 Pro·소연 iPhone 17) 설치. 미접속·잠김이면 다음 주기에 재시도. 설치가 0xe8008012(프로파일에 기기 없음)로 거부되면 그 기기를 팀에 등록해 다시 빌드한다(2026-11-10). 갱신 실패 시 macOS 알림. 로그 `~/Library/Logs/readingtime-resign.log` |
 
 ## 기록 화면 (주 · 월 · 지도)
 - 시안 정본 = `design-ref/design_handoff_record_stats/`. 화면 = `Screen10Stats`(주) / `Screen11Month`(월) / `Screen15Map`(지도) + `RecordSheets`(장소 시트·책 상세). 로직·데이터는 전부 `RTRecordData.swift`(순수 엔진 + §12 데모 데이터).
 - **지도**: **MapKit**(SwiftUI `Map`, iOS 17+) 실제 지도 타일 위에 폴라로이드 핀/클러스터/배지/시트를 얹는다(작업지시서 §0·§5.1·§14 — 지형은 fidelity 예외 = 실제 지도 SDK). 팬·줌은 MapKit이 담당하고, 클러스터링(화면거리 52px 체인)은 MapKit 카메라의 `MKMapPoint` 투영으로 화면좌표를 구해 동일 규칙 적용. 탭: 클러스터 → 카메라 줌 투 핏 / 단일 → openTarget(1권 책상세 · N권 시트). **헤드리스(rtshot)** 는 MapKit 타일을 렌더 못 하므로 픽셀 오라클 검증용으로만 목업 플레이스홀더(등장방형 `RTMapWorld`)를 유지(`rtHeadless` 분기).
-- **읽은 위치**: `RTSessionRecord` 에 `latitude/longitude/placeId/placeName/country`(옵셔널 → 기존 기록 하위호환). 세션은 `readingtime_userdata.data` 의 JSON 스냅샷이라 **SQL 마이그레이션 불필요**. 위치 획득(CoreLocation) 시점은 미확정(§16) → 실데이터에 `placeId` 가 붙기 전까진 지도가 시안 데모 데이터를 렌더한다.
+- **읽은 위치**: `RTSessionRecord` 에 `latitude/longitude/placeId/placeName/country`(옵셔널 → 기존 기록 하위호환). 세션은 `readingtime_userdata.data` 의 JSON 스냅샷이라 **SQL 마이그레이션 불필요**. 세션을 새로 시작할 때 한 번 잡아 저장하고, 직접 추가한 기록은 일시가 10분 안일 때만 붙인다. 위치가 남은 기록이 없으면 지도에 안내 문구가 나온다.
 - 검증: `scripts/record-verify.sh <out>` — rtshot 렌더 vs 목업 오라클 픽셀 대조(`.oracle/README.md`).
 
 ## 데이터·통합 (결정됨)
@@ -48,13 +48,13 @@
 - 인증: Supabase Swift SDK + anon + Google OAuth(지오 계정) → RLS owner-only 충족. service_role 앱 번들 금지. 날짜=KST 실발생일.
 
 ### 밀리 수집 정확도 (2026-08-28 감사·수정)
-수집 데몬 = `~/.local/bin/millie-sync.sh`(시간) + `millie-book-sync.sh`(책), launchd 15분. **repo 밖**.
+수집 데몬 = `~/.local/bin/millie-sync.sh`(시간) + `millie-book-sync.sh`(책), launchd(시간 15분, 책 3분). **repo 밖**.
 - **시간 출처** = 맥 스크린타임 `knowledgeC.db` `/app/usage` — 엄밀히는 "밀리 앱이 화면 맨 앞에 있던 시간"(서재 탐색 포함). 폰 독서는 **구조적 미수집**: 같은 DB의 `/app/intents`는 다른 기기분이 들어오는데 `/app/usage`는 2544/2544 전부 로컬 = 애플이 앱 사용시간을 기기 간 동기화하지 않음.
 - **knowledgeC 는 28~29일째에 그날 '앞부분부터' 지운다.** 조건 없는 `merge-duplicates` upsert 가 그 잘린 합계로 정본을 덮어써 61일 중 5일 2571초(42.9분)가 소실됐다(5/28 1254→18 등). → 데몬을 **신규만 삽입(`ignore-duplicates`) + 기존보다 클 때만 갱신(`seconds=lt.N` PATCH)** 으로 변경, 로그에서 5일 복구. knowledgeC 는 `mode=ro` 로 연다(`immutable=1` 은 WAL 을 무시해 최신 세션을 놓침).
 - **밀리 `book` 테이블은 최근 3권만 남기는 롤링 캐시**(3행 vs `history_drift` 25행) — INNER JOIN 이라 22권이 조용히 탈락했다. → 데몬이 `~/.local/share/millie-tracker/book-catalog.db` 에 책 정보를 누적 보관하고 그걸로 조인.
 - **맥미니 한정 보장** — 밀리 계정이 아이폰들과 공유되므로 `history_drift` 에 폰 독서가 섞일 수 있다. 위치 갱신 시각이 맥 밀리 앱 사용 구간 안(±60초)일 때만 인정. 스크린타임 보관 밖이면 판정 불가 → 쓰지 않음(기존분 유지).
 - **표시 계층 규칙**(`RTAppModel`): ① 1분 미만인 날은 시간·연속·읽은 날수에서 제외(`ebookMinSeconds`) — 원본 DB 는 보존해 되돌릴 수 있게 둔다. ② 책 귀속은 **그날 책이 정확히 1권일 때만**, 아니면 "밀리의서재". 직전 책·현재 책 추측 금지 — 5월 독서에 8월 책 이름이 붙던 원인(수정 전 72.6%가 추측 라벨).
-### 진짜 독서만 세기 — 재료 보관 중, 판정 미정 (2026-08-28)
+### 진짜 독서만 세기 — 재료 보관 (2026-08-28, 판정 규칙은 12-25 절)
 밀리는 **뷰어 로그를 평문으로 남긴다**: `~/Library/Application Support/kr.co.millie.MillieShelf/log/<KST자정 epoch-ms>.txt`.
 `viewer relocated {location: <CFI>, location_percent: N%, updated_at: <unix>}` 가 페이지 이동마다 찍히고 `insertHighlight` 도 있다.
 `history_drift`(책당 1행 덮어쓰기)와 달리 **초 단위 이력**이라 "언제 실제로 읽었나"를 알 수 있는 유일한 원천이다.
@@ -77,6 +77,13 @@
   → 판정 기준을 **그날 사용 구간 전체**(첫 조각 시작 ~ 마지막 조각 끝)로 바꿨다. 수정 후 실행에서 왕초보 스피킹 코치가 09-11 에 복구됐다.
 - **이미 올라간 과거분은 지우지 않는다**(사용자 결정) — 대신 앱에서 홈 카드를 삭제할 수 있게 했다.
 - 검증: `scripts/tests/millie-reading-judgement-test.sh` (+ 기존 2종). 세 스크립트 모두 `~/.local/bin` 의 실데몬을 `MILLIE_DB`·`MILLIE_KDB`·`MILLIE_CAT`·`MILLIE_LOG_DIR`·`MILLIE_ARCHIVE_DIR`·`MILLIE_ENV_FILE` 로 격리해 돌린다. **이 격리 이전엔 테스트가 실 DB 를 읽고 프로덕션 Supabase 에 upsert 했다**(데몬이 PATH 앞에 `/usr/bin` 을 붙여 가짜 curl 을 가렸다 — PATH 를 뒤에 붙이도록 수정).
+
+### 밀리 로컬 DB 암호화 → 뷰어 로그 판정 (2026-12-25 수정)
+- 증상: 10-15 이후 읽은 책이 하나도 올라오지 않았다(시간은 정상). 밀리 앱 2.18.1(10-15)부터 `db.sqlite` 가 암호화돼 데몬이 3분마다 `file is not a database` 로 실패하고 있었다. 실행 코드는 0 이라 드러나지 않았다.
+- 암호는 풀지 않는다. 앱이 평문으로 남기는 뷰어 로그로 판정한다: `~/.local/bin/millie-log-reads.py`(`millie-book-sync.sh` 가 DB 를 못 읽을 때만 부른다. DB 를 읽을 수 있으면 종전 경로 그대로).
+- 판정(뷰어를 연 때부터 닫을 때까지가 한 구간): 위치가 바뀔 때마다 쪽 넘김 하나로 보고, 앞으로 나아갔고 5초 이상 머물렀으며 머문 시간에 비해 1분에 30%p 넘게 건너뛰지 않은 것만 센다. 그런 넘김이 **두 번 이상, 머문 시간 합 1분 이상, 진도 증가**면 독서다. 위치가 그대로인데 퍼센트만 바뀐 것(창 크기, 연 직후 재계산)은 기준값만 갱신한다. 그날 맥 사용 구간 밖은 보지 않는다. 앞의 08-28 함정 세 가지도 거른다.
+- 한계: 1분 미만 독서, 같은 자리만 다시 읽은 경우, 뷰어를 켜 둔 채 날짜가 바뀌거나 앱이 다시 시작돼 어느 책인지 로그에 없는 구간은 놓친다(추측해서 붙이지 않는다). 로그에는 출판사·출간일이 없어 새 책의 ISBN 매칭은 제목·저자로만 한다. 10-15~12-24 는 소급하지 않았다(이동 기록이 있는 10-23 두 권은 여러 번 여닫고 몇 초 만에 건너뛴 구간이 많아 독서인지 확인되지 않음). 소급하려면 `MILLIE_LOG_SINCE=2026-10-15 ~/.local/bin/millie-book-sync.sh` 를 한 번 실행한다.
+- 검증: `scripts/tests/millie-log-reads-test.sh`(지어낸 로그). 실제 로그에는 회원번호와 열람 키가 들어 있으니 저장소에 넣지 않는다.
 
 ### 기록이 책에 붙지 않던 문제 (2026-09-15 수정)
 89분(5352초) 탭 세션이 `isbn:null` 로 저장돼 통계·마지막 기록에서 사라지고, 홈에는 밀리 책 이름이 대신 떴다.
@@ -155,6 +162,21 @@
 - **확인 대화상자는 `alert` 이어야 한다.** 이 앱은 `RTRootView` 를 390×844 고정 프레임에 `scaleEffect` 로 넣는데, 하단에 붙는 액션시트(`confirmationDialog`)는 그 안에서 취소 버튼 자리를 잃어 **'삭제'만 렌더됐다** — 되돌릴 수 없는 동작인데 물러설 길이 없었다. 앱 안의 확인 대화상자 **네 곳 전부** 같은 상태였다: 홈 밀리 카드 삭제(신규)·서재 ⋯ 책 삭제·완료(06) '이 기록 삭제'·설정 로그아웃. 전부 `alert` 으로 바꿨고 소스에 `confirmationDialog` 는 남지 않았다(`lessons/swiftui-confirmation-dialog-scaled-shell.md`). 검증: `ReadingTimeUITests/ConfirmDialogUITests.swift`(서재·기록·로그아웃) · `MillieCardDeleteUITests.swift`(홈 카드). 2026-11-08: 홈 아바타 메뉴의 로그아웃은 확인 없이 실행되고 있어(이 목록에서 빠져 있었다) 같은 alert 를 붙였다(`testHomeMenuLogoutDialogHasCancel`).
 - **'마지막 기록' 행 탭**: 행에 뜬 책과 열리는 책이 같아야 한다. 밀리 기록이 최신이면(밀리는 08 상세가 없다) 이동하지 않는다 — 종이책 상세로 새면 읽지도 않은 책을 연 것처럼 보인다. 책 미상(수동 세션)·기록 없음의 읽는 중 책 폴백은 기존대로 유지.
 
+### 전체 점검 후속 수정 (2026-12-25)
+앱 전체를 점검해 나온 결함을 고쳤다. 고칠 때 정한 규칙도 함께 적는다.
+- **검색**: 한글 자모가 풀린 검색어(NFD, 맥에서 붙여넣기)와 `+` 가 든 검색어(C++)가 0건이었다 → NFC 로 합치고 `+` 를 `%2B` 로 보낸다.
+- **엎기 재개 시간 제한**: 들어서 멈춘 뒤 앱을 떠나 몇 시간 지나 폰을 엎어 두면 이어서 기록됐다 → 멈춘 시각과 앱을 떠난 시각 중 늦은 쪽부터 **30분**까지만 자동으로 잇는다(`flipIdleLimit`, 대기 화면 03 도 같다). 그 뒤엔 잠금 화면에 앱을 열어 달라고 표시하고, 앱을 열면 감지가 다시 켜진다.
+- **잠금 화면 버튼**: 현재 상태를 뒤집는 대신 **목표 상태**(멈춤/재개)를 보낸다 — 두 번 눌리거나 늦게 도착해도 반대로 가지 않는다. 앱이 다시 시작되면 이전 활동을 이어받고, 지워진 활동은 다음 상태 변화 때 다시 띄운다. 06 에서는 띄우지 않는다.
+- **1분 미만 세션**: 저장하면 화면 어디에도 안 세는 기록이 남았다 → 06 에서 저장하기 전에 묻는다. 홈 「마지막 기록」과 책 순위에서도 뺀다.
+- **꺼져 있던 시간**: 「넣지 않기」를 고른 뒤 앱을 다시 켜면 또 물었다 → 고른 즉시 저장한다. 답하기 전에 또 종료돼도 처음 물은 시간 그대로 다시 묻는다(`RTSession.pendingGap`).
+- **기록 화면·지도**: 위치 없는 기록은 「위치 없음」, 이름 없는 장소는 「이름 없는 장소」, 칩은 「N곳」. 가장 크게 확대해도 갈라지지 않는 묶음 핀은 시트를 연다. 지도에서 연 상세에 다녀와도 확대가 유지된다(지도를 뒤에 둔다. 가려진 동안엔 VoiceOver 에서 빠지게 `covered` 로 안에서 뺀다 — 밖에서 `accessibilityHidden` 을 붙여도 이미 떠 있는 지도에는 듣지 않는다).
+- **화면 전환**: 시스템 제스처에 끌기가 끊기면 화면이나 시트가 밀린 채 남았다 → 제자리로 돌린다(`rtOnGestureStop`). 스와이프로 돌아온 화면은 등장 효과를 되풀이하지 않는다. 서재는 상세에서 돌아오면 보던 책 자리로 간다.
+- **홈**: 지운 책의 마지막 기록은 「삭제한 책」. 책이 없는데 「마지막 기록」을 누르면 시안 상세가 열리던 것을 막았다. 안 보이는 카드의 움직임은 멈춘다.
+- **자정을 넘긴 세션**은 끝난 날에 전부 넣는다(종전 그대로).
+- CI: 시뮬레이터를 고른 뒤 부팅이 끝나길 기다린다. 실서버 검색은 수동 실행에서만.
+- `0001`·`0003` 마이그레이션 파일이 저장소에 없던 것을 넣었다(프로덕션에는 이미 적용됨).
+- 검증: 단위 `RTFlipIdleTests`·`RTDisplayFixTests` 등, UI `FlipIdleUITests`·`ShortSessionUITests`·`StatsOnePageUITests`·`MillieLibraryUITests`. 시안 데모 화면 36장은 바이트 단위로 같다. **잠금 화면과 30분 제한은 실기기에서 확인하지 않았다.**
+
 ## 알라딘 장애 대처 (2026-09-10 결정)
 현상: 2026-09-10 aladin.co.kr 자체가 504 Gateway Time-out(브라우저 실측) → 프록시 ItemSearch 13회 중 1회 성공, 2회 503, 10회 40~90초 무응답.
 앱은 실패를 삼켜 무반응이었다(→ 수정: 20초 안에 실패 안내 + 다시 시도, `lessons/aladin-proxy-upstream-hang.md`).
@@ -177,17 +199,12 @@
 - 검색이 살아나면 자동 승격: 밀리 편입과 같은 파이프라인(`matchAdoptedMillieBook` → `upgradeMillieBook`)을 `manual:` 키에도 적용 — 앱 시작·시트 열기 시 미승격 키 재매칭, 같은 ISBN 이 이미 있으면 포기(기존 규칙).
 - 시트 13 은 픽셀 정본(`prototype/app.js`·design-ref v8)이라 폼 UI 는 **시안 추가가 먼저**.
 
-③ **감시** — `.github/workflows/data-sentinel.yml` 에 프록시 헬스 게이트: ItemSearch 가 20초 안에 200+JSON 이 아니면 FAIL → GitHub 알림. 장애를 앱에서가 아니라 아침에 안다. 페일오버 뒤엔 `source` 필드로 "알라딘 죽고 카카오로 버티는 중"까지 구분. — ✅ 완료(2026-09-11): `aladin-proxy` 잡 신설, 20초 안에 200 + `item` 배열이 아니면 FAIL, `source:"kakao"` 면 "알라딘 장애, 카카오로 운영 중" 경고만. 브랜치 실행과 강제 실패 상태 로컬 실행 모두 통과.
+③ **감시** — `.github/workflows/data-sentinel.yml` 에 프록시 헬스 게이트: ItemSearch 가 20초 안에 200+JSON 이 아니면 FAIL → GitHub 알림. 장애를 앱에서가 아니라 아침에 안다. 페일오버 뒤엔 `source` 필드로 "알라딘 죽고 카카오로 버티는 중"까지 구분. — ✅ 완료(2026-09-11): `aladin-proxy` 잡 신설, 20초 안에 200 + `item` 배열이 아니면 FAIL, `source:"kakao"` 면 "알라딘 장애, 카카오로 운영 중" 경고만. (2026-12-25: 알라딘 종료 뒤로는 카카오가 정상이다 — `item` 1건 이상이어야 통과하고, `source` 가 카카오가 아닐 때 경고한다.) 브랜치 실행과 강제 실패 상태 로컬 실행 모두 통과.
 
-## 로드맵
-1. 타이머 코어 = **✅ FlipEngine 재작성**(v8 UX: 들면 일시정지·CTA 종료, wall-clock 누적 — iOS 컴파일 통과, 실기기 검증 대기)
-2. 앱 Supabase 배선 = **ReadingTimeKit 이관·컴파일 검증**(OAuth·upsert 실동작은 실기기) · `readingtime_daily` 마이그 = **✅ 적용 완료**(2026-07-01, CLI)
-3. 책 검색 = **✅ ReadingTimeKit 완료**(배포 프록시 계약 실측 + 라이브 통합 테스트 통과, 2026-07-02)
-4. 디자인 SwiftUI 이식 = **✅ 완료**(14화면 픽셀 검증 + 앱 셸 `RTAppModel`/`RTRootView`/`RTMotion` + rtapp, 2026-07-03)
-5. iOS 앱 타깃 = **✅ 완료**(xcodeproj + 시뮬레이터 실행·라이브 타이머·권한 흐름 검증, 2026-07-03) ← 현재
-6. 실기기 flip 검증 (기기 연결 + 서명 = 사용자 액션) → 잠금화면 Live Activity
-
-## 미검증·미확정 (추측 금지 원칙)
-- **잠금 상태에서 CMMotionManager 콜백 지속** = Apple 문서 미보장 커뮤니티 기법 → 실기기 검증 필요.
-- `0001_readingtime_daily.sql` = **✅ 프로덕션 적용·검증 완료** (`supabase db query --linked`, 인증된 CLI).
-- Swift 코드 = `swiftc -parse` **구문 통과(7/7)** + `Config`·`Models` 타입체크 통과. **CoreMotion/Supabase 파일은 타입·API·빌드 미검증**(iOS SDK 부재 — `CMMotionManager unavailable in macOS` 확인) → 실기기 빌드 필요.
+## 남은 것
+- `SUPABASE_ACCESS_TOKEN` repo secret 이 없어 `deploy-aladin-proxy.yml` 자동 배포가 실패한다. 프록시를 고치면 맥에서 직접 배포한다(위 ①의 명령).
+- 실기기 확인 안 됨: 잠금 화면 버튼, 30분 뒤 감지 중지와 재개.
+- 누워서 화면을 아래로 향해 들면 엎힘으로 볼 수 있다(중력 임계 0.85 ≒ 31° 이내). 임계를 바꾸려면 실기기 측정이 먼저다.
+- 위치 권한을 거부하면 안내 없이 위치만 빠진다.
+- `data-sentinel` 예약 실행은 GitHub 사정으로 몇 시간씩 늦는다(중앙값 4.9시간).
+- 책 직접 입력(위 ②)은 시안이 먼저다.

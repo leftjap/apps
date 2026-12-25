@@ -138,6 +138,60 @@ final class TestClock { var t: Date; init(_ t: Date) { self.t = t } }
         #expect(m.userData?.sessions.last?.endedAt == t0.addingTimeInterval(600))
     }
 
+    // '넣지 않기' 뒤에도 저장본이 '기록 중'이라, 앱이 또 종료되면 같은 질문을 더 긴 시간으로 다시 했다 (2026-12-25)
+    @Test func dismissedGapIsNotAskedAgain() {
+        let clock = TestClock(t0.addingTimeInterval(600))
+        let m = model(clock)
+        var saved: RTSession? = killedSession()
+        m.restoreSession(saved!)
+        m.onSessionPersist = { saved = $0 }
+        m.dismissRestoredGap()
+        #expect(saved?.status == .paused && saved?.elapsed == 160)
+        clock.t = t0.addingTimeInterval(3 * 3600)
+        let again = model(clock)
+        again.restoreSession(saved!)
+        #expect(again.restoredGap == nil)
+        #expect(again.session?.elapsed == 160)
+    }
+
+    // 잠금 화면 '일시정지'가 꺼진 앱을 깨운 뒤 다시 종료되면, 저장본이 '기록 중'으로 남아 누른 뒤의 몇 시간까지 넣겠냐고 물었다
+    // (2026-12-25 검토). 물을 시간은 되살린 때 정해져 저장본에 남고, 답하면 지워진다.
+    @Test func unansweredGapSurvivesAndDoesNotGrow() {
+        let clock = TestClock(t0.addingTimeInterval(600))
+        let m = model(clock)
+        m.restoreSession(killedSession())
+        let gap = m.restoredGap
+        #expect(gap != nil)
+        let saved = m.session!                          // 앱은 되살린 직후 이 값을 저장한다
+        clock.t = t0.addingTimeInterval(3 * 3600)
+        let again = model(clock)
+        again.restoreSession(saved)
+        #expect(again.restoredGap == gap, "누른 뒤의 시간까지 묻는다")
+        again.includeRestoredGap()
+        #expect(again.session?.elapsed == 160 + gap!)
+        #expect(again.session?.stoppedAt == t0.addingTimeInterval(600), "늦게 답하면 기록이 답한 날로 들어간다")
+        let third = model(clock)
+        third.restoreSession(again.session!)
+        #expect(third.restoredGap == nil, "답한 질문을 다시 한다")
+    }
+
+    // 답하기 전에 이어 읽다가 또 종료되면 처음 꺼져 있던 시간이 말없이 빠졌다 (2026-12-25 검토)
+    @Test func unansweredGapAddsUpAcrossKills() {
+        let clock = TestClock(t0.addingTimeInterval(600))
+        let m = model(clock)
+        m.restoreSession(killedSession())
+        let first = m.restoredGap!
+        m.setSessionPaused(false)
+        clock.t = t0.addingTimeInterval(630)            // 30초 뒤 다시 켬 — 이번 공백만으로는 묻지 않을 시간
+        let again = model(clock)
+        again.restoreSession(m.session!)
+        #expect(again.restoredGap == first)
+        clock.t = t0.addingTimeInterval(930)
+        let later = model(clock)
+        later.restoreSession(m.session!)
+        #expect(later.restoredGap == first + 330)
+    }
+
     @Test func dismissGapKeepsLastTickAndEndsThere() {
         let clock = TestClock(t0.addingTimeInterval(600))
         let m = model(clock)

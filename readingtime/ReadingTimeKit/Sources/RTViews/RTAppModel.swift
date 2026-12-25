@@ -139,6 +139,15 @@ public struct RTSession: Sendable, Codable {   // Codable: 진행 중 세션 영
     /// 예전 저장본엔 없다(nil) — 그때는 종전 동작(틱 누적)만 한다.
     public var anchorAt: Date? = nil
     public var anchorElapsed: Int? = nil
+    /// 시작할 때 잡은 위치(소수 셋째 자리) — 앱 셸의 픽스는 메모리에만 있어, 읽는 중에 앱이 종료됐다 복원되면
+    /// 그 기록이 지도에 남지 않았다 (2026-12-25 점검). 예전 저장본엔 없다(nil).
+    public var place: RTPlaceFix? = nil
+    /// 앱이 꺼져 있던 시간 중 넣을지 아직 답하지 않은 초 — 저장본에 있어야 답하기 전에 또 종료돼도 질문이 남고 시간이 늘지 않는다.
+    public var pendingGap: Int? = nil
+    public var pendingGapEnd: Date? = nil   // 그 시간이 끝난 시각(되살린 때) — 늦게 답해도 기록은 이때 끝난 것으로 넣는다
+
+    /// 읽기를 멈춘 시각 — 저장 시각(endedAt)과 06 '종료' 가 함께 쓴다. 기록 중이거나 기준점 없는 예전 저장본은 nil.
+    public var stoppedAt: Date? { status == .paused ? anchorAt : nil }
 
     public init(mode: RTMode, status: RTSessionStatus, elapsed: Int, pauseCount: Int, startedAt: Date, isbn: String? = nil,
                 anchorAt: Date? = nil, anchorElapsed: Int? = nil) {
@@ -859,11 +868,13 @@ public final class RTAppModel: ObservableObject {
         return days
     }
 
-    public var todaySeconds: Int {
+    public var todaySeconds: Int { secondsRead(on: now()) }
+
+    /// 그날의 총 읽은 시간(초) — 종이 + 밀리
+    public func secondsRead(on day: Date) -> Int {
         guard let d = userData else { return 0 }
-        let t = now()
-        return d.sessions.filter { cal.isDate($0.endedAt, inSameDayAs: t) }
-            .reduce(0) { $0 + $1.seconds } + ebookSeconds(on: t)
+        return d.sessions.filter { cal.isDate($0.endedAt, inSameDayAs: day) }
+            .reduce(0) { $0 + $1.seconds } + ebookSeconds(on: day)
     }
 
     public var weekSeconds: Int { weekSeconds(offset: 0) }
@@ -936,12 +947,19 @@ public final class RTAppModel: ObservableObject {
         Array((userData?.sessions ?? []).sorted { $0.endedAt > $1.endedAt }.prefix(limit))
     }
 
+    /// '마지막 기록' 이 될 수 있는 종이 기록 — 밀리와 같이 1분 미만은 뺀다. 잘못 엎었다 저장한 몇 초짜리가
+    /// "0분 읽음" 으로 떠 있었다 (2026-12-25 점검).
+    private var lastPaperRecord: RTSessionRecord? {
+        userData?.sessions.filter { $0.seconds >= Self.ebookMinSeconds }.max { $0.endedAt < $1.endedAt }
+    }
+
     /// 홈 '마지막 기록' 행 — 종이 세션과 밀리 기록 중 더 최근 것.
     /// 책이 안 붙은 종이 기록은 제목을 "기록" 으로 둔다. 다른 카드에서 이름을 빌려오면
     /// 읽지도 않은 책이 기록으로 보인다(실사고 2026-09-15).
-    public var lastRecord: (title: String, minutes: Int, at: Date, isEbook: Bool)? {
+    /// minutes nil = 그날 밀리에서 두 권 이상 읽어 이 책 몫을 알 수 없다 (ebookBreakdown 의 추측 금지 규칙).
+    public var lastRecord: (title: String, minutes: Int?, at: Date, isEbook: Bool)? {
         guard userData != nil else { return nil }
-        let paper = recentRecords(1).first
+        let paper = lastPaperRecord
         // 기록에서 뺀 날(1분 미만·지운 책)은 대표로 내세우지 않는다 — 통계에선 빼면서
         // 이 행에만 "0분 읽음" 으로 뜨던 불일치(2026-09-16).
         let ebook = ebookReadAt
@@ -950,11 +968,12 @@ public final class RTAppModel: ObservableObject {
         let ebookIsLatest = ebook.map { e in paper.map { e.value > $0.endedAt } ?? true } ?? false
 
         if ebookIsLatest, let e = ebook {
-            let min = ebookBreakdown(on: e.value).first { $0.title == e.key }.map { $0.seconds / 60 } ?? 0
+            let min = ebookBreakdown(on: e.value).first { $0.title == e.key }.map { $0.seconds / 60 }
             return (e.key, min, e.value, true)
         }
         guard let p = paper else { return nil }
-        let title = p.isbn.flatMap { isbn in userData?.books.first { $0.isbn == isbn }?.title }
+        // 지운 책은 기록 화면과 같은 이름으로 (RTStatsData.orphanIndex)
+        let title = p.isbn.map { isbn in userData?.books.first { $0.isbn == isbn }?.title ?? "삭제한 책" }
         return (title ?? "기록", p.seconds / 60, p.endedAt, false)
     }
 
@@ -963,7 +982,12 @@ public final class RTAppModel: ObservableObject {
     /// 이동하지 않는다 — 종이책 상세로 새면 읽지도 않은 책을 연 것처럼 보인다.
     public func openRecentDetail() {
         if lastRecord?.isEbook == true { return }
-        selectedISBN = recentRecords(1).first?.isbn
+        let isbn = lastPaperRecord?.isbn
+        // 지운 책의 기록이면 열 상세가 없다 — 폴백(currentBook)으로 관계없는 책이 열렸다 (2026-12-25 점검)
+        if let isbn, userData?.books.contains(where: { $0.isbn == isbn }) != true { return }
+        // 책을 모르는 기록인데 읽는 중인 책도 없다 — 열 책이 없어 시안 책(몰입)의 상세가 떴다
+        if isbn == nil, userData != nil, currentBook == nil { return }
+        selectedISBN = isbn
         nav(.detail)
     }
 
@@ -1053,9 +1077,11 @@ public final class RTAppModel: ObservableObject {
         return n
     }
     /// 이 책과 함께한 날수 ("N일째") — addedAt 당일 = 1 (홈 라이브 칩). 데모는 시안 고정("18일째").
+    /// 완독한 책은 완독한 날까지 — 완독 뒤에도 날마다 늘었다. 다시 읽는 책(finished 해제)은 오늘까지.
     public func daysSinceAdded(_ book: RTBook) -> Int {
         let from = cal.startOfDay(for: book.addedAt)
-        let to = cal.startOfDay(for: now())
+        let end = book.finished ? min(book.finishedAt ?? now(), now()) : now()
+        let to = cal.startOfDay(for: max(end, book.addedAt))
         return (cal.dateComponents([.day], from: from, to: to).day ?? 0) + 1
     }
 
@@ -1234,7 +1260,8 @@ public final class RTAppModel: ObservableObject {
             }
         }
         if let described = (error as? LocalizedError)?.errorDescription, !described.isEmpty {
-            return "\(described). 다시 시도해 주세요."
+            let sentence = described.hasSuffix(".") ? String(described.dropLast()) : described   // 서버 문구가 마침표로 끝나면 ".." 이 됐다
+            return "\(sentence). 다시 시도해 주세요."
         }
         return generic
     }
@@ -1242,6 +1269,8 @@ public final class RTAppModel: ObservableObject {
     /// 상세(08) 뒤로가기 목적지 — 진입 시점의 출처로 자동 유도 (홈 '마지막 기록' 진입이 생기며
     /// 기존 서재 하드코딩이 결함이 됨). 상세 내 재진입(09 완독 등)은 출처 유지.
     public private(set) var detailOrigin: RTRoute = .library
+    /// 상세에서 서재로 돌아왔을 때 보던 책 — 서재는 돌아올 때마다 새로 만들어져 스크롤이 맨 위로 갔다 (2026-12-25 점검).
+    public private(set) var libraryReturnISBN: String?
 
     // ── 라우팅 (app.js nav) ──
     public func nav(_ to: RTRoute) {
@@ -1250,6 +1279,7 @@ public final class RTAppModel: ObservableObject {
         if to == .detail && route != .detail {
             detailOrigin = [.home, .library, .stats].contains(route) ? route : .library
         }
+        if to == .library && route != .library { libraryReturnISBN = route == .detail ? selectedISBN : nil }
         if to == .home { statsSubject = .me }   // 홈 복귀 시 파트너 통계 주체 리셋
         // 기록 원페이지 진입 — 현재 달·시트·전체 화면 지도 초기화 (08 에서 뒤로 복귀는 유지: 지도로 돌아온다)
         if to == .stats && route != .stats && route != .detail {
@@ -1271,7 +1301,8 @@ public final class RTAppModel: ObservableObject {
         }
     }
 
-    public func openSheet(_ s: RTSheet) {
+    /// editing = 07 을 '기록 고치기'로 연다. 시트보다 먼저 세워야 앱 셸이 `$sheet` 를 받을 때 새 추가와 구분한다.
+    public func openSheet(_ s: RTSheet, editing: RTSessionRecord? = nil) {
         // 재완독은 그 책 별점을 프리셋, 평가 없는 책은 기본 4★ 로 되돌린다.
         // ?? 를 안 두면 직전에 평가한 다른 책의 별점이 남아 그대로 저장된다.
         if s == .finish { rating = selectedBook?.rating ?? 4 }
@@ -1280,7 +1311,7 @@ public final class RTAppModel: ObservableObject {
         if s == .addbook { searchQuery = ""; searchError = nil }
         // 시간 직접 추가: 실데이터에선 시안 데모 상태(35분·+15 선택)로 열지 않는다. 일시 기본값은 지금.
         if s == .addtime {
-            editingRecord = nil; editPrefillMinutes = nil
+            editingRecord = editing; editPrefillMinutes = nil
             if userData != nil { addtimeValue = 30; addtimePreset = nil; addtimeDate = nil; addtimeISBN = selectedBook?.isbn }
         }
         sheet = s
@@ -1316,14 +1347,15 @@ public final class RTAppModel: ObservableObject {
         var s = saved
         // 기록 중에 종료된 세션: 마지막 틱(마지막으로 살아 있던 시각)까지만 넣고, 꺼져 있던 시간은 넣을지 묻는다.
         // 1분 미만은 묻지 않는다. 기준점 없는 예전 저장본은 종전대로.
-        var gap: Int?
+        var gap = s.pendingGap   // 되살린 뒤 답하지 않고 또 종료됐다
         if s.status == .recording, let a = s.anchorAt, let e = s.anchorElapsed {
             let lastAlive = a.addingTimeInterval(TimeInterval(max(0, s.elapsed - e)))
             let g = Int(now().timeIntervalSince(lastAlive))
-            if g >= 60 { gap = g }
+            if g >= 60 { gap = (gap ?? 0) + g; s.pendingGapEnd = now() }
             s.anchor(at: lastAlive)   // 일시정지 기준 = 마지막으로 살아 있던 시각 (저장 시각)
         }
         restoredGap = gap
+        s.pendingGap = gap
         s.status = .paused
         mode = s.mode
         session = s
@@ -1349,6 +1381,41 @@ public final class RTAppModel: ObservableObject {
         emitPresence()
     }
 
+    /// 목표 상태로 맞춘다 — 잠금 화면 버튼(탭 모드)용. 버튼이 꺼진 앱을 깨우면 세션은 일시정지로 복원돼 있어,
+    /// 뒤집으면 '일시정지'를 누른 것이 재개가 된다. 이미 그 상태면 아무것도 하지 않는다.
+    public func setSessionPaused(_ paused: Bool) {
+        guard let s = session, (s.status == .paused) != paused else { return }
+        togglePause()
+    }
+
+    /// 앱을 떠나 있는 동안 엎기가 기록을 시작·재개하는 유효 시간(초).
+    public nonisolated static let flipIdleLimit: TimeInterval = 30 * 60
+
+    /// 엎기 대기가 끝나는 시각 — 앱을 떠난 시각과 멈춘 시각 중 늦은 쪽 + 30분. nil = 끝나지 않는다(기록 중이거나 엎기 화면이 아님).
+    /// 제한이 없던 동안엔 멈춘 채 잠가 둔 폰을 몇 시간 뒤 뒤집어 놓기만 해도 기록이 이어졌고, 센서를 살려 두는 백그라운드
+    /// 위치 세션도 계속 켜져 있었다 (2026-12-25 점검). 앱이 화면에 떠 있으면 적용하지 않는다 — 부르는 쪽(FlipEngine)이 가른다.
+    public func flipIdleDeadline(leftAppAt: Date, limit: TimeInterval = flipIdleLimit) -> Date? {
+        switch route {
+        case .flipWait:
+            return leftAppAt.addingTimeInterval(limit)
+        case .flipTimer:
+            guard let s = session, s.mode == .flip, s.status == .paused else { return nil }
+            return max(s.anchorAt ?? leftAppAt, leftAppAt).addingTimeInterval(limit)
+        default:
+            return nil
+        }
+    }
+
+    /// 잠금 화면 Live Activity 에 보낼 내용. session 은 $session 이 넘겨준 값 — 그 시점의 self.session 은 아직 예전 값이라,
+    /// 홈에서 바로 엎으면 제목이 고른 책이 아니라 읽는 중 책(currentBook)으로 등록됐다 (2026-12-25 점검).
+    /// 완료(06) 화면에서는 보내지 않는다 — 센서를 끈 뒤라 '다시 엎으면 이어서' 가 맞지 않고, 탭 모드 버튼은 06 에 머문 채
+    /// 기록을 재개했다 (2026-12-25 점검). '이어 읽기'로 타이머에 돌아가면 다시 보낸다. route 도 $route 가 넘겨준 값.
+    public func lockScreenState(for session: RTSession?, route: RTRoute? = nil, flipIdle: Bool = false) -> RTLockScreenState? {
+        guard let s = session, (route ?? self.route) != .done else { return nil }
+        let title = s.isbn.flatMap { isbn in userData?.books.first { $0.isbn == isbn }?.title } ?? currentBook?.title
+        return RTLockScreenState(session: s, bookTitle: title ?? "리딩타임", flipIdle: flipIdle, now: now())
+    }
+
     /// 앱 활성 복귀 등 — 기록 중이면 벽시계 경과로 화면 값을 맞춘다 (틱은 백그라운드에서 멈출 수 있다)
     public func refreshElapsed() {
         guard var s = session, s.status == .recording else { return }
@@ -1363,13 +1430,21 @@ public final class RTAppModel: ObservableObject {
 
     public func includeRestoredGap() {
         guard let g = restoredGap, var s = session else { restoredGap = nil; return }
-        s.elapsed += g
-        s.anchor(at: now())
+        let t = now()
+        s.elapsed = s.wallElapsed(at: t) + g
+        s.anchor(at: s.status == .paused ? Swift.max(s.pendingGapEnd ?? t, s.anchorAt ?? .distantPast) : t)
+        s.pendingGap = nil
+        s.pendingGapEnd = nil
         restoredGap = nil
         session = s
     }
 
-    public func dismissRestoredGap() { restoredGap = nil }
+    /// 일시정지로 되살린 세션을 다시 저장한다 — 저장본이 '기록 중'으로 남아, 앱이 또 종료되면 이미 답한 질문을 더 긴 시간으로
+    /// 다시 물었다 (2026-12-25 점검).
+    public func dismissRestoredGap() {
+        restoredGap = nil
+        if var s = session { s.pendingGap = nil; s.pendingGapEnd = nil; session = s }
+    }
 
     public func endSession() {
         if var s = session {
@@ -1389,9 +1464,9 @@ public final class RTAppModel: ObservableObject {
         if let s = session {
             onSessionSaved?(s.mode, s.elapsed)
             if userData != nil {
-                let fix = locationProvider?().map(Self.coarse)
+                let fix = locationProvider?().map(Self.coarse) ?? s.place   // 복원된 세션은 픽스가 비어 있다
                 // 저장 시각 = 마지막 기록 시각 — 밤에 멈추고 다음 날 저장해도 읽은 날로 남는다
-                let endedAt = (s.status == .paused ? s.anchorAt : nil) ?? now()
+                let endedAt = s.stoppedAt ?? now()
                 let rec = RTSessionRecord(isbn: s.isbn, mode: s.mode.rawValue,
                                           seconds: s.elapsed, endedAt: endedAt,
                                           pauseCount: s.pauseCount,
@@ -1406,6 +1481,13 @@ public final class RTAppModel: ObservableObject {
         mode = .flip   // 세션이 끝나면 다음 기록 시작(홈 CTA·서재 ▶·이어서 읽기)은 다시 엎기 — 탭은 '탭 시작'으로만
         emitPresence()
         nav(.home)
+    }
+
+    /// 끝낸 세션이 1분이 안 되는가 — 저장하기 전에 묻는다(06). 잘못 시작한 세션이 '저장하기'로 0분 기록이 됐다
+    /// (2026-12-25 점검: 저장된 세션 61개 중 10개). 1분 미만인 날은 읽은 날로 세지 않는 기준(ebookMinSeconds)과 같다.
+    public var sessionUnderOneMinute: Bool {
+        guard userData != nil, let s = session else { return false }
+        return s.elapsed < 60
     }
 
     public func deleteSession() { session = nil; restoredGap = nil; mode = .flip; nav(.home) }
@@ -1487,7 +1569,10 @@ public final class RTAppModel: ObservableObject {
                     d.sessions[i].isbn = isbn
                 }
             } else {
-                let fix = locationProvider?().map(Self.coarse)
+                // 지금 읽은 것으로 적을 때만 지금 위치를 붙인다(10분까지는 지금으로 본다). 지난 일시로 바꾸면 어디서
+                // 읽었는지 알 수 없는데, 집에서 어제 카페 독서를 적으면 지도에 집으로 찍혔다 (2026-12-25 점검).
+                let isNow = t.timeIntervalSince(endedAt) <= 600
+                let fix = isNow ? locationProvider?().map(Self.coarse) : nil
                 let rec = RTSessionRecord(isbn: addtimeISBN ?? selectedBook?.isbn, mode: "manual",
                                           seconds: addtimeValue * 60, endedAt: endedAt, pauseCount: 0,
                                           latitude: fix?.latitude, longitude: fix?.longitude,
@@ -1505,8 +1590,7 @@ public final class RTAppModel: ObservableObject {
     /// 08 기록 행 탭 → 07 시트를 '기록 고치기'로 연다. 서재 기록에 없는 값이면(이미 지워짐) 무시.
     public func openRecordEditor(_ rec: RTSessionRecord) {
         guard userData?.sessions.contains(rec) == true else { return }
-        openSheet(.addtime)
-        editingRecord = rec
+        openSheet(.addtime, editing: rec)
         addtimeValue = max(1, rec.seconds / 60)
         editPrefillMinutes = addtimeValue
         addtimePreset = nil
@@ -1604,7 +1688,7 @@ public final class RTAppModel: ObservableObject {
     /// 입력(세션·밀리·파트너·주체·오늘)이 바뀔 때만 재집계 — 지도 카메라 연속 콜백·시트·행 렌더가 매번
     /// 전체 세션을 다시 훑지 않게 한다. 스탬프는 입력 프로퍼티의 didSet 이 올린다.
     public var statsDataset: RTStatsDataset {
-        let key = "\(statsSubject)|\(statsStamp)|\(userData == nil)|\(dayFormatter.string(from: now()))"
+        let key = "\(statsSubject)|\(statsStamp)|\(userData == nil)|\(dayFormatter.string(from: now()))|\(TimeZone.current.identifier)"
         if let c = statsCache, c.key == key { return c.ds }
         let ds = buildStatsDataset()
         statsCache = (key, ds)
@@ -1695,15 +1779,18 @@ public final class RTAppModel: ObservableObject {
     /// 지도 카드 '동네' 중심 = **가장 많이 읽은 장소**의 좌표 (동률이면 더 최근에 읽은 곳).
     /// 최근 위치 세션 기준이었을 때 한 달 전 방콕 출장지가 동네로 떠 태국어 지도가 보였다(실기기 실측 2026-09-02).
     /// 위치 없는 세션은 제외. 없으면 nil (카드는 전체 핀 프레이밍 폴백).
+    /// 화면이 그리는 데이터셋으로 센다 — 내 기록만 보면 파트너 기록에서도 내 동네를 비춰 파트너 핀이 카드 밖에 있었고,
+    /// 120m 안에서 합쳐진 장소의 시간이 둘로 나뉘어 있었다 (2026-12-25 점검). 데모는 nil.
     public var cardAnchorCoord: (lat: Double, lng: Double)? {
-        guard let d = userData else { return nil }
-        var agg: [String: (sec: Int, last: Date, lat: Double, lng: Double)] = [:]
-        for s in d.sessions {
-            guard let pid = s.placeId, let lat = s.latitude, let lng = s.longitude else { continue }
-            let cur = agg[pid] ?? (0, .distantPast, lat, lng)
-            agg[pid] = (cur.sec + s.seconds, max(cur.last, s.endedAt), cur.lat, cur.lng)
+        guard statsSubject == .partner || userData != nil else { return nil }
+        let ds = statsDataset
+        var agg: [Int: (sec: Int, last: Int)] = [:]
+        for (i, s) in ds.sessions.enumerated() {   // 종이 기록은 끝난 시각 순서 — 번호가 클수록 최근
+            guard let p = s.place else { continue }
+            agg[p] = ((agg[p]?.sec ?? 0) + s.sec, i)
         }
-        return agg.values.max { a, b in a.sec != b.sec ? a.sec < b.sec : a.last < b.last }.map { ($0.lat, $0.lng) }
+        return agg.max { a, b in a.value.sec != b.value.sec ? a.value.sec < b.value.sec : a.value.last < b.value.last }
+            .map { (ds.places[$0.key].lat, ds.places[$0.key].lng) }
     }
 
     /// 위치 픽스 공급 훅 — 앱 셸이 CoreLocation 배선 (§16: 세션 시작·시간추가 시트 열림 시 캡처).
@@ -1724,6 +1811,7 @@ public final class RTAppModel: ObservableObject {
     public func tick() {
         guard var s = session, s.status == .recording else { return }
         s.elapsed += 1
+        if let f = locationProvider?().map(Self.coarse) { s.place = f }   // 앱이 종료돼도 저장본에 남는다
         session = s
     }
 

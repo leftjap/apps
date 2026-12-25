@@ -48,7 +48,8 @@ private func day(_ s: String, hour: Int = 12) -> Date {
         let millie = try #require(s.rows.first { ds.books[$0.book].title == "도둑맞은 집중력" })
         #expect(millie.sub == "밀리에서 자동 기록" && millie.subMillie && !millie.pin && millie.value == "36분")
         let paper = try #require(s.rows.first { ds.books[$0.book].title == "작별하지 않는다" })
-        #expect(paper.pin && !paper.subMillie && paper.value == "60분")
+        // 이 기록에는 위치가 없다 — 이름 없는 핀 아이콘만 남기지 않는다 (2026-12-25)
+        #expect(!paper.pin && paper.sub == "위치 없음" && !paper.subMillie && paper.value == "60분")
     }
 
     // 파트너 통계는 내 밀리가 섞이지 않는다 (실기기 보고 2026-07-14 재발 방지)

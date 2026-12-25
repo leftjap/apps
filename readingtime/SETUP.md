@@ -3,9 +3,8 @@
 목표: **flip 자동 감지**가 실기기에서 되는지, 특히 **잠금 상태에서 시간이 정확히 쌓이는지** 확인.
 무료 Apple ID(Personal Team) 서명 기준.
 
-**진행 상태 (2026-07-03)**: 서명(Team `FNXM5SF6PX`)·기기 페어링·설치·실행까지 완료 —
-검증 기기 iPhone 11 Pro(iPhone12,3, 375×812pt, iOS 18.7.3), 연결은 로컬 네트워크 터널
-(`devicectl` transportType=localNetwork 실측 — 페어링 후 케이블 불필요). 남은 것 = §4 flip 시나리오.
+**진행 상태 (2026-12-25)**: 전부 완료. 엎기 감지와 잠금 중 기록은 지오 폰(iPhone 11 Pro, 375×812pt)에서 매일 쓰며 확인됐다.
+평소 설치는 `scripts/resign-reinstall.sh`(launchd, 매일)가 한다. 아래는 새 맥·새 기기에서 다시 할 때의 절차다.
 
 ## 1. 서명 — ✅ 완료됨 (새 맥/계정에서 다시 할 때만)
 1. `open ReadingTime.xcodeproj`
@@ -40,7 +39,7 @@
    - ✅ 쌓임 → flip-to-time 성립
    - ❌ 멈춤 → keep-alive 가 CMMotion 콜백을 못 살린 것(Apple 미보장 지점) → `FlipEngine.swift` 로그·조정
 5. 다시 엎으면 이어서 기록되는지 / **여기까지 읽기** → 06 완료 → 저장 → `readingtime_daily` 반영 확인
-6. `gravity.z` 임계 조정 필요 시 `ReadingTime/FlipEngine.swift` 의 `startThreshold`(0.85)/`stopThreshold`(0.60)
+6. `gravity.z` 임계 조정 필요 시 `ReadingTimeKit/Sources/RTViews/FlipCore.swift` 의 `startThreshold`(0.85)/`stopThreshold`(0.60)
 
 ## 시뮬레이터 (참고 — 이미 검증됨)
 ```sh

@@ -18,6 +18,7 @@ struct SheetShell<Content: View>: View {
     @Environment(\.rtSheetDismiss) private var dismiss
     /// 손잡이 끌어내리기 — 손잡이가 있는데 끌리지 않았다(2026-11-08 검토). 목록·휠과 겹치지 않게 손잡이 줄(위 32pt)에서만 받는다.
     @State private var dragY: CGFloat = 0
+    @GestureState private var dragging = false
 
     var body: some View {
         VStack {
@@ -41,6 +42,7 @@ struct SheetShell<Content: View>: View {
                         .frame(height: topPadding + 20)
                         .contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 4)
+                            .updating($dragging) { _, on, _ in on = true }
                             .onChanged { dragY = max(0, $0.translation.height) }
                             .onEnded { v in
                                 if v.translation.height > 90 || v.predictedEndTranslation.height > 220 {
@@ -50,6 +52,7 @@ struct SheetShell<Content: View>: View {
                                     withAnimation(.easeOut(duration: 0.2)) { dragY = 0 }
                                 }
                             })
+                        .rtOnGestureStop(dragging) { if dragY != 0 { withAnimation(.easeOut(duration: 0.2)) { dragY = 0 } } }
                         .accessibilityIdentifier("sheet.handle")
                 }
             }

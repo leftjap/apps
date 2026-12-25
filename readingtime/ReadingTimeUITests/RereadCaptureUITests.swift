@@ -74,6 +74,9 @@ final class RereadCaptureUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["돈의 심리학"].exists, "06 책 칩이 세션 책이 아님")
         shot("A5-done-session-chip")
         app.staticTexts["저장하기"].tap()
+        // 몇 초짜리 세션이라 저장할지 한 번 묻는다 (1분 미만, 2026-12-25)
+        XCTAssertTrue(app.alerts.buttons["저장하기"].waitForExistence(timeout: 5), "1분 미만 저장 확인이 안 뜸")
+        app.alerts.buttons["저장하기"].tap()
 
         // 홈 — 히어로 = 방금 읽은 재독 책 (max(추가, 최근 세션) 규칙)
         XCTAssertTrue(app.staticTexts["모건 하우절"].waitForExistence(timeout: 10),

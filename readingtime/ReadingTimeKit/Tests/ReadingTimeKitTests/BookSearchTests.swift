@@ -95,6 +95,22 @@ import Testing
         #expect(req.value(forHTTPHeaderField: "Origin") == "https://leftjap.github.io")
     }
 
+    // 자모가 분리된(NFD) 검색어 — 프록시 상류(카카오)는 NFD 를 다른 글자로 보고 0건을 준다. 키보드 입력은 NFC 지만
+    // macOS 파일 이름을 붙여 넣거나 XCUITest 실행 인자로 들어온 한글은 NFD 다 (실측 2026-12-25: 「서성이다」 22건 → 0건).
+    @Test func searchQueryIsSentComposed() throws {
+        let nfd = "서성이다".decomposedStringWithCanonicalMapping
+        #expect(nfd.unicodeScalars.count == 9)   // 전제: 정말 분해된 문자열
+        let url = try #require(try AladinClient().searchRequest(query: nfd).url)
+        #expect(url.absoluteString.contains("Query=%EC%84%9C%EC%84%B1%EC%9D%B4%EB%8B%A4&"))
+    }
+
+    // URLComponents 는 + 를 그대로 두는데 서버(URLSearchParams)는 + 를 공백으로 읽는다 — "C++" 이 "C  " 로 검색됐다.
+    @Test func plusInQueryIsPercentEncoded() throws {
+        let url = try #require(try AladinClient().searchRequest(query: "C++ 100%").url)
+        #expect(url.absoluteString.contains("Query=C%2B%2B%20100%25&"))
+        #expect(!(url.query(percentEncoded: true) ?? "").contains("+"))
+    }
+
     @Test func lookupRequestContract() throws {
         let req = try AladinClient().lookupRequest(isbn13: "9788958270096")
         let url = try #require(req.url)

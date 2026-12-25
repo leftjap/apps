@@ -235,7 +235,7 @@ private func ymd(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12) -> Date {
         let ds = RTStats.live(data: data, now: ymd(2026, 8, 27))
         #expect(ds.places.map(\.name) == ["성수동", "도쿄", "48.856,2.352"])
         #expect(ds.places.map(\.continent) == ["아시아", "아시아", nil])
-        #expect(RTStats.chipText(ds) == "3개 도시 · 1개 대륙")
+        #expect(RTStats.chipText(ds) == "3곳 · 1개 대륙")
         #expect(ds.sessions.filter { $0.place == nil }.count == 1)
         #expect(RTStats.chipText(RTStats.live(data: RTUserData(), now: ymd(2026, 8, 27))) == nil)
     }
@@ -255,7 +255,7 @@ private func ymd(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12) -> Date {
         #expect(ds.places.map(\.name) == ["서교동", "귤현동"], "30m 옆 좌표 키 장소는 이름 있는 장소로 병합")
         let seo = ds.places.firstIndex { $0.name == "서교동" }!
         #expect(ds.sessions.filter { $0.place == seo }.count == 2)
-        #expect(RTStats.chipText(ds) == "2개 도시 · 1개 대륙")
+        #expect(RTStats.chipText(ds) == "2곳 · 1개 대륙")
     }
 
     @Test func placeSheetAggregatesClusterMembers() {

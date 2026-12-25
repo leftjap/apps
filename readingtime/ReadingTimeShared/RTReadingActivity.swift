@@ -13,12 +13,15 @@ public struct RTReadingActivityAttributes: ActivityAttributes {
         public var pausedElapsed: Int
         /// 탭 모드 — 잠금 화면에 일시정지·재개 버튼을 둔다 (엎기는 폰을 엎고 들어 제어한다). 옵셔널 = 예전 상태와 호환.
         public var tapMode: Bool?
+        /// 엎기 대기가 끝났다 — 엎어도 이어지지 않으니 '앱을 열어 이어서' 로 안내한다. 옵셔널 = 예전 상태와 호환.
+        public var flipIdle: Bool?
 
-        public init(paused: Bool, startedAt: Date, pausedElapsed: Int, tapMode: Bool = false) {
+        public init(paused: Bool, startedAt: Date, pausedElapsed: Int, tapMode: Bool = false, flipIdle: Bool = false) {
             self.paused = paused
             self.startedAt = startedAt
             self.pausedElapsed = pausedElapsed
             self.tapMode = tapMode
+            self.flipIdle = flipIdle
         }
     }
 

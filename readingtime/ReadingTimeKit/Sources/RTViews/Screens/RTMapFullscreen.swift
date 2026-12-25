@@ -46,25 +46,29 @@ public struct RTMapFullscreen: View {
     var model: RTAppModel?
     private let ds: RTStatsDataset
     private let skin = RTMapSkin.paper
+    /// 상세가 지도를 다 가린 동안 — 밖에서 붙인 accessibilityHidden·opacity(0) 은 이미 떠 있는 지도 안까지 전달되지 않아
+    /// 가려진 버튼·핀이 VoiceOver 에 남았다(시뮬레이터 실측 2026-12-25). 안에서 뺀다.
+    private let covered: Bool
     static let size = CGSize(width: 390, height: 844)
 
     @State private var camera: MapCameraPosition = .automatic
     @State private var visibleRect: MKMapRect?
     @State private var region: MKCoordinateRegion?
 
-    public init(model: RTAppModel? = nil) {
+    public init(model: RTAppModel? = nil, covered: Bool = false) {
         self.model = model
+        self.covered = covered
         self.ds = model?.statsDataset ?? RTStatsDemo.dataset
     }
 
     public var body: some View {
         ZStack(alignment: .topLeading) {
             Group {
-                if headless { headlessMap } else { realMap }
+                if headless { headlessMap } else { realMap.accessibilityHidden(covered) }
             }
             .frame(width: Self.size.width, height: Self.size.height)
             .clipped()
-            chip.padding(EdgeInsets(top: 58, leading: 14, bottom: 0, trailing: 0))
+            if !covered { chip.padding(EdgeInsets(top: 58, leading: 14, bottom: 0, trailing: 0)) }
             if model?.userData != nil && ds.places.isEmpty {
                 RTMapEmptyNote(compact: false)
                     .frame(width: Self.size.width, height: Self.size.height)
@@ -74,22 +78,24 @@ public struct RTMapFullscreen: View {
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .overlay(alignment: .topTrailing) {
-            Button { model?.closeMapFullscreen() } label: {
-                ctrlBtn { RTIcon(RTMapIcon.close, size: 15, stroke: skin.ctrlIcon, lineWidth: 2.4) }
+            if !covered {
+                Button { model?.closeMapFullscreen() } label: {
+                    ctrlBtn { RTIcon(RTMapIcon.close, size: 15, stroke: skin.ctrlIcon, lineWidth: 2.4) }
+                }
+                .buttonStyle(.plain)
+                .padding(EdgeInsets(top: 54, leading: 0, bottom: 0, trailing: 14))
+                .accessibilityLabel("지도 닫기")
+                .accessibilityIdentifier("stats.mapClose")
             }
-            .buttonStyle(.plain)
-            .padding(EdgeInsets(top: 54, leading: 0, bottom: 0, trailing: 14))
-            .accessibilityLabel("지도 닫기")
-            .accessibilityIdentifier("stats.mapClose")
         }
-        .overlay(alignment: .bottomTrailing) { controls }
+        .overlay(alignment: .bottomTrailing) { if !covered { controls } }
         // 컨테이너 식별자는 자식 버튼 식별자를 덮어쓴다 — 전체 화면 존재 판정은 stats.mapClose 로
     }
 
     // ── 실기기 · 데모 셸: MapKit ──
     var realMap: some View {
         Map(position: $camera, interactionModes: [.pan, .zoom]) {
-            ForEach(realPins) { m in
+            ForEach(covered ? [] : realPins) { m in   // 가려진 동안 핀을 뺀다 — MapKit 이 핀의 accessibilityHidden 을 따르지 않는다
                 let p = ds.places[m.anchor]
                 Annotation("", coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
                            anchor: .bottom) {
@@ -127,7 +133,9 @@ public struct RTMapFullscreen: View {
     private func tap(_ m: RTStats.Pin) {
         if m.isCluster {
             let tight = RTStats.spanMeters(ds, places: m.members) < Self.unsplittableMeters
-                || (region.map { $0.span.latitudeDelta <= 0.035 } ?? false)
+                // 지도는 요청한 범위를 화면 비율에 맞춰 세로로 넓힌다(0.03 요청 → 위도 약 0.05) — 좁은 쪽(경도)으로 봐야
+                // 하한에 닿은 것을 안다. 위도로 보면 250m 넘게 떨어진 묶음 핀은 눌러도 반응이 없었다 (2026-12-25 점검).
+                || (region.map { Swift.min($0.span.latitudeDelta, $0.span.longitudeDelta) <= 0.035 } ?? false)
             if tight {
                 model?.statsTapPlaces(m.members.map { ds.places[$0].id })
                 return

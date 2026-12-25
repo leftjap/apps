@@ -68,8 +68,8 @@ public struct RTSessionRecord: Codable, Equatable, Sendable {
 }
 
 /// 위치 픽스 — 앱 셸(CoreLocation)이 locationProvider 로 공급하는 스냅샷 (§13·§16).
-/// placeId 는 지도 클러스터 키(동 단위), placeName/country 는 표시용.
-public struct RTPlaceFix: Equatable, Sendable {
+/// placeId 는 지도 클러스터 키(동 단위), placeName/country 는 표시용. Codable = 진행 중 세션(RTSession.place)에 실린다.
+public struct RTPlaceFix: Codable, Equatable, Sendable {
     public let latitude: Double
     public let longitude: Double
     public let placeId: String
@@ -111,6 +111,16 @@ public struct RTUserData: Codable, Equatable, Sendable {
 }
 
 public extension Array where Element == RTBook {
+    /// '읽는 중' 목록 정렬 — 완독 격자와 같은 고르기(최근·이름·별점)를 따른다. 최근 = 마지막으로 읽은 순(없으면 추가한 때),
+    /// 별점은 다시 읽는 책에만 있어 같은 별점끼리는 최근순.
+    func readingSortedForLibrary(_ sort: RTLibrarySort, lastRead: [String: Date]) -> [RTBook] {
+        func key(_ b: RTBook) -> Date { Swift.max(b.addedAt, lastRead[b.isbn] ?? .distantPast) }
+        let recent = enumerated().sorted {
+            key($0.element) != key($1.element) ? key($0.element) > key($1.element) : $0.offset < $1.offset
+        }.map(\.element)
+        return sort == .recent ? recent : recent.sortedForLibrary(sort)
+    }
+
     /// 서재 완독 정렬 — 프로토타입 규칙 정합: 최근(finishedAt, 없으면 addedAt)·
     /// 이름(ko 비교)·별점(내림차순, 동률은 원순서 안정)
     func sortedForLibrary(_ sort: RTLibrarySort) -> [RTBook] {

@@ -10,30 +10,50 @@ import os.log
 @MainActor
 final class LiveActivityController {
     private var activity: Activity<RTReadingActivityAttributes>?
-    private var lastKey: String?
+    private var last: RTLockScreenState?
 
-    /// 세션 상태 변화에 맞춰 시작/갱신/종료 (elapsed 초 단위 틱은 무시 — 상태 전환만 반영).
+    /// 세션 상태 변화에 맞춰 시작/갱신/종료. 초 틱마다 불려도 내용(RTLockScreenState)이 같으면 아무것도 하지 않는다.
     /// flip·tap 공통 — 잠금 화면에서 어느 모드든 타이머 현황이 보여야 한다 (실기기 피드백).
-    func sync(session: RTSession?, bookTitle: String?, now: Date = Date()) {
-        guard let s = session else {
+    func sync(_ next: RTLockScreenState?) {
+        guard let next else {
             end()
             return
         }
-        let key = s.status == .paused ? "paused" : "recording"
-        guard key != lastKey else { return }
-        lastKey = key
+        guard next != last else { return }
+        last = next
+        // 잠금 화면에서 밀어 지웠거나 8시간이 지나 시스템이 끝낸 활동은 갱신해도 나타나지 않는다 — 다시 등록한다.
+        // 상태가 바뀔 때만 여기까지 오므로 지운 배너가 바로 되살아나지는 않는다.
+        if let a = activity, a.activityState == .ended || a.activityState == .dismissed {
+            RTDbg.p("la: 사라진 활동 — 다시 등록 id=\(a.id)")
+            activity = nil
+        }
 
+        let key = next.paused ? (next.flipIdle ? "paused·대기 종료" : "paused") : "recording"
         let state = RTReadingActivityAttributes.ContentState(
-            paused: s.status == .paused,
-            startedAt: now.addingTimeInterval(-TimeInterval(s.wallElapsed(at: now))),
-            pausedElapsed: s.wallElapsed(at: now),
-            tapMode: s.mode == .tap
+            paused: next.paused,
+            startedAt: next.startedAt,
+            pausedElapsed: next.pausedElapsed,
+            tapMode: next.tapMode,
+            flipIdle: next.flipIdle
         )
         if let activity {
             // alertConfiguration 제거 — 실기기 실측(2026-07-04): 화면 웨이크 효과는 없고
             // 사운드만 냄(사용자 불만). 상태 갱신은 무음으로 충분.
             RTDbg.p("la: 갱신 (\(key))")
             Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
+        } else if let old = Activity<RTReadingActivityAttributes>.activities.first(where: {
+            $0.attributes.bookTitle == next.bookTitle && ($0.activityState == .active || $0.activityState == .stale)
+        }) {
+            // 앱이 꺼졌다 살아났다 — 이전 프로세스가 띄운 같은 책의 활동을 이어받는다. 지우고 새로 등록하면, 잠금 화면 버튼이
+            // 백그라운드에서 앱을 깨운 경우 등록이 거절될 때(visibility) 잠금 화면에서 타이머가 사라진다 (2026-12-25 점검).
+            RTDbg.p("la: 이전 프로세스 활동 이어받기 id=\(old.id) (\(key))")
+            activity = old
+            Task {
+                await old.update(ActivityContent(state: state, staleDate: nil))
+                for a in Activity<RTReadingActivityAttributes>.activities where a.id != old.id {
+                    await a.end(nil, dismissalPolicy: .immediate)
+                }
+            }
         } else {
             RTDbg.p("la: 등록 시도 (\(key), enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled))")
             // 이 프로세스엔 활동이 없는데 남아 있는 것 = 앱 종료 전 프로세스의 활동 — 복원 세션이 새로 등록하면
@@ -44,16 +64,16 @@ final class LiveActivityController {
             }
             do {
                 let a = try Activity.request(
-                    attributes: RTReadingActivityAttributes(bookTitle: bookTitle ?? "리딩타임"),
+                    attributes: RTReadingActivityAttributes(bookTitle: next.bookTitle),
                     content: ActivityContent(state: state, staleDate: nil)
                 )
                 activity = a
                 Self.log.info("live activity 등록 성공 id=\(a.id, privacy: .public) enabled=\(ActivityAuthorizationInfo().areActivitiesEnabled, privacy: .public)")
                 RTDbg.p("la: 등록 성공 id=\(a.id)")
             } catch {
-                // 실패 래치 방지 — lastKey 를 되돌려 다음 sync(경과 틱 포함)에서 재시도.
-                // (기존엔 실패해도 key 가 커밋돼 다음 상태 전환까지 LA 부재가 고착됐음)
-                lastKey = nil
+                // 실패 래치 방지 — last 를 되돌려 다음 sync(경과 틱 포함)에서 재시도.
+                // (기존엔 실패해도 상태가 커밋돼 다음 상태 전환까지 LA 부재가 고착됐음)
+                last = nil
                 Self.log.error("live activity 등록 실패: \(String(describing: error), privacy: .public)")
                 RTDbg.p("la: 등록 실패 — \(String(describing: error))")
             }
@@ -63,7 +83,7 @@ final class LiveActivityController {
     private static let log = Logger(subsystem: "com.leftjap.readingtime", category: "liveactivity")
 
     func end() {
-        lastKey = nil
+        last = nil
         let mine = activity
         activity = nil
         Task {

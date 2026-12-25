@@ -82,6 +82,35 @@ final class MillieLibraryUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["직접 추가"].exists, "밀리 상세에 '직접 추가' 가 노출됨")
     }
 
+    // 상세에서 돌아오면 서재가 맨 위로 올라가 보던 책을 다시 찾아야 했다 (2026-12-25 점검)
+    func testLibraryKeepsPlaceAfterDetail() throws {
+        let app = try launchLongLibrary()
+        let last = app.descendants(matching: .any)["library.grid.B14"].firstMatch
+        // 식별자가 상세 안의 글자마다 붙어 여러 개로 잡힌다. 밀림은 뒤로 버튼 위치로 잰다
+        let detail = app.descendants(matching: .any).matching(identifier: "detail.screen").firstMatch
+        let back = app.buttons["뒤로"].firstMatch
+        for _ in 0..<6 where !(last.frame.maxY <= app.frame.maxY - 24 && last.frame.minY > 0) { app.swipeUp() }
+        last.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        let backX = back.frame.minX
+        back.tap()
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.isHittable && last.frame.maxY <= app.frame.maxY, "뒤로 버튼: 보던 책이 화면 밖 \(last.frame)")
+
+        // 끌다가 놓아 되돌아가도(짧게) 상세가 제자리로 오고, 끝까지 밀면 서재의 같은 자리로 돌아온다
+        last.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(detail.exists)
+        for _ in 0..<10 where abs(back.frame.minX - backX) > 1 { usleep(200_000) }   // 되돌아가는 애니메이션
+        XCTAssertEqual(back.frame.minX, backX, accuracy: 1, "조금 끌었다 놓은 상세가 밀린 채 남음")
+        from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 5), "스와이프로 상세가 닫히지 않음")
+        XCTAssertTrue(last.isHittable && last.frame.maxY <= app.frame.maxY, "스와이프: 보던 책이 화면 밖 \(last.frame)")
+    }
+
     private func launchLongLibrary() throws -> XCUIApplication {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("library-\(UUID().uuidString).json")
         var books: [[String: Any]] = [[

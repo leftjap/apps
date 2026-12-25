@@ -49,6 +49,7 @@ struct RTRiseIn: ViewModifier {
     let dy: CGFloat
     let duration: Double
     let delay: Double
+    @Environment(\.rtSkipEntrance) private var skip
     @State private var shown = false
 
     private func pose(_ content: Content, _ p: Double) -> some View {
@@ -59,7 +60,8 @@ struct RTRiseIn: ViewModifier {
             let raw = min(1, max(0, (frozen - delay) / duration))
             return AnyView(pose(content, 1 - pow(1 - raw, 3)))   // ease-out cubic 근사
         } else if enabled && !reduce {
-            return AnyView(pose(content, shown ? 1 : 0).onAppear {
+            return AnyView(pose(content, shown || skip ? 1 : 0).onAppear {
+                if skip { shown = true; return }
                 withAnimation(.easeOut(duration: duration).delay(delay)) { shown = true }
             })
         } else {
@@ -98,6 +100,32 @@ public extension EnvironmentValues {
     }
 }
 
+/// 등장 효과 없이 완성된 모습으로 시작한다 — 스와이프로 돌아온 화면은 끄는 동안 이미 보이고 있었는데, 손을 떼면
+/// 내용이 사라졌다가 등장 효과가 다시 재생됐다 (2026-12-25 점검).
+private struct RTSkipEntranceKey: EnvironmentKey { static let defaultValue = false }
+/// 보이지 않는 동안 매 프레임 그리기를 멈춘다 — rtMotion(false) 는 뷰를 갈아 끼워 등장 효과가 다시 재생되므로 쓰지 않는다.
+private struct RTMotionPausedKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var rtSkipEntrance: Bool {
+        get { self[RTSkipEntranceKey.self] }
+        set { self[RTSkipEntranceKey.self] = newValue }
+    }
+    var rtMotionPaused: Bool {
+        get { self[RTMotionPausedKey.self] }
+        set { self[RTMotionPausedKey.self] = newValue }
+    }
+}
+
+public extension View {
+    /// 끄는 도중 제스처가 취소되면(시트가 열리거나 전화가 오면) onEnded 가 오지 않아 화면이 밀린 채 남았다 (2026-12-25 점검).
+    /// active = @GestureState — 끝나든 취소되든 false 로 돌아온다. 정상 종료면 onEnded 가 먼저 정리하도록 한 박자 늦게 부른다.
+    func rtOnGestureStop(_ active: Bool, perform: @escaping () -> Void) -> some View {
+        onChange(of: active) { _, on in
+            if !on { DispatchQueue.main.async(execute: perform) }
+        }
+    }
+}
+
 // 책 드롭-인 진입 (rtBookIn): opacity 0→1 + translateY -28→0 + scale .9→1→1.02→1,
 // ~0.9s cubic-bezier(.2,1.05,.3,1) delay .12s. 정지=정립, 라이브=onAppear 1회, 검증=고정 진행률.
 public extension View {
@@ -107,6 +135,7 @@ struct RTBookDropIn: ViewModifier {
     @Environment(\.rtMotionEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.rtFrozenTime) private var frozen
+    @Environment(\.rtSkipEntrance) private var skip
     @State private var p: Double = 0
     @ViewBuilder private func pose(_ content: Content, _ pp: Double) -> some View {
         content.opacity(pp).offset(y: -28 * (1 - pp)).scaleEffect(0.9 + 0.1 * pp)
@@ -116,7 +145,8 @@ struct RTBookDropIn: ViewModifier {
             let raw = min(1, max(0, (frozen - 0.12) / 0.9))
             pose(content, rtCubicBezier(0.2, 1.05, 0.3, 1, at: raw))
         } else if enabled && !reduce {
-            pose(content, p).onAppear {
+            pose(content, skip ? 1 : p).onAppear {
+                if skip { p = 1; return }
                 withAnimation(.timingCurve(0.2, 1.05, 0.3, 1, duration: 0.9).delay(0.12)) { p = 1 }
             }
         } else {
@@ -135,6 +165,7 @@ public struct RTMotionFrame<Rest: View, Anim: View>: View {
     @Environment(\.rtMotionEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.rtFrozenTime) private var frozen
+    @Environment(\.rtMotionPaused) private var paused
     @State private var start: Date?
     let rest: () -> Rest
     let anim: (Double) -> Anim
@@ -145,7 +176,7 @@ public struct RTMotionFrame<Rest: View, Anim: View>: View {
         if let frozen {
             anim(frozen)
         } else if enabled && !reduce {
-            TimelineView(.animation) { ctx in
+            TimelineView(.animation(minimumInterval: nil, paused: paused)) { ctx in
                 anim(ctx.date.timeIntervalSince(start ?? ctx.date))
             }
             .onAppear { if start == nil { start = Date() } }
@@ -295,15 +326,17 @@ struct RTEntrance: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let delay: Double
     let duration: Double
+    @Environment(\.rtSkipEntrance) private var skip
     @State private var shown = false
 
     func body(content: Content) -> some View {
-        let active = enabled && !reduceMotion
+        let active = enabled && !reduceMotion && !skip
         content
             .opacity(active && !shown ? 0 : 1)
             .offset(y: active && !shown ? 8 : 0)
             .onAppear {
-                guard active else { return }
+                // 건너뛴 화면도 '나타남'으로 표시해 둔다 — 나중에 skip 이 풀려도 사라지지 않게
+                guard active else { shown = true; return }
                 withAnimation(.easeOut(duration: duration).delay(delay)) { shown = true }
             }
     }

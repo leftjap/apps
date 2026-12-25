@@ -112,6 +112,7 @@ struct RTHomeCarousel: View {
     // 시안 스테이지 폭 = 390 - 26*2
     private static let pageW: CGFloat = 390 - 26 * 2
     @State private var drag: CGFloat = 0
+    @GestureState private var dragging = false
     @State private var confirmDelete = false
 
     private var index: Int { min(max(0, model.homeCardIndex), cards.count - 1) }
@@ -129,6 +130,7 @@ struct RTHomeCarousel: View {
             ZStack {
                 ForEach(Array(cards.enumerated()), id: \.element.id) { i, card in
                     cardView(card)
+                        .environment(\.rtMotionPaused, i != index)   // 숨은 카드의 3D 책·그림자는 다시 그리지 않는다
                         .opacity(i == index ? 1 : 0)          // 한 장만 보이되 전환은 오프셋으로
                         .offset(x: CGFloat(i - index) * Self.pageW + drag)
                         .accessibilityHidden(i != index)
@@ -137,6 +139,7 @@ struct RTHomeCarousel: View {
             .frame(width: Self.pageW)
             .contentShape(Rectangle())
             .gesture(swipe)
+            .rtOnGestureStop(dragging) { if drag != 0 { withAnimation(.easeOut(duration: 0.2)) { drag = 0 } } }
             // 인디케이터: 카드와 18, 하단 도킹 카드와 최소 16 확보.
             // (홈 VStack 의 Spacer(minLength:0) 가 0 까지 눌려 점이 카드에 2pt 로 붙었다 — 실측 2026-08-26)
             if cards.count > 1 {
@@ -159,6 +162,7 @@ struct RTHomeCarousel: View {
     // 좌우 스와이프 — 40pt 넘기면 페이지 전환 (스크린 스와이프백과 충돌 없게 수평 우세 판정)
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 12)
+            .updating($dragging) { _, on, _ in on = true }
             .onChanged { v in
                 guard abs(v.translation.width) > abs(v.translation.height) else { return }
                 drag = v.translation.width

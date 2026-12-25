@@ -12,31 +12,49 @@ public struct RTRootView: View {
     // 스와이프 뒤로가기 (today 제스처 질감 포팅 — RTSwipeBack)
     @State private var swipeX: CGFloat = 0
     @State private var swipeDecision: RTSwipeBack.Decision?
+    @GestureState private var swiping = false
+    @State private var skipEntrance = false   // 스와이프로 막 돌아온 화면 — 등장 효과를 다시 재생하지 않는다
 
     public init(model: RTAppModel) {
         self.model = model
     }
 
     /// 좌→우 스와이프의 뒤로가기 목적지 (헤더 back 버튼과 동일 매핑). nil = 스와이프 없음.
-    private var backRoute: RTRoute? {
-        guard model.sheet == nil, model.statsSheet == nil, !model.mapFullscreen else { return nil }
+    private var backRoute: RTRoute? { Self.backTarget(model) }
+
+    static func backTarget(_ model: RTAppModel) -> RTRoute? {
+        guard model.sheet == nil, model.statsSheet == nil else { return nil }
         switch model.route {
         case .detail: return model.detailOrigin
-        case .library, .stats: return .home
+        case .library: return .home
+        // 전체 화면 지도에선 손가락이 지도를 민다. 지도에서 연 상세(.detail)는 막지 않는다 — mapFullscreen 은 뒤로 왔을 때
+        // 지도로 돌아오려고 켜 둔 값이라, 그것까지 막으면 상세에서 스와이프로 나갈 수 없었다 (2026-12-25 점검).
+        case .stats: return model.mapFullscreen ? nil : .home
         default: return nil
         }
     }
 
+    /// 전체 화면 지도에서 연 상세(08) — 지도를 화면에서 빼지 않고 뒤에 둔다. 빼면 확대·이동한 상태가 사라져 돌아왔을 때
+    /// 처음 범위로 열렸다 (목업은 닫을 때만 처음으로 돌린다. 2026-12-25 점검).
+    static func mapUnderDetail(_ model: RTAppModel) -> Bool {
+        model.mapFullscreen && model.route == .detail && model.detailOrigin == .stats
+    }
+
     public var body: some View {
+        let mapUnder = Self.mapUnderDetail(model)
         ZStack {
             if let back = backRoute, swipeX > 0 {
-                // 뒤 화면: iOS 내비 팝 질감 — 30% 시차 + 걷히는 딤
-                screenView(back)
-                    .offset(x: (swipeX - 390) * 0.3)
+                // 뒤 화면: iOS 내비 팝 질감 — 30% 시차 + 걷히는 딤 (지도에서 연 상세는 아래 지도가 뒤 화면이다)
+                if !mapUnder {
+                    screenView(back)
+                        .environment(\.rtSkipEntrance, true)
+                        .offset(x: (swipeX - 390) * 0.3)
+                }
                 Color.black.opacity(0.10 * Double(1 - swipeX / 390))
                     .allowsHitTesting(false)
             }
             screen
+                .environment(\.rtSkipEntrance, skipEntrance)
                 .offset(x: swipeX)
                 .shadow(color: Color.black.opacity(swipeX > 0 ? 0.18 : 0), radius: 14, x: -5, y: 0)
             if let sheet = model.sheet {
@@ -48,8 +66,11 @@ public struct RTRootView: View {
                     .rtSheetUp()
             }
             // 기록 원페이지 — 전체 화면 지도(원페이지 위) + 바텀시트(지도 위에도 겹침)
-            if model.route == .stats && model.mapFullscreen {
-                RTMapFullscreen(model: model)
+            if mapUnder || (model.route == .stats && model.mapFullscreen) {
+                RTMapFullscreen(model: model, covered: mapUnder && swipeX == 0)
+                    .offset(x: mapUnder ? (swipeX - 390) * 0.3 : 0)
+                    .allowsHitTesting(!mapUnder)
+                    .zIndex(mapUnder ? -1 : 0)
             }
             if model.route == .stats, let data = model.statsSheetData {
                 Color(hex: 0x17120C, alpha: 0.42)
@@ -70,6 +91,11 @@ public struct RTRootView: View {
             Text("앱이 꺼져 있던 \(Self.gapLabel(model.restoredGap ?? 0)) 동안에도 읽으셨다면 기록에 넣을 수 있어요.")
         }
         .simultaneousGesture(backRoute == nil ? nil : swipeBack)
+        .rtOnGestureStop(swiping) {
+            guard swipeDecision != nil else { return }   // 정상 종료는 onEnded 가 이미 비웠다
+            swipeDecision = nil
+            if swipeX != 0 { withAnimation(Self.swipeCurve) { swipeX = 0 } }
+        }
         .onReceive(ticker) { _ in
             // app.js startTick: 04·05 에서 recording 일 때만
             if model.route == .flipTimer || model.route == .tapTimer { model.tick() }
@@ -78,6 +104,7 @@ public struct RTRootView: View {
 
     private var swipeBack: some Gesture {
         DragGesture(minimumDistance: RTSwipeBack.decidePt)
+            .updating($swiping) { _, on, _ in on = true }
             .onChanged { v in
                 if swipeDecision == nil {
                     swipeDecision = RTSwipeBack.classify(dx: v.translation.width, dy: v.translation.height)
@@ -98,8 +125,10 @@ public struct RTRootView: View {
                 if RTSwipeBack.shouldPop(dx: swipeX, width: 390, velocity: velocity) {
                     withAnimation(Self.swipeCurve) { swipeX = 390 }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+                        skipEntrance = true
                         model.nav(back)
                         swipeX = 0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { skipEntrance = false }
                     }
                 } else {
                     withAnimation(Self.swipeCurve) { swipeX = 0 }

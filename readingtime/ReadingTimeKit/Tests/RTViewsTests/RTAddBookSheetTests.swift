@@ -119,6 +119,9 @@ import Foundation
         #expect(RTAppModel.searchErrorMessage(URLError(.cancelled)) == "검색에 실패했어요. 다시 시도해 주세요.")
         #expect(RTAppModel.searchErrorMessage(AddBookDescribedError()) == "알라딘 서버 오류 (503). 다시 시도해 주세요.")
         #expect(RTAppModel.searchErrorMessage(AddBookStubError()) == "검색에 실패했어요. 다시 시도해 주세요.")
+        // 서버 문구가 마침표로 끝나면 '종료되었습니다..' 로 두 번 찍혔다 (2026-11-02 CI 화면)
+        struct Dotted: LocalizedError { var errorDescription: String? { "서비스는 종료되었습니다." } }
+        #expect(RTAppModel.searchErrorMessage(Dotted()) == "서비스는 종료되었습니다. 다시 시도해 주세요.")
     }
 
     // 새 검색 시작은 이전 실패 안내를 지운다

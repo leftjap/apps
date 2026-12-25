@@ -27,10 +27,27 @@ final class StatsOnePageUITests: XCTestCase {
     }
 
     // AC 2 — ‹ › 월 이동, 현재 달에서 › 비활성(탭 무시), 과거 달에서만 "이번 달" 칩
-    func testMonthNavigation() {
-        let app = launchStats()
-        let title = app.descendants(matching: .any)["stats.monthTitle"]
+    // 첫 기록이 있는 달까지만 갈 수 있다. demoCards 는 어제·그제 기록뿐이라 매달 3일부터 '이전 달' 이 꺼져 실패했다
+    // (2026-12-25) — 지난달 기록을 직접 넣는다.
+    func testMonthNavigation() throws {
         let cal = Calendar(identifier: .gregorian)
+        let lastMonth = cal.date(byAdding: .month, value: -1, to: Date())!
+        let iso = ISO8601DateFormatter()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("months-\(UUID().uuidString).json")
+        func session(_ d: Date) -> [String: Any] {
+            ["isbn": "M1", "mode": "flip", "seconds": 1800, "endedAt": iso.string(from: d), "pauseCount": 0]
+        }
+        try JSONSerialization.data(withJSONObject: [
+            "books": [["isbn": "M1", "title": "Month book", "author": "Writer", "publisher": "", "coverUrl": "",
+                       "addedAt": iso.string(from: lastMonth), "finished": false]],
+            "sessions": [session(lastMonth), session(Date().addingTimeInterval(-60))],
+        ] as [String: Any]).write(to: file)
+        addTeardownBlock { try FileManager.default.removeItem(at: file) }
+        let app = XCUIApplication()
+        app.launchArguments = ["--seq", "login,loadUserData:\(file.path),nav:10"]
+        app.launch()
+        let title = app.descendants(matching: .any)["stats.monthTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 15), "기록 화면이 안 열림")
         let thisMonth = "\(cal.component(.month, from: Date()))월"
         XCTAssertEqual(title.label, thisMonth)
         XCTAssertFalse(app.descendants(matching: .any)["stats.thisMonth"].exists, "현재 달에 '이번 달' 칩이 있음")
@@ -39,8 +56,7 @@ final class StatsOnePageUITests: XCTestCase {
         XCTAssertEqual(title.label, thisMonth, "현재 달에서 › 가 먹었다")
 
         app.descendants(matching: .any)["stats.prev"].tap()
-        let prev = cal.date(byAdding: .month, value: -1, to: Date())!
-        XCTAssertEqual(title.label, "\(cal.component(.month, from: prev))월")
+        XCTAssertEqual(title.label, "\(cal.component(.month, from: lastMonth))월")
         let chip = app.descendants(matching: .any)["stats.thisMonth"]
         XCTAssertTrue(chip.waitForExistence(timeout: 5), "과거 달에 '이번 달' 칩이 없음")
         chip.tap()
@@ -117,7 +133,7 @@ final class StatsOnePageUITests: XCTestCase {
         app.launch()
         let close = app.descendants(matching: .any)["stats.mapClose"]
         XCTAssertTrue(close.waitForExistence(timeout: 15), "전체 화면 지도가 안 열림")
-        XCTAssertTrue(app.staticTexts["1개 도시 · 1개 대륙"].waitForExistence(timeout: 10), "칩 집계가 다름")
+        XCTAssertTrue(app.staticTexts["1곳 · 1개 대륙"].waitForExistence(timeout: 10), "칩 집계가 다름")
         // 텍스트 "성수동" 은 MapKit 지명 라벨과 겹친다(실측: Multiple matching) → 핀 식별자
         let pin = app.descendants(matching: .any)["stats.pin.KR:서울특별시:성수동"]
         XCTAssertTrue(pin.waitForExistence(timeout: 15), "MapKit 위에 성수동 핀이 없음")
@@ -157,7 +173,7 @@ final class StatsOnePageUITests: XCTestCase {
         app.launchArguments = ["--seq", "login,demoCards,seedLoc:37.544|127.056|KR:서울특별시:성수동|성수동|대한민국|1,seedLoc:37.5458|127.056|KR:서울특별시:성수동:카페|성수동 카페|대한민국|1,nav:10,statsMap"]
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["stats.mapClose"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["2개 도시 · 1개 대륙"].waitForExistence(timeout: 10), "장소 2곳이어야 한다")
+        XCTAssertTrue(app.staticTexts["2곳 · 1개 대륙"].waitForExistence(timeout: 10), "장소 2곳이어야 한다")
         // 앵커 = 총 분 최대 (P2 파친코 74분 = 두 번째 seedLoc → 성수동 카페)
         let pin = app.descendants(matching: .any)["stats.pin.KR:서울특별시:성수동:카페"]
         XCTAssertTrue(pin.waitForExistence(timeout: 15), "클러스터 핀이 없음")
@@ -167,5 +183,39 @@ final class StatsOnePageUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 5), "갈라지지 않는 클러스터 탭에 시트가 안 열림")
         XCTAssertTrue(sheet.label.hasSuffix("외 1"), "합친 시트 제목이 아님: \(sheet.label)")
         XCTAssertTrue(app.descendants(matching: .any)["stats.sheet.row.2"].exists, "두 장소의 책이 합쳐져야 한다(2행)")
+    }
+
+    // 2026-12-25 점검: 300m 떨어진 두 곳은 250m 규칙에 안 걸리는데 줌투핏 하한에서도 한 핀이라, 눌러도 아무 일이 없었다.
+    // 이어서 — 확대해 갈라진 상태로 상세에 다녀오면(왼쪽→오른쪽 밀기) 확대가 유지된 지도로 돌아와야 한다.
+    func testClusterAtZoomLimitOpensSheetAndMapSurvivesDetail() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--seq", "login,demoCards,seedLoc:37.544|127.056|KR:서울특별시:성수동|성수동|대한민국|1,seedLoc:37.5467|127.056|KR:서울특별시:성수동:카페|성수동 카페|대한민국|1,nav:10,statsMap"]
+        app.launch()
+        let close = app.descendants(matching: .any)["stats.mapClose"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let home = app.descendants(matching: .any)["stats.pin.KR:서울특별시:성수동"]
+        let cafe = app.descendants(matching: .any)["stats.pin.KR:서울특별시:성수동:카페"]
+        XCTAssertTrue(cafe.waitForExistence(timeout: 15), "클러스터 핀이 없음")
+        XCTAssertTrue(cafe.label.hasSuffix("외 1"), "처음 범위에서는 한 핀이어야 한다: \(cafe.label)")
+        cafe.tap()
+        let sheet = app.descendants(matching: .any)["stats.sheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5), "더 좁힐 수 없는 묶음 핀을 눌러도 시트가 안 열림")
+        XCTAssertTrue(sheet.label.hasSuffix("외 1"), "합친 시트 제목이 아님: \(sheet.label)")
+        app.descendants(matching: .any)["stats.sheet.close"].tap()
+
+        for _ in 0..<2 { app.descendants(matching: .any)["stats.mapZoomIn"].tap(); usleep(600_000) }
+        XCTAssertTrue(home.waitForExistence(timeout: 5) && cafe.exists, "확대하면 두 핀으로 갈라져야 한다")
+        home.tap()
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        app.descendants(matching: .any)["stats.sheet.row.1"].tap()
+        let detail = app.descendants(matching: .any)["detail.screen"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 10))
+        XCTAssertTrue(close.waitForNonExistence(timeout: 3) && !home.exists, "상세 뒤의 지도가 VoiceOver 트리에 남아 있음")
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "지도에서 연 상세가 스와이프로 닫히지 않음")
+        XCTAssertFalse(detail.exists)
+        XCTAssertTrue(home.exists && cafe.exists, "확대한 상태가 처음 범위로 돌아갔다")
     }
 }

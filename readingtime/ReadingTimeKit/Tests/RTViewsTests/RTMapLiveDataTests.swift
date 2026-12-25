@@ -192,13 +192,13 @@ private let p1 = (lat: 37.54, lng: 127.05)
         #expect(m.partnerSelectedBook?.title == "차남들의 세계사")
     }
 
-    // 칩 — 실데이터 집계 "N개 도시 · N개 대륙" (KR·JP 모두 아시아 → 1개 대륙)
+    // 칩 — 실데이터 집계 "N곳 · N개 대륙" (KR·JP 모두 아시아 → 1개 대륙)
     @Test func chipAggregatesLivePlaces() {
         let m = RTAppModel()
         m.userData = RTUserData(books: [book("A", "몰입")], sessions: [
             located("A", "2026-07-05"),
             located("A", "2026-07-08", lat: 35.7, lng: 139.7, pid: "JP:도쿄", name: "도쿄"),
         ])
-        #expect(RTStats.chipText(m.statsDataset) == "2개 도시 · 1개 대륙")
+        #expect(RTStats.chipText(m.statsDataset) == "2곳 · 1개 대륙")
     }
 }

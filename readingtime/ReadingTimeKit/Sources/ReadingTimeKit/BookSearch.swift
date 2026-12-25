@@ -142,7 +142,9 @@ public struct AladinClient {
 
     public func searchRequest(query: String, maxResults: Int = 10, start: Int = 1) throws -> URLRequest {
         try request(path: "ItemSearch.aspx", params: [
-            URLQueryItem(name: "Query", value: query),
+            // 합친 글자(NFC)로 보낸다 — 카카오는 자모가 분리된(NFD) 한글을 다른 글자로 보고 0건을 준다.
+            // 키보드 입력은 NFC 지만 붙여 넣은 macOS 파일 이름·XCUITest 실행 인자는 NFD 다 (실측 2026-12-25).
+            URLQueryItem(name: "Query", value: query.precomposedStringWithCanonicalMapping),
             URLQueryItem(name: "QueryType", value: "Keyword"),
             URLQueryItem(name: "MaxResults", value: String(maxResults)),
             URLQueryItem(name: "start", value: String(start)),
@@ -173,6 +175,9 @@ public struct AladinClient {
             resolvingAgainstBaseURL: false
         )!
         comps.queryItems = params + Self.common
+        // URLComponents 는 + 를 그대로 두는데 서버(URLSearchParams)는 공백으로 읽는다 ("C++" → "C  ").
+        // 공백은 이미 %20 으로 바뀌었으므로 남은 + 는 모두 사용자가 친 글자다.
+        comps.percentEncodedQuery = comps.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         var req = URLRequest(url: comps.url!)
         req.timeoutInterval = timeout
         req.setValue(origin, forHTTPHeaderField: "Origin")

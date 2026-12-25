@@ -45,6 +45,12 @@ public struct RTStatsPlace: Sendable, Equatable {
     public let lat: Double
     public let lng: Double
     public let continent: String?   // nil = 미상 (역지오코딩 실패 폴백 키) — 대륙 집계에서 제외
+
+    /// 화면에 보이는 이름 — 주소를 못 찾은 장소는 name 이 좌표 키("37.556,126.929")라 그대로 쓰면 숫자가 이름으로 보인다
+    public var label: String {
+        let parts = name.split(separator: ",", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { Double($0) != nil } ? "이름 없는 장소" : name
+    }
 }
 
 /// 세션 = [책, 초, 장소] (밀리 = 장소 nil). 하루 안의 순서는 기록 순서 그대로 (day 시트 동률 정렬 기준).
@@ -67,6 +73,8 @@ public struct RTStatsDataset: Sendable {
     public var sessions: [RTStatsSession]
     public var finished: [(book: Int, ym: RTStatsYM)]   // 완독 (책, 완독한 달)
     public var today: (year: Int, month: Int, day: Int)
+    /// 지도 칩의 장소 단위 — 시안 데모의 장소는 도시지만 실데이터는 동 단위라 '도시' 로 세면 서울 안 두 동네가 2개 도시가 된다
+    public var placeUnit = "개 도시"
 }
 
 public enum RTStats {
@@ -99,7 +107,9 @@ public enum RTStats {
         public let ranked: [Rank]               // 총 시간 내림차순 (동률은 책 인덱스 오름차순 — 목업 Object.entries 순서)
     }
 
-    static let cal = Calendar(identifier: .gregorian)
+    /// 홈(RTAppModel.cal)처럼 지금 시간대를 따른다 — 처음 쓴 시간대로 굳어 있어 앱을 켠 채 여행하면 기록 화면만
+    /// 날짜가 하루 어긋났다 (2026-12-25 점검). 여러 번 쓰는 함수는 한 번 받아 쓴다.
+    static var cal: Calendar { Calendar(identifier: .gregorian) }
 
     static func daysIn(_ year: Int, _ month: Int) -> Int {
         cal.range(of: .day, in: .month, for: cal.date(from: DateComponents(year: year, month: month, day: 1))!)!.count
@@ -109,7 +119,19 @@ public enum RTStats {
         (cal.component(.weekday, from: cal.date(from: DateComponents(year: year, month: month, day: 1))!) + 5) % 7
     }
 
+    /// 책 순위 — 총 시간 내림차순(동률은 책 인덱스 오름차순). 읽은 날은 달력·요약과 같이 하루 합계 1분 이상만 세고,
+    /// 합계가 1분이 안 되는 책은 "0:00" 한 줄이 되므로 뺀다(완독한 책은 남긴다) (2026-12-25 점검).
+    private static func rank(_ perBook: [Int: Int], _ daysPerBook: [Int: Set<Int>], done: Set<Int>,
+                             readDay: (Int) -> Bool) -> [Rank] {
+        perBook.keys.sorted()
+            .filter { perBook[$0]! >= 60 || done.contains($0) }
+            .sorted { perBook[$0]! != perBook[$1]! ? perBook[$0]! > perBook[$1]! : $0 < $1 }
+            .map { Rank(book: $0, sec: perBook[$0]!, days: max(1, daysPerBook[$0]!.filter(readDay).count),
+                        done: done.contains($0)) }
+    }
+
     public static func month(_ ds: RTStatsDataset, year: Int, month: Int, fixedSixRows: Bool = false) -> Month {
+        let cal = Self.cal
         let isCur = ds.today.year == year && ds.today.month == month
         let days = daysIn(year, month)
         let off = mondayOffset(year, month)
@@ -132,9 +154,7 @@ public enum RTStats {
         }
         if fixedSixRows { while cells.count < 42 { cells.append(nil) } }
         let doneHere = Set(ds.finished.filter { $0.ym == RTStatsYM(year: year, month: month) }.map(\.book))
-        let ranked = perBook.keys.sorted()
-            .sorted { perBook[$0]! != perBook[$1]! ? perBook[$0]! > perBook[$1]! : $0 < $1 }
-            .map { Rank(book: $0, sec: perBook[$0]!, days: daysPerBook[$0]!.count, done: doneHere.contains($0)) }
+        let ranked = rank(perBook, daysPerBook, done: doneHere) { daySec[$0] >= 60 }
         return Month(year: year, month: month, isCurrent: isCur, offset: off, cells: cells,
                      totalSec: ss.reduce(0) { $0 + $1.sec },
                      readDays: (1...days).filter { daySec[$0] >= 60 }.count,   // 1분 미만인 날은 읽은 날이 아니다 (홈 연속일과 같은 기준)
@@ -151,6 +171,7 @@ public enum RTStats {
         public let totalSec: Int
     }
     public static func recentRanked(_ ds: RTStatsDataset, days: Int = 28) -> Recent {
+        let cal = Self.cal
         let endDate = cal.date(from: DateComponents(year: ds.today.year, month: ds.today.month, day: ds.today.day))!
         let startDate = cal.date(byAdding: .day, value: -(days - 1), to: endDate)!
         func key(_ y: Int, _ m: Int, _ d: Int) -> Int { y * 10000 + m * 100 + d }
@@ -159,15 +180,16 @@ public enum RTStats {
         let ss = ds.sessions.filter { let k = key($0.year, $0.month, $0.day); return k >= lo && k <= hi }
         var perBook: [Int: Int] = [:]
         var daysPerBook: [Int: Set<Int>] = [:]
+        var daySec: [Int: Int] = [:]
         for s in ss {
+            let k = key(s.year, s.month, s.day)
+            daySec[k, default: 0] += s.sec
             perBook[s.book, default: 0] += s.sec
-            daysPerBook[s.book, default: []].insert(key(s.year, s.month, s.day))
+            daysPerBook[s.book, default: []].insert(k)
         }
         // 완독 필은 README §4-1 그대로 "표시 중인 달(=현재 달)에 완독한 책만" — 창이 지난달에 걸쳐도 지난달 완독은 제외
         let doneHere = Set(ds.finished.filter { $0.ym == RTStatsYM(year: ds.today.year, month: ds.today.month) }.map(\.book))
-        let ranked = perBook.keys.sorted()
-            .sorted { perBook[$0]! != perBook[$1]! ? perBook[$0]! > perBook[$1]! : $0 < $1 }
-            .map { Rank(book: $0, sec: perBook[$0]!, days: daysPerBook[$0]!.count, done: doneHere.contains($0)) }
+        let ranked = rank(perBook, daysPerBook, done: doneHere) { daySec[$0]! >= 60 }
         return Recent(start: (cal.component(.year, from: startDate), cal.component(.month, from: startDate), cal.component(.day, from: startDate)),
                       end: ds.today, ranked: ranked, totalSec: ss.reduce(0) { $0 + $1.sec })
     }
@@ -210,13 +232,13 @@ public enum RTStats {
         let isToday = ds.today.year == year && ds.today.month == month && ds.today.day == day
         return Sheet(kind: .day,
                      title: "\(month)월 \(day)일 \(wd)요일" + (isToday ? " · 오늘" : ""),
-                     sub: "\(sorted.count)권 · \(korMin(sum / 60)) 읽음",
+                     sub: "\(Set(sorted.map(\.book)).count)권 · \(korMin(sum / 60)) 읽음",   // 기록 수가 아니라 책 수
                      rows: sorted.map { s in
                          let millie = ds.books[s.book].millie
                          return Row(book: s.book, rank: nil,
-                                    sub: millie ? "밀리에서 자동 기록" : (s.place.map { ds.places[$0].name } ?? ""),
-                                    subMillie: millie, pin: !millie,
-                                    value: "\(s.sec / 60)분", done: false, sec: s.sec)
+                                    sub: millie ? "밀리에서 자동 기록" : (s.place.map { ds.places[$0].label } ?? "위치 없음"),
+                                    subMillie: millie, pin: !millie && s.place != nil,
+                                    value: "\(max(1, s.sec / 60))분", done: false, sec: s.sec)   // 08 기록 행과 같이 올린다
                      })
     }
 
@@ -268,19 +290,20 @@ public enum RTStats {
         let bs = byBook.keys.sorted().sorted { byBook[$0]!.sec != byBook[$1]!.sec ? byBook[$0]!.sec > byBook[$1]!.sec : $0 < $1 }
         let total = aggs.reduce(0) { $0 + $1.sec }
         return Sheet(kind: .place,
-                     title: ds.places[anchor].name + (places.count > 1 ? " 외 \(places.count - 1)" : ""),
+                     title: ds.places[anchor].label + (places.count > 1 ? " 외 \(places.count - 1)" : ""),
                      sub: "\(bs.count)권 · \(korMin(total / 60)) 읽음",
                      rows: bs.map { Row(book: $0, rank: nil, sub: "\(byBook[$0]!.n)회 읽음", subMillie: false,
                                         pin: false, value: hm(byBook[$0]!.sec), done: false, sec: byBook[$0]!.sec) })
     }
 
     // ── 지도 ──
-    /// `N개 도시 · N개 대륙` — 도시 = 기록 있는 장소 수, 대륙 = 그 장소들의 대륙 집합(미상 제외). 0곳 = nil.
+    /// `N개 도시 · N개 대륙`(시안) / `N곳 · N개 대륙`(실데이터) — 앞 수 = 기록 있는 장소 수, 대륙 = 그 장소들의
+    /// 대륙 집합(미상 제외, 모두 미상이면 생략). 0곳 = nil.
     public static func chipText(_ ds: RTStatsDataset) -> String? {
         let used = placeAggs(ds)
         guard !used.isEmpty else { return nil }
         let conts = Set(used.compactMap { ds.places[$0.place].continent })
-        return "\(used.count)개 도시 · \(conts.count)개 대륙"
+        return "\(used.count)\(ds.placeUnit)" + (conts.isEmpty ? "" : " · \(conts.count)개 대륙")
     }
 
     /// 등장방형 투영 — 1000×500 월드 (헤드리스 플레이스홀더용)
@@ -346,7 +369,7 @@ public enum RTStats {
                            cover: bs[0],
                            stack: bs.count > 1 ? [bs[1], bs.count > 2 ? bs[2] : bs[1]] : [],
                            badge: bs.count > 1 ? bs.count : nil,
-                           label: anchorPlace.name + (mem.count > 1 ? " 외 \(mem.count - 1)" : "")))
+                           label: anchorPlace.label + (mem.count > 1 ? " 외 \(mem.count - 1)" : "")))
         }
         return out
     }
@@ -359,6 +382,7 @@ public enum RTStats {
                             ebookDays: [Date] = [],
                             ebookBreakdown: (Date) -> [(title: String, seconds: Int)] = { _ in [] },
                             ebookCover: (String) -> String? = { _ in nil }) -> RTStatsDataset {
+        let cal = Self.cal
         var books: [RTStatsBook] = []
         var byIsbn: [String: Int] = [:]
         var byTitle: [String: Int] = [:]
@@ -445,7 +469,8 @@ public enum RTStats {
         }
         return RTStatsDataset(books: books, places: places, sessions: sessions, finished: finished,
                               today: (cal.component(.year, from: now), cal.component(.month, from: now),
-                                      cal.component(.day, from: now)))
+                                      cal.component(.day, from: now)),
+                              placeUnit: "곳")
     }
 
     /// 두 좌표 사이 거리(m) — 등장방형 근사 (수 km 이내 판정용)
