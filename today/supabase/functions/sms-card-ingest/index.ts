@@ -134,12 +134,22 @@ async function handleIngest(sb: any, owner_id: string, input: any) {
 
 // ─── kind 별 merchant/brand/category 결정 ───
 async function enrichByKind(sb: any, owner_id: string, parsed: any) {
-  // scheduled_hipass / transit — 강제 매핑
+  // 사용자 보유 카테고리 id 목록 — 없는 카테고리로 분류돼 '기타' 로 뭉개지는 현상 방지 (C7).
+  const { data: userCats } = await sb
+    .from('today_user_categories')
+    .select('id')
+    .eq('user_id', owner_id);
+  const validIds: string[] | undefined = userCats && userCats.length
+    ? userCats.map((c: any) => c.id).filter(Boolean)
+    : undefined;
+  const allowedSet = validIds ? new Set(validIds) : null;
+
+  // scheduled_hipass / transit — 사용자가 transport 카테고리를 가질 때만 매핑
   if (parsed.kind === 'scheduled_hipass') {
-    return { merchant: '하이패스', brand: null, category: 'transport' };
+    return { merchant: '하이패스', brand: null, category: (!allowedSet || allowedSet.has('transport')) ? 'transport' : null };
   }
   if (parsed.kind === 'transit') {
-    return { merchant: '후불교통', brand: null, category: 'transport' };
+    return { merchant: '후불교통', brand: null, category: (!allowedSet || allowedSet.has('transport')) ? 'transport' : null };
   }
 
   // 그 외 (domestic / installment / overseas / auto): classifier 통과
@@ -159,7 +169,9 @@ async function enrichByKind(sb: any, owner_id: string, parsed: any) {
       for (const rule of rules) {
         if (rule.pattern && cleaned.includes(rule.pattern)) {
           brand = rule.brand ?? null;
-          category = rule.category ?? null;
+          if (rule.category && (!allowedSet || allowedSet.has(rule.category))) {
+            category = rule.category;
+          }
           break;
         }
       }
@@ -168,14 +180,12 @@ async function enrichByKind(sb: any, owner_id: string, parsed: any) {
 
   // 2) 사용자별 DB 폴백 — today_user_merchant_aliases (merchant→brand) +
   //    today_user_brand_categories (brand→category). 2026-05-12 Wave 11.8.
-  //    코드 freeze (BRAND_CATEGORY_MAP / MERCHANT_TO_BRAND) 참조 제거.
   if (!brand && cleaned) {
     const { data: aliases } = await sb
       .from('today_user_merchant_aliases')
       .select('merchant_pattern, brand')
       .eq('user_id', owner_id);
     if (aliases && aliases.length) {
-      // cleaned 가 merchant_pattern 포함하면 매칭 (가장 긴 pattern 우선)
       const sorted = [...aliases].sort((a, b) => b.merchant_pattern.length - a.merchant_pattern.length);
       const hit = sorted.find((a) => cleaned.includes(a.merchant_pattern));
       if (hit) brand = hit.brand;
@@ -188,13 +198,14 @@ async function enrichByKind(sb: any, owner_id: string, parsed: any) {
       .eq('user_id', owner_id)
       .eq('brand', brand)
       .maybeSingle();
-    if (bc?.category_id) category = bc.category_id;
+    if (bc?.category_id && (!allowedSet || allowedSet.has(bc.category_id))) {
+      category = bc.category_id;
+    }
   }
 
-  // 3) 키워드 매칭 폴백 (autoMatchCategoryByKeyword) — '주식회사우아' 같은 brand 미매핑 가맹점
-  //    keep 의 동작과 동일. 'etc' 반환 시 null 로 정규화 (UI 에서 직접 etc 보단 빈값이 명확).
+  // 3) 키워드 매칭 폴백 (autoMatchCategoryByKeyword) — 사용자 카테고리 목록(validIds) 전달 (C7).
   if (!category && cleaned) {
-    const auto = autoMatchCategoryByKeyword(cleaned);
+    const auto = autoMatchCategoryByKeyword(cleaned, validIds);
     if (auto && auto !== 'etc') category = auto;
   }
 

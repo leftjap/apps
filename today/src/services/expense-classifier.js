@@ -523,6 +523,21 @@ const CHECK_ORDER = Object.freeze([
   'etc',
 ]);
 
+// 사용자 카테고리 id 별칭 (규칙 id → 사용자 id). 소연은 편의점이 'convenience'.
+const CATEGORY_ID_ALIASES = Object.freeze({
+  conv: ['conv', 'convenience'],
+});
+
+function resolveAllowedCategory(cat, allowed) {
+  if (!allowed) return cat;
+  if (allowed.has(cat)) return cat;
+  const alts = CATEGORY_ID_ALIASES[cat];
+  if (alts) {
+    for (const alt of alts) if (allowed.has(alt)) return alt;
+  }
+  return null;
+}
+
 /**
  * 매출처 텍스트로 카테고리 추정 (브랜드 lookup 실패 시 폴백).
  * @param {string} merchant - 매출처명 (정제 전/후 모두 허용)
@@ -532,14 +547,18 @@ const CHECK_ORDER = Object.freeze([
 export function autoMatchCategoryByKeyword(merchant, validIds) {
   if (!merchant) return 'etc';
   const m = String(merchant).toLowerCase();
+  const mWithoutInc = m.replace(/주식회사/g, '');
   const allowed = validIds && validIds.length > 0 ? new Set(validIds) : null;
 
   for (const cat of CHECK_ORDER) {
-    if (allowed && !allowed.has(cat)) continue;
+    const resolved = resolveAllowedCategory(cat, allowed);
+    if (!resolved) continue;
     const keywords = KEYWORD_RULES[cat];
     if (!keywords) continue;
     for (const kw of keywords) {
-      if (m.indexOf(kw) !== -1) return cat;
+      // '주식' 키워드가 법인명 '주식회사' 에 오매칭되지 않도록 해당 키워드만 '주식회사' 제외 본문에서 검사 (NEW-14).
+      const haystack = kw === '주식' ? mWithoutInc : m;
+      if (haystack.indexOf(kw) !== -1) return resolved;
     }
   }
   return 'etc';

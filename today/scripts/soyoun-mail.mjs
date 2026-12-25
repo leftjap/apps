@@ -10,6 +10,7 @@ import path from 'node:path';
 import { htmlToText } from '../supabase/functions/ai-comment/logic.js';
 
 export const SUBJECT_PREFIX = '[투데이 소연 새 글] ';
+export const SOYOUN_USER_ID = 'aeafd9a7-4094-4e7c-a621-188d6b2e336d';
 const INSERT_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages?internalDateSource=dateHeader';
 // 앱의 공유 링크와 같은 형식 (src/features/entries.js buildEntryShareUrl).
 const APP_URL = 'https://leftjap.github.io/apps/today/';
@@ -18,8 +19,14 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const plain = (html) => htmlToText(html).replace(/&nbsp;/g, ' ');
 const seoulDate = (iso) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
 
+export function isSoyounNaviEntry(e) {
+  if (!e) return false;
+  if (e.kind === 'soyoun_navi') return true;
+  return e.kind === 'navi' && e.owner_id === SOYOUN_USER_ID;
+}
+
 export function isMailable(e) {
-  return !!e && e.kind === 'soyoun_navi' && e.is_shared === true && !e.deleted_at && plain(e.content).trim() !== '';
+  return isSoyounNaviEntry(e) && e.is_shared === true && !e.deleted_at && plain(e.content).trim() !== '';
 }
 
 export function buildSoyounMail(e) {

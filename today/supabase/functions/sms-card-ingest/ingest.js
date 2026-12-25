@@ -122,7 +122,10 @@ export async function planSmsIngest({ owner_id, text, received_at, ingest_channe
   if (parsed.currency || parsed.cancellation_kind === 'overseas') return review('foreign_cancellation');
   if (!parsed.card || !parsed.merchant_raw || date.precision !== 'minute') return review('incomplete_cancellation');
   const cancelledAt = Date.parse(date.spent_at);
-  const candidates = ownRows.filter((r) => {
+  const refundedOriginals = new Set(
+    ownRows.filter((r) => !r.deleted_at && r.meta?.cancelled_expense_id).map((r) => r.meta.cancelled_expense_id),
+  );
+  const matchedCandidates = ownRows.filter((r) => {
     if (!(r.amount_krw > 0) || r.card !== parsed.card || !r.sms_raw) return false;
     const payment = parseCardSms(r.sms_raw);
     if (!payment || payment.kind === 'cancellation' || payment.currency || payment.amount_krw !== parsed.amount_krw) return false;
@@ -132,9 +135,19 @@ export async function planSmsIngest({ owner_id, text, received_at, ingest_channe
     const elapsed = cancelledAt - Date.parse(originalDate.spent_at);
     return elapsed >= 0 && elapsed <= 30 * DAY;
   });
-  if (!candidates.length) return review('original_not_found');
-  if (candidates.length !== 1) return review('ambiguous_original');
-  const original = candidates[0];
+  if (!matchedCandidates.length) return review('original_not_found');
+  // 이미 다른 환불에 연결된 원결제는 후보에서 제외 (같은 가맹점·금액 재구매 후 재환불 시 ambiguous 방지, C9).
+  // 단, 후보가 전부 이미 환불됐고 유일하면 중복 취소 통지로 보고 duplicate 반환.
+  const openCandidates = matchedCandidates.filter((r) => !refundedOriginals.has(r.id));
+  if (!openCandidates.length) {
+    if (matchedCandidates.length === 1) {
+      const existingRefund = ownRows.find((r) => !r.deleted_at && r.meta?.cancelled_expense_id === matchedCandidates[0].id);
+      if (existingRefund) return duplicate(existingRefund);
+    }
+    return review('ambiguous_original');
+  }
+  if (openCandidates.length !== 1) return review('ambiguous_original');
+  const original = openCandidates[0];
   if (original.deleted_at) return review('original_deleted');
   if (original.amount_krw !== parsed.amount_krw) return review('original_amount_changed');
   // Full reversal UUID is tied to the original, so two different cancellation
@@ -142,7 +155,8 @@ export async function planSmsIngest({ owner_id, text, received_at, ingest_channe
   row.id = await stableId(`today:sms:refund:v1:${owner_id}:${original.id}`);
   const refunded = ownRows.find((r) => r.id === row.id || r.meta?.cancelled_expense_id === original.id);
   if (refunded) return duplicate(refunded);
-  if (ownRows.some((r) => !r.deleted_at && r.amount_krw < 0 && r.card === original.card && merchantKey(r.merchant_raw || r.merchant) === merchantKey(original.merchant_raw || original.merchant))) return review('possible_existing_refund');
+  // 이미 다른 원결제에 연결된 음수 행은 무시하고, 미연결 음수 행이 있을 때만 이중 차감 방지 (C9).
+  if (ownRows.some((r) => !r.deleted_at && r.amount_krw < 0 && !r.meta?.cancelled_expense_id && r.card === original.card && merchantKey(r.merchant_raw || r.merchant) === merchantKey(original.merchant_raw || original.merchant))) return review('possible_existing_refund');
   row.amount_krw = -original.amount_krw;
   row.merchant = original.merchant;
   row.brand = original.brand;

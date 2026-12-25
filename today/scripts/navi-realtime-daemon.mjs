@@ -19,7 +19,7 @@ import path from 'node:path';
 import { selectPendingInitial, selectPendingReplies } from './navi-pending.mjs';
 import { parseVerdict, gateDecision, buildFixText } from './navi-verify.mjs';
 import { nameFor, htmlToText } from '../supabase/functions/ai-comment/logic.js';
-import { createSoyounMailer } from './soyoun-mail.mjs';
+import { createSoyounMailer, isSoyounNaviEntry } from './soyoun-mail.mjs';
 
 const execFileP = promisify(execFile);
 const HOME = os.homedir();
@@ -71,7 +71,7 @@ const mailer = createSoyounMailer({
 // 소연 공유 글은 자동 댓글과 같은 정착(마지막 수정 후 SETTLE_MS) 뒤에 한 번만 메일에 넣는다.
 async function mailSoyoun(rows) {
   for (const r of rows) {
-    if (r?.kind !== 'soyoun_navi' || Date.now() - new Date(r.updated_at).getTime() < SETTLE_MS) continue;
+    if (!isSoyounNaviEntry(r) || Date.now() - new Date(r.updated_at).getTime() < SETTLE_MS) continue;
     try { await mailer.mail(r); } catch (e) { log(`soyoun-mail err ${r.id}: ${e.message}`); }
   }
 }
@@ -113,9 +113,22 @@ async function checkReplyForEntry(entryId) {
 
 function readMaybe(p) { try { return fs.readFileSync(p, 'utf8').trim(); } catch { return ''; } }
 
-// CLI의 오류 출력을 명령줄이 담긴 e.message보다 우선한다.
+// CLI의 실제 오류 원인을 프롬프트 에코 없이 추출한다 (D7).
 function failReason(e) {
-  return String(e.stderr?.trim() || e.stdout?.trim() || e.message).replace(/\s*\n\s*/g, ' | ').slice(-400);
+  if (!e) return 'unknown error';
+  if (e.killed || e.signal) return `timeout (${e.signal || 'killed'})`;
+  const stderr = String(e.stderr || '').trim();
+  if (stderr) {
+    const errLines = [...new Set(
+      stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^ERROR:/i.test(l)),
+    )];
+    if (errLines.length) return errLines.join(' | ').slice(0, 400);
+    return stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3).join(' | ').slice(-400);
+  }
+  const stdout = String(e.stdout || '').trim();
+  if (stdout) return stdout.replace(/\s*\n\s*/g, ' | ').slice(-400);
+  if (typeof e.code === 'number' || typeof e.code === 'string') return `exit ${e.code}`;
+  return String(e.message || e).replace(/\s*\n\s*/g, ' | ').slice(0, 400);
 }
 
 function runFile(file, args, options) {
@@ -317,7 +330,7 @@ async function catchUp() {
   // (구버전은 created_at > last_seen 라, 첫 시도 실패로 last_seen 이 그 글 시각까지 전진하면 영구 누락)
   const since = new Date(Date.now() - CATCHUP_WINDOW_MS).toISOString();
   const { data: entries, error } = await sb.from('today_entries')
-    .select('id,kind,kind_number,title,created_at,updated_at,is_shared,content,deleted_at')
+    .select('id,owner_id,kind,kind_number,title,created_at,updated_at,is_shared,content,deleted_at')
     .in('kind', NAVI_KINDS).is('deleted_at', null).eq('is_shared', true)
     .gte('created_at', since).order('created_at', { ascending: true });
   if (error) { log('catchup err', error.message); return; }
@@ -353,7 +366,7 @@ const _argv = process.argv.slice(2);
 if (_argv.includes('--mail-soyoun')) {
   const id = _argv[_argv.indexOf('--mail-soyoun') + 1];
   const { data: row, error } = await sb.from('today_entries')
-    .select('id,kind,kind_number,title,content,is_shared,deleted_at,created_at').eq('id', id).single();
+    .select('id,owner_id,kind,kind_number,title,content,is_shared,deleted_at,created_at').eq('id', id).single();
   if (error || !row) { log(`entry ${id} 없음`); process.exit(1); }
   const result = await mailer.mail(row, { dryRun: _argv.includes('--dry-run'), ignoreSince: true });
   log(`--mail-soyoun ${id}: ${result}`);

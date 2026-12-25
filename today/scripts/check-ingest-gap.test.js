@@ -29,7 +29,8 @@ const payment = (id) => ({ id, owner_id: 'owner', card: '삼성1595', amount_krw
 
 describe('monitor evidence includes deletion history for private alert throttling', () => {
   it('deleting the alert evidence cannot cause a repeated warning in the same week', async () => {
-    const rows = Array.from({ length: 12 }, (_, i) => payment(`active-${i}`));
+    // 40건/90일 → 7일 한도, 17일 경과이므로 확실한 수집 갭
+    const rows = Array.from({ length: 40 }, (_, i) => payment(`active-${i}`));
     rows.push({ ...payment('deleted-alert'), spent_at: '2026-10-17T00:00:00.000Z', created_at: '2026-10-17T00:00:00.000Z', deleted_at: '2026-10-17T12:00:00.000Z', meta: { ingest_gap_alert: { week: '2026-10-12', state: 'sent' } } });
     const loaded = await loadExpenseEvidence(evidenceStore(rows), 'owner');
     const gaps = detectIngestGaps(loaded, now);
@@ -47,7 +48,7 @@ describe('monitor evidence includes deletion history for private alert throttlin
   });
 
   it('finalizes a partly delivered warning if its evidence was deleted during transport', async () => {
-    const rows = Array.from({ length: 12 }, (_, i) => payment(`active-${i}`));
+    const rows = Array.from({ length: 40 }, (_, i) => payment(`active-${i}`));
     const sb = evidenceStore(rows);
     sb.auth = { admin: { listUsers: async () => ({ data: { users: [
       { id: 'owner', email: 'leftjap@gmail.com' }, { id: 'empty', email: 'soyoun312@gmail.com' },

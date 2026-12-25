@@ -140,9 +140,14 @@ export function parseCardSms(text) {
   const card = extractCard(t);
   if (/취소/.test(t)) {
     // 안내문에 포함된 '취소'로 원결제처럼 기록하지 않음. 거래시각과 명시적인
-    // 취소 헤더가 있는 카드 거래만 반환하고, 실제 차감 여부는 원결제와 대조.
+    // 취소 헤더(또는 멀티라인 현대백화점카드 금액 줄 취소 표기)가 있는 카드 거래만 반환.
     if (!card || !/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}/.test(t)) return null;
-    if (!/(?:승인|부분)?취소(?:승인|접수)?|체크취소/.test(t.split('\n').slice(0, 2).join('\n')) || /취소\s*안내/.test(t)) return null;
+    if (/취소\s*안내/.test(t)) return null;
+    const head2 = t.split('\n').slice(0, 2).join('\n');
+    const hasCancelHead = /(?:승인|부분)?취소(?:승인|접수)?|체크취소/.test(head2);
+    const hasAmountLineCancel = card === '현대백화점카드'
+      && t.split('\n').some((line) => /[\d,]+\s*원/.test(line) && /(?:승인|부분)?취소/.test(line));
+    if (!hasCancelHead && !hasAmountLineCancel) return null;
     const payment = _dispatch(t.replace(/(?:부분)?취소(?:접수)?/g, '승인'), card);
     if (!payment) return null;
     return { ...payment, kind: 'cancellation', cancellation_kind: payment.kind, partial: /부분\s*취소/.test(t) };
@@ -230,7 +235,7 @@ function _parseInstallment(t, card, inst) {
     kind: 'installment',
     amount_krw: amount,
     installment_months: months,
-    merchant_raw: extractMerchantFromTimeline(t),
+    merchant_raw: extractMerchantFromTimeline(t) || extractMerchantBeforeAmount(t),
     card,
   };
 }

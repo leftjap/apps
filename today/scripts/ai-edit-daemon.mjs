@@ -548,26 +548,44 @@ export async function startDaemon(deps) {
     drain();
   }
 
+  function briefDbError(error) {
+    if (!error) return 'unknown';
+    const parts = [];
+    if (error.code) parts.push(`code=${error.code}`);
+    const msg = String(error.message || '').split('\n')[0].trim();
+    if (msg) parts.push(msg.slice(0, 120));
+    const cause = error.cause?.code || error.cause?.errno;
+    if (cause) parts.push(`cause=${cause}`);
+    return parts.join(' ') || 'unknown';
+  }
+
   async function recoverRunning(olderThan) {
-    const query = sb.from(TABLE).update({
-      status: 'error', error: '생성이 중단되었습니다', finished_at: new Date(now()).toISOString(),
-    }).eq('status', 'running');
-    if (olderThan) query.lt('claimed_at', olderThan);
-    const { error } = await query;
-    if (error) throw new Error('중단된 요청을 정리하지 못했습니다');
+    const run = async () => {
+      const query = sb.from(TABLE).update({
+        status: 'error', error: '생성이 중단되었습니다', finished_at: new Date(now()).toISOString(),
+      }).eq('status', 'running');
+      if (olderThan) query.lt('claimed_at', olderThan);
+      return await query;
+    };
+    let { error } = await run();
+    // 맥 슬립 복귀 직후 끊긴 keep-alive 소켓에서 첫 PATCH 가 실패할 수 있어 1회 즉시 재시도 (D8).
+    if (error && /fetch failed|socket|network|ECONNRESET|UND_ERR/i.test(String(error.message || ''))) {
+      ({ error } = await run());
+    }
+    if (error) throw new Error(`중단된 요청을 정리하지 못했습니다 (${briefDbError(error)})`);
   }
 
   async function sweep() {
     if (sweeping) return;
     sweeping = true;
     try {
-      await recoverRunning(new Date(now() - STALE_MS).toISOString()).catch(() => log('중단된 요청 정리 오류'));
+      await recoverRunning(new Date(now() - STALE_MS).toISOString()).catch((e) => log(`중단된 요청 정리 오류: ${e?.message || 'unknown'}`));
       const { data, error } = await sb.from(TABLE).select('id,status')
         .eq('status', 'pending').order('created_at').limit(10);
-      if (error) throw new Error('대기 요청 조회 오류');
+      if (error) throw new Error(`대기 요청 조회 오류 (${briefDbError(error)})`);
       data.forEach(enqueue);
-    } catch {
-      log('대기 요청 조회 오류');
+    } catch (e) {
+      log(`대기 요청 조회 오류: ${e?.message || 'unknown'}`);
     } finally {
       sweeping = false;
     }
