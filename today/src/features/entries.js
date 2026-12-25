@@ -13,6 +13,7 @@
  */
 import { Queries } from '../db/queries.js';
 import { Sync } from '../db/sync.js';
+import { sameInstant } from '../db/merge.js';
 import { supabase } from '../services/supabase.js';
 import { htmlToText, charCount, charsToSheets, countedChars } from './entryVolume.js';
 
@@ -25,6 +26,11 @@ let _currentUser = null;
 let _deepLinkInProgress = false;
 let _realtimeUnregister = null;
 const _dirtyArticles = new WeakSet();
+// 편집기가 마지막으로 본 저장 본문 (동시 충돌 감지용, F5) + 입력 리비전 카운터 (F1) + 기사별 저장 직렬화.
+const _shownContent = new WeakMap();
+const _editRev = new WeakMap();
+const _saveChain = new WeakMap();
+const _saveMaxTimers = new WeakMap();
 // Wave 11.X — IME composition 추적 (한글 조합 중 외부 reload/DOM 재패치 차단).
 // mainView 는 단일 article 만 노출하므로 모듈 레벨 단일 변수로 충분.
 let _composingArticle = null;
@@ -374,6 +380,7 @@ export function renderDocFromRow(row, doc = document) {
         body.innerHTML = bodyInner;
         if (savedOffset != null && win) setCaretOffset(body, savedOffset, win);
       }
+      _shownContent.set(existing, bodyInner);
       if (readOnly) body.removeAttribute?.('contenteditable');
       else body.setAttribute?.('contenteditable', '');
     }
@@ -391,6 +398,8 @@ export function renderDocFromRow(row, doc = document) {
         <div class="doc__body" ${editableAttr} spellcheck="false">${bodyInner}</div>
       </article>
     `;
+    const createdEl = view.querySelector?.('article.doc');
+    if (createdEl) _shownContent.set(createdEl, bodyInner);
   }
   syncShareToggleFromRow(row, doc);
   // 파트너 공유 글 — ⋯ 메뉴 wrap (article 외부, top-actions 영역) 도 readOnly 동기화
@@ -498,6 +507,8 @@ function hasBatchim(s) {
 export function syncShareToggleFromRow(row, doc = document) {
   const el = doc.querySelector?.('.share');
   if (!el) return false;
+  // mocks newDoc 가 남긴 인라인 display:none 해제 — 카테고리별 숨김은 CSS 가 담당 (B1/NEW-30).
+  if (el.style && el.style.display === 'none') el.style.display = '';
   el.classList.toggle('share--off', !row?.is_shared);
   // 파트너 글은 작성자만 공유 결정 가능 → 읽기 전용 필.
   const readOnly = isReadOnlyRow(row);
@@ -784,8 +795,21 @@ export function setSaveStatus(article, text) {
   if (save) save.textContent = text;
 }
 
-/** article 의 h1 / body 에서 데이터 추출 + Dexie create/update. */
-export async function saveArticle(article, user, kind) {
+/** 외부 모듈(aiEdit 등)이 본문을 직접 저장했을 때 _shownContent 동기화. */
+export function syncShownContent(article, html) {
+  if (article) _shownContent.set(article, html ?? '');
+}
+
+/** article 의 h1 / body 에서 데이터 추출 + Dexie create/update (기사별 직렬화). */
+export function saveArticle(article, user, kind) {
+  if (!article || !user?.id) return Promise.resolve(null);
+  const prev = _saveChain.get(article) || Promise.resolve();
+  const next = prev.catch(() => null).then(() => _saveArticleNow(article, user, kind));
+  _saveChain.set(article, next);
+  return next;
+}
+
+async function _saveArticleNow(article, user, kind) {
   if (!article || !user?.id) return null;
   // 저장 타이머가 실행되기 전에 사이드바 메뉴가 바뀔 수 있다.
   const entryKind = article.dataset.entryKind || kind;
@@ -796,6 +820,8 @@ export async function saveArticle(article, user, kind) {
   const body = article.querySelector('.doc__body');
   const title = (h1?.textContent || '').trim() || null;
   const content = body?.innerHTML || '';
+  const revAtRead = _editRev.get(article) || 0;
+  const seen = _shownContent.has(article) ? _shownContent.get(article) : undefined;
   const id = article.dataset.entryId;
   setSaveStatus(article, '저장 중…');
   // race 차단 — await 전에 inflight 마킹. 신규 글은 row.id 확정 후 재배정.
@@ -807,36 +833,29 @@ export async function saveArticle(article, user, kind) {
       row = await Queries.createEntry({ owner_id: user.id, kind: entryKind, title, content }, { trackDay: true });
       article.dataset.entryId = row.id;
       if (article.dataset.entryKind !== row.kind) article.dataset.entryKind = row.kind;
-      // 새 글 article 은 wrapNewArticle 이 만들어 renderDocFromRow 를 안 거친다 →
-      // 여기서 공유 URL 을 채워야 저장 직후 공유 버튼이 동작 (createEntry 가 kind_number 부여).
       article.dataset.shareUrl = buildEntryShareUrl(row) || '';
       if (row?.id) {
         _selfSaveInflight.set(row.id, (_selfSaveInflight.get(row.id) || 0) + 1);
       }
-      // Wave 11.5.11 — 새 글 첫 저장 후 recents 만 재로드 (mainView article 은 유지 — 사용자 입력 중 보존)
       try {
         const list = await fetchEntriesForCategory(kind);
-        if (list.length > 0) await renderRecentsFromRows(kind, list);
-      } catch (_) {
-        /* recents 갱신 실패는 저장 자체 실패 아님 — 무시 */
-      }
+        if (list.length > 0 && getCurrentKind() === kind) await renderRecentsFromRows(kind, list);
+      } catch (_) {}
     } else {
-      row = await Queries.updateEntry(id, { title, content });
-      // Wave 11.6.6 — 제목/본문 update 시에도 Recents 즉시 갱신 (정렬·제목 텍스트 반영)
+      row = await Queries.updateEntry(id, { title, content }, { seen });
       try {
         const list = await fetchEntriesForCategory(kind);
-        if (list.length > 0) await renderRecentsFromRows(kind, list);
-      } catch (_) {
-        /* recents 갱신 실패는 저장 자체 실패 아님 — 무시 */
-      }
+        if (list.length > 0 && getCurrentKind() === kind) await renderRecentsFromRows(kind, list);
+      } catch (_) {}
     }
+    _shownContent.set(article, row?.content ?? content);
     setSaveStatus(article, formatSavedTime(row.updated_at));
-    // 저장 후 사이드바 캘린더 갱신 (작업지시서 §7) — 동적 lookup, 순환 참조 회피
     globalThis.todaySidebarCal?.refresh?.();
-    // Wave 11.5.3.3 — 저장 성공 = dirty 해제 + 서버 배지 숨김 (자기 push 의 메아리 reload 방지)
-    _dirtyArticles.delete(article);
-    hideServerUpdateBadge(article);
-    // Wave 11.X-2 — 자기 push echo 무시용 timestamp 기록 (caret 점프 회귀 차단).
+    // 저장 도중 새 키입력이 없었을 때만 dirty 해제 (F1).
+    if ((_editRev.get(article) || 0) === revAtRead) {
+      _dirtyArticles.delete(article);
+      hideServerUpdateBadge(article);
+    }
     if (row?.id && row?.updated_at) {
       _selfPushTimestamps.set(row.id, row.updated_at);
     }
@@ -846,8 +865,6 @@ export async function saveArticle(article, user, kind) {
     console.warn('[entries] save 실패', e.message);
     return null;
   } finally {
-    // inflight 카운터 감소 — Slow 4G/3G 환경에서 broadcast latency 가 더 길 수 있어
-    // 3000ms 유예. handleRealtimeEntryChange 가 자기 echo 확인 시 즉시 감소 (early cleanup).
     const finalId = article.dataset.entryId || inflightKey;
     setTimeout(() => {
       decrementInflight(inflightKey);
@@ -962,8 +979,8 @@ export function setCaretOffset(body, offset, win = (typeof window !== 'undefined
   return true;
 }
 
-/** article 안 .server-update-badge 표시. element 없으면 doc__meta 에 inline 추가. */
-export function showServerUpdateBadge(article, doc = document) {
+/** article 안 .server-update-badge 표시 (클릭 시 최신본 불러오기 또는 충돌 사본 열기, A5). */
+export function showServerUpdateBadge(article, doc = document, opts = {}) {
   if (!article) return false;
   let badge = article.querySelector('.server-update-badge');
   if (!badge) {
@@ -971,11 +988,34 @@ export function showServerUpdateBadge(article, doc = document) {
     if (!meta) return false;
     badge = doc.createElement('span');
     badge.className = 'server-update-badge';
-    badge.textContent = '서버에 새 버전 있음';
+    badge.setAttribute?.('role', 'button');
+    badge.setAttribute?.('tabindex', '0');
+    if (badge.style) badge.style.cursor = 'pointer';
+    badge.addEventListener?.('click', async () => {
+      const copyId = badge.dataset?.copyId;
+      const targetId = copyId || article.dataset?.entryId;
+      if (!targetId) return;
+      try {
+        const fresh = await Queries.getEntry(targetId);
+        if (!fresh) return;
+        _dirtyArticles.delete(article);
+        hideServerUpdateBadge(article);
+        if (copyId) openEntryByRow(fresh, doc);
+        else renderDocFromRow(fresh, doc);
+      } catch (err) {
+        console.warn('[entries] 배지 클릭 로드 실패:', err?.message || err);
+      }
+    });
     meta.appendChild(badge);
   } else {
     badge.hidden = false;
-    badge.textContent = '서버에 새 버전 있음';
+  }
+  if (opts.copyId) {
+    if (badge.dataset) badge.dataset.copyId = opts.copyId;
+    badge.textContent = opts.text || '다른 기기 수정본 보관됨 · 보기';
+  } else {
+    if (badge.dataset) delete badge.dataset.copyId;
+    badge.textContent = opts.text || '서버에 새 버전 있음';
   }
   return true;
 }
@@ -1012,6 +1052,11 @@ export async function handleRealtimeEntryChange(payload, doc = document) {
   // INSERT / UPDATE
   if (!newRow) return { applied: false, reason: 'no_new_row' };
 
+  // 충돌 사본이 생성된 경우 — 원글이 열려 있으면 안내 배지 표시 (A5/F5).
+  if (payload.conflict && newRow.meta?.conflict_of && article && article.dataset.entryId === newRow.meta.conflict_of) {
+    showServerUpdateBadge(article, doc, { copyId: newRow.id, text: '다른 기기 수정본 보관됨 · 보기' });
+  }
+
   // sidebar refresh — kind 매치 시 매치 여부 무관하게 호출 (회귀 1 매치 분기 미커버 fix).
   // 제목 변경·토글 OFF 시 sidebar list 재 fetch 되도록.
   const currentKind = getCurrentKind(doc);
@@ -1025,21 +1070,19 @@ export async function handleRealtimeEntryChange(payload, doc = document) {
   }
 
   if (matches) {
+    // sync 가 옛 알림·pending 충돌로 무시한 이벤트는 화면도 건드리지 않는다.
+    if (payload.applied === false) {
+      return { applied: false, reason: 'sync_ignored', matched: true };
+    }
+    const lastSelf = _selfPushTimestamps.get(id);
+    const isSelfStamp = Boolean(lastSelf && newRow?.updated_at && sameInstant(newRow.updated_at, lastSelf));
     // inflight skip — await 전에 마킹된 카운터로 REST 응답보다 먼저 도착하는 echo 차단.
-    // timestamp 필터(_selfPushTimestamps)의 race window 보완.
     if ((_selfSaveInflight.get(id) || 0) > 0) {
-      // early cleanup — timestamp 매치 확인되면 카운터 즉시 감소.
-      // setTimeout 3000ms 보다 빨리 외부 변경에 반응할 수 있게 함.
-      const lastSelf = _selfPushTimestamps.get(id);
-      if (lastSelf && newRow?.updated_at === lastSelf) {
-        decrementInflight(id);
-      }
+      if (isSelfStamp) decrementInflight(id);
       return { applied: true, reason: 'self_inflight_skip', matched: true };
     }
-    // Wave 11.X-2 — 자기 push echo skip (saveArticle 가 기록한 updated_at 과 동일하면 무시).
-    // composition 끝난 후 dirty 해제 micro-window 의 self-echo 로 인한 caret 점프 회귀 차단.
-    const lastSelf = _selfPushTimestamps.get(id);
-    if (lastSelf && newRow?.updated_at === lastSelf) {
+    // Wave 11.X-2 — 자기 push echo skip (시각 비교로 Z / +00:00 포맷 차이 해소, NEW-2).
+    if (isSelfStamp) {
       return { applied: true, reason: 'self_echo_skip', matched: true };
     }
     // Wave 11.X — IME composition 중에도 dirty 와 동일 처리 (caret 점프 방지).
@@ -1068,8 +1111,11 @@ export function scheduleRecentsRefresh(kind, doc = document) {
   if (_recentsRefreshTimer) clearTimeout(_recentsRefreshTimer);
   _recentsRefreshTimer = setTimeout(async () => {
     _recentsRefreshTimer = null;
+    // 200ms 사이에 다른 메뉴(가계부 등)로 전환됐으면 이전 메뉴 목록을 덮어쓰지 않는다 (NEW-23).
+    if (getCurrentKind(doc) !== kind) return;
     try {
       const list = await fetchEntriesForCategory(kind);
+      if (getCurrentKind(doc) !== kind) return;
       await renderRecentsFromRows(kind, list, doc);
     } catch (e) {
       console.warn('[entries] recents refresh 실패:', e?.message || e);
@@ -1077,13 +1123,41 @@ export function scheduleRecentsRefresh(kind, doc = document) {
   }, 200);
 }
 
+const MAX_SAVE_WAIT_MS = 4000;
+
 function getDebouncedSaver(article) {
   if (_saveDebounced.has(article)) return _saveDebounced.get(article);
-  const fn = debounce(() => {
+  const runSave = () => {
+    const maxT = _saveMaxTimers.get(article);
+    if (maxT) { clearTimeout(maxT); _saveMaxTimers.delete(article); }
     saveArticle(article, _currentUser, getCurrentKind());
-  }, 800);
-  _saveDebounced.set(article, fn);
-  return fn;
+  };
+  const deb = debounce(runSave, 800);
+  const wrapped = () => {
+    deb();
+    // 쉬지 않고 타이핑해도 4초마다 로컬 저장 (한글 조합 중이면 건너뜀, NEW-28).
+    if (!_saveMaxTimers.has(article)) {
+      const t = setTimeout(() => {
+        _saveMaxTimers.delete(article);
+        if (!isComposing(article) && isEditorDirty(article)) {
+          saveArticle(article, _currentUser, getCurrentKind());
+        }
+      }, MAX_SAVE_WAIT_MS);
+      _saveMaxTimers.set(article, t);
+    }
+  };
+  _saveDebounced.set(article, wrapped);
+  return wrapped;
+}
+
+/** 이탈·숨김 시 미저장 편집본을 즉시 Dexie 에 기록 (A3/NEW-28). DOM 재렌더 없음. */
+export function flushDirtyNow(doc = (typeof document !== 'undefined' ? document : null)) {
+  if (!doc || !_currentUser?.id) return Promise.resolve(null);
+  const article = doc.querySelector?.('#mainView article.doc');
+  if (!article || !isEditorDirty(article)) return Promise.resolve(null);
+  const maxT = _saveMaxTimers.get(article);
+  if (maxT) { clearTimeout(maxT); _saveMaxTimers.delete(article); }
+  return saveArticle(article, _currentUser, getCurrentKind(doc));
 }
 
 let _editorInputInstalled = false;
@@ -1096,8 +1170,9 @@ function installEditorInput() {
     const article = target.closest('article.doc');
     if (!article) return;
     if (!target.closest('.doc__h1') && !target.closest('.doc__body')) return;
-    // Wave 11.5.3.3 — 사용자 입력 시점부터 dirty (saveArticle 성공 시 해제)
+    // Wave 11.5.3.3 — 사용자 입력 시점부터 dirty + 리비전 증가 (저장 중 추가 입력 보존, F1)
     markArticleDirty(article);
+    _editRev.set(article, (_editRev.get(article) || 0) + 1);
     // Wave 11.X — IME composition 중 (한글 음절 조립) debounce skip.
     // compositionend 가 와서 한 번에 발사하므로 데이터 손실 없음 (최대 800ms + 조립 시간 지연).
     // 이유: 조립 중 saveArticle → Supabase Realtime echo → renderDocFromRow → body.innerHTML 재설정 → caret 점프.
@@ -1114,6 +1189,7 @@ function installEditorInput() {
     if (!target.closest('.doc__h1') && !target.closest('.doc__body')) return;
     _composingArticle = article;
     markArticleDirty(article);
+    _editRev.set(article, (_editRev.get(article) || 0) + 1);
   });
   document.addEventListener('compositionend', (e) => {
     const target = e.target;
@@ -1128,8 +1204,104 @@ function installEditorInput() {
   _editorInputInstalled = true;
 }
 
+/**
+ * 이미지 파일 배열을 원래 글(article/body)에 안전하게 삽입·업로드한다 (NEW-10/18/31).
+ * 1) 압축 즉시 dataUrl 임시 <img> 를 원래 본문에 꽂아 두고(다중 이미지 모두 지원),
+ * 2) 업로드가 끝났을 때 사용자가 다른 글로 이동했더라도 다른(공유) 글에 꽂지 않고 원래 글의 Dexie 행만 갱신한다.
+ */
+async function insertImagesIntoArticle(files, article, body) {
+  if (!files?.length || !article || !body) return;
+  const origId = article.dataset?.entryId || null;
+  let failed = 0;
+  for (const file of files) {
+    const result = await compressImage(file);
+    if (!result?.ok) {
+      failed += 1;
+      console.warn('[entries] 이미지 압축 실패:', result?.reason || 'unknown');
+      continue;
+    }
+    const uploadToken = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const img = document.createElement('img');
+    img.src = result.dataUrl;
+    img.setAttribute('data-uploading-id', uploadToken);
+
+    const attachedAtInsert = body.isConnected;
+    if (attachedAtInsert) {
+      // 원래 body 안에 selection 이 있으면 그 자리에, 아니면 body 끝에 안전 삽입.
+      const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+      if (sel && sel.rangeCount > 0 && body.contains(sel.getRangeAt(0).startContainer)) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        range.insertNode(img);
+        range.setStartAfter(img);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } else {
+        body.appendChild(img);
+      }
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      // 압축 중 사용자가 다른 글로 이동해 body 가 분리된 경우: 원래 글에 직접 저장해 유실 방지.
+      body.appendChild(img);
+      const targetId = article.dataset?.entryId || origId;
+      if (targetId && !targetId.startsWith('new-')) {
+        const row = await Queries.getEntry(targetId).catch(() => null);
+        if (row) {
+          await Queries.updateEntry(targetId, {
+            content: `${row.content || ''}<img src="${result.dataUrl}" data-uploading-id="${uploadToken}">`,
+          }).catch(() => {});
+        }
+      } else if (_currentUser?.id) {
+        await saveArticle(article, _currentUser, article.dataset?.entryKind || 'navi');
+      }
+    }
+
+    // Storage 업로드는 비동기 — 완료 시 img 속성부터 정리한 뒤 DOM 또는 Dexie 에 확정 반영.
+    const targetIdAtStart = article.dataset?.entryId || origId;
+    (async () => {
+      try {
+        const upload = await uploadImage(result.dataUrl, { user_id: _currentUser?.id });
+        if (upload?.ok && upload.url) {
+          // 분리된 article 이라도 먼저 img DOM 을 갱신해 지연된 debounced save 가 base64 를 쓰지 않게 함.
+          img.src = upload.url;
+          img.removeAttribute('data-uploading-id');
+          if (img.isConnected && body.contains(img)) {
+            body.dispatchEvent(new Event('input', { bubbles: true }));
+          } else {
+            const finalId = article.dataset?.entryId || targetIdAtStart;
+            if (finalId && !finalId.startsWith('new-')) {
+              const row = await Queries.getEntry(finalId);
+              if (row?.content && row.content.includes(uploadToken)) {
+                const updatedHtml = row.content
+                  .replace(result.dataUrl, upload.url)
+                  .replace(new RegExp(`\\s*data-uploading-id=["']${uploadToken}["']`, 'g'), '');
+                await Queries.updateEntry(finalId, { content: updatedHtml });
+              } else if (row && !String(row.content || '').includes(upload.url)) {
+                // 800ms debounce 전에 이동해 아직 Dexie 에 placeholder 가 쓰이지 않은 경우 바로 반영.
+                await Queries.updateEntry(finalId, {
+                  content: `${row.content || ''}<img src="${upload.url}">`,
+                });
+              }
+            }
+          }
+        } else {
+          img.removeAttribute('data-uploading-id');
+          console.warn('[entries] Storage 업로드 실패, dataUrl fallback:', upload?.reason);
+        }
+      } catch (err) {
+        img.removeAttribute('data-uploading-id');
+        console.warn('[entries] uploadImage 예외:', err?.message || err);
+      }
+    })();
+  }
+  if (failed > 0 && typeof window !== 'undefined' && typeof window.alert === 'function') {
+    window.alert('이미지를 처리하지 못했습니다. JPEG·PNG·WebP·HEIC 파일인지 확인해 주세요.');
+  }
+}
+
 // Wave 11.6.6 — paste 시 외부 스타일 제거 (plaintext 강제). 사용자 의도: 우리 폰트/줄높이/자간 일관 유지.
-// Wave 11.7.1 — image clipboard 분기 추가 (스크린샷 / 사진 복붙 → compressImage → execCommand insertImage).
+// Wave 11.7.1 — image clipboard 분기 추가 (다중 사진 + 원래 글 대상 안전 삽입, NEW-10/18/31).
 let _pasteHandlerInstalled = false;
 function installPasteHandler() {
   if (_pasteHandlerInstalled) return;
@@ -1141,33 +1313,21 @@ function installPasteHandler() {
     const cd = e.clipboardData || (typeof window !== 'undefined' && window.clipboardData);
     if (!cd) return;
     // Wave 11.7.1 — image 우선 처리 (h1 은 텍스트만 허용 — image skip)
-    const isBody = !!target.closest('.doc__body');
+    const bodyEl = target.closest('.doc__body');
+    const articleEl = target.closest('article.doc');
+    const isBody = !!bodyEl;
     if (isBody && cd.items) {
+      const imageFiles = [];
       for (const item of cd.items) {
         if (item.type && item.type.startsWith('image/')) {
-          e.preventDefault();
-          const file = item.getAsFile?.();
-          if (!file) return;
-          const result = await compressImage(file);
-          if (!result?.ok) {
-            console.warn('[entries] paste 이미지 압축 실패:', result?.reason || 'unknown');
-            return;
-          }
-          let imgSrc = result.dataUrl;
-          try {
-            const upload = await uploadImage(result.dataUrl, { user_id: _currentUser?.id });
-            if (upload?.ok && upload.url) imgSrc = upload.url;
-            else console.warn('[entries] paste Storage 업로드 실패, dataUrl fallback:', upload?.reason);
-          } catch (err) {
-            console.warn('[entries] paste uploadImage 예외:', err?.message || err);
-          }
-          try {
-            document.execCommand('insertImage', false, imgSrc);
-          } catch (err) {
-            console.warn('[entries] paste insertImage 실패:', err?.message || err);
-          }
-          return;
+          const f = item.getAsFile?.();
+          if (f) imageFiles.push(f);
         }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        await insertImagesIntoArticle(imageFiles, articleEl, bodyEl);
+        return;
       }
     }
     // text 처리 — plaintext 강제 (이미지 URL paste 시 자동 <img> 변환)
@@ -1222,31 +1382,15 @@ function installDropHandler() {
     if (!target.closest('.doc__h1') && !target.closest('.doc__body')) return;
     const dt = e.dataTransfer;
     if (!dt) return;
-    const isBody = !!target.closest('.doc__body');
+    const bodyEl = target.closest('.doc__body');
+    const articleEl = target.closest('article.doc');
+    const isBody = !!bodyEl;
     if (isBody && dt.files && dt.files.length > 0) {
-      for (const file of dt.files) {
-        if (file.type && file.type.startsWith('image/')) {
-          e.preventDefault();
-          const result = await compressImage(file);
-          if (!result?.ok) {
-            console.warn('[entries] drop 이미지 압축 실패:', result?.reason || 'unknown');
-            return;
-          }
-          let imgSrc = result.dataUrl;
-          try {
-            const upload = await uploadImage(result.dataUrl, { user_id: _currentUser?.id });
-            if (upload?.ok && upload.url) imgSrc = upload.url;
-            else console.warn('[entries] drop Storage 업로드 실패, dataUrl fallback:', upload?.reason);
-          } catch (err) {
-            console.warn('[entries] drop uploadImage 예외:', err?.message || err);
-          }
-          try {
-            document.execCommand('insertImage', false, imgSrc);
-          } catch (err) {
-            console.warn('[entries] drop insertImage 실패:', err?.message || err);
-          }
-          return;
-        }
+      const imageFiles = Array.from(dt.files).filter((f) => f.type && f.type.startsWith('image/'));
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        await insertImagesIntoArticle(imageFiles, articleEl, bodyEl);
+        return;
       }
     }
     e.preventDefault();
@@ -1467,6 +1611,7 @@ export async function handleDuplicateAction(article, user, doc = (typeof documen
       kind: orig.kind,
       title: (orig.title || '제목 없음') + ' (사본)',
       content: orig.content || '',
+      is_shared: 0,
       meta: orig.meta?.ai_chars == null ? undefined : { ai_chars: orig.meta.ai_chars },
     });
     if (doc) renderDocFromRow(copy, doc);
@@ -1819,6 +1964,30 @@ function _selectImage(img) {
   }
 }
 
+/** Cmd+Z 로 되돌릴 수 있게 selection + execCommand('delete') 로 이미지 삭제 (B14). */
+function deleteImageUndoable(img) {
+  if (!img) return;
+  const body = img.closest?.('article.doc .doc__body[contenteditable]')
+    || document.querySelector('article.doc .doc__body[contenteditable]');
+  let removedByCmd = false;
+  try {
+    const sel = window.getSelection?.();
+    if (sel && body && typeof document.createRange === 'function') {
+      const range = document.createRange();
+      range.selectNode(img);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      removedByCmd = document.execCommand('delete') && !img.isConnected;
+    }
+  } catch (_) {
+    removedByCmd = false;
+  }
+  if (!removedByCmd && img.isConnected) {
+    img.remove();
+    body?.dispatchEvent?.(new Event('input', { bubbles: true }));
+  }
+}
+
 let _imageClickInstalled = false;
 function installImageClickHandler() {
   if (_imageClickInstalled) return;
@@ -1842,15 +2011,12 @@ function installImageClickHandler() {
   document.addEventListener('keydown', async (e) => {
     if (!_selectedImg || !document.body.contains(_selectedImg)) return;
     const key = e.key;
-    // Backspace / Delete → selected image 제거
+    // Backspace / Delete → selected image 제거 (Cmd+Z 지원)
     if (key === 'Backspace' || key === 'Delete') {
       e.preventDefault();
       const img = _selectedImg;
       _deselectImage();
-      img.remove();
-      // saveArticle 트리거 (input event)
-      const body = document.querySelector('article.doc .doc__body[contenteditable]');
-      body?.dispatchEvent?.(new Event('input', { bubbles: true }));
+      deleteImageUndoable(img);
       return;
     }
     // Cmd+C / Ctrl+C / Cmd+X / Ctrl+X
@@ -1872,9 +2038,7 @@ function installImageClickHandler() {
       }
       if (isCut) {
         _deselectImage();
-        img.remove();
-        const body = document.querySelector('article.doc .doc__body[contenteditable]');
-        body?.dispatchEvent?.(new Event('input', { bubbles: true }));
+        deleteImageUndoable(img);
       }
     } catch (err) {
       console.warn('[entries] image clipboard 실패:', err?.message || err);
@@ -1933,10 +2097,8 @@ async function _imgCtxAction(action) {
   const img = _imgCtxTarget;
   if (action === 'delete') {
     if (_selectedImg === img) _deselectImage();
-    img.remove();
+    deleteImageUndoable(img);
     _imgCtxTarget = null;
-    const body = document.querySelector('article.doc .doc__body[contenteditable]');
-    body?.dispatchEvent?.(new Event('input', { bubbles: true }));
     return;
   }
   if (action === 'copy') {
@@ -2059,10 +2221,22 @@ function _ensureRecentsCtxMenu() {
     if (!id) return;
     try {
       await Queries.softDeleteEntry(id);
-      const article = document.querySelector(`article.doc[data-entry-id="${id}"]`);
-      if (article) article.remove();
+      const openArticle = document.querySelector('#mainView article.doc');
+      const deletedOpen = openArticle?.dataset?.entryId === id;
       const kind = getCurrentKind(document);
-      if (kind) await handleCategoryActive(kind);
+      if (deletedOpen) {
+        openArticle.remove();
+        if (kind) await handleCategoryActive(kind);
+      } else if (kind && Queries.ENTRY_KINDS.includes(kind)) {
+        // 열려 있는 다른 글은 유지하고 사이드바 목록만 갱신 (B8).
+        const list = await fetchEntriesForCategory(kind);
+        if (list.length > 0) await renderRecentsFromRows(kind, list);
+        else {
+          clearRecentsList();
+          setRecentsLabel(KIND_LABEL_KO[kind] || kind, '');
+          clearMainViewEmpty(KIND_LABEL_KO[kind] || kind);
+        }
+      }
       // 삭제 후 사이드바 캘린더 갱신 (작업지시서 §7)
       globalThis.todaySidebarCal?.refresh?.();
     } catch (err) {
@@ -2195,52 +2369,15 @@ function installImageInsertHandler() {
     _imageInputEl.value = ''; // 같은 파일 재선택 가능
     _imageInputEl.click();
   }, true);
-  // file change → compress + insertImage
+  // file change → 원래 글에 안전 삽입 (NEW-18/31)
   _imageInputEl.addEventListener('change', async (e) => {
-    const file = e.target?.files?.[0];
-    if (!file) return;
-    const result = await compressImage(file);
-    if (!result?.ok) {
-      console.warn('[entries] 이미지 압축 실패:', result?.reason || 'unknown');
-      if (typeof window.alert === 'function') {
-        if (result?.reason === 'heic_convert_failed') {
-          window.alert('HEIC 파일 변환에 실패했습니다. JPEG/PNG 로 변환 후 다시 시도해주세요.');
-        } else if (result?.reason === 'unsupported_format') {
-          window.alert('이미지 형식을 인식할 수 없습니다. JPEG/PNG/WebP/HEIC 지원.');
-        }
-      }
-      return;
-    }
+    const files = Array.from(e.target?.files || []);
+    if (!files.length) return;
     restoreSelection();
-    if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) {
-        const body = document.querySelector('article.doc .doc__body[contenteditable]');
-        if (body) {
-          body.focus();
-          try {
-            const range = document.createRange();
-            range.selectNodeContents(body);
-            range.collapse(false);
-            sel?.removeAllRanges?.();
-            sel?.addRange?.(range);
-          } catch (_) {}
-        }
-      }
-    }
-    let imgSrc = result.dataUrl;
-    try {
-      const upload = await uploadImage(result.dataUrl, { user_id: _currentUser?.id });
-      if (upload?.ok && upload.url) imgSrc = upload.url;
-      else console.warn('[entries] Storage 업로드 실패, dataUrl fallback:', upload?.reason);
-    } catch (err) {
-      console.warn('[entries] uploadImage 예외:', err?.message || err);
-    }
-    try {
-      document.execCommand('insertImage', false, imgSrc);
-    } catch (err) {
-      console.warn('[entries] insertImage 실패:', err?.message || err);
-    }
+    const article = document.querySelector('#mainView article.doc');
+    const body = article?.querySelector?.('.doc__body[contenteditable]');
+    if (!article || !body) return;
+    await insertImagesIntoArticle(files, article, body);
   });
 }
 
@@ -2538,8 +2675,10 @@ export function renderListView(kind, rows, doc = document, opts = {}) {
       ${escapeHtml(label)}
       <span class="doc-list__chip-count">${count}</span>
     </button>`;
+  const partnerName = PARTNER_NAME_BY_USER_ID[userId] || '소연';
+  const partnerChipLabel = `${partnerName}${hasBatchim(partnerName) ? '이' : '가'} 공유한 글`;
   const rowsHtml = filtered.map((r) => {
-    const num = (r.id || '').toString().slice(0, 4).toUpperCase();
+    const num = r.kind_number != null ? String(r.kind_number) : (r.id || '').toString().slice(0, 4).toUpperCase();
     const partnerShared = isPartnerRow(r, userId) && r.is_shared;
     const meta = `${fmtDate(r.created_at)} <span class="sep">·</span> ${countWords(r.content)}단어 <span class="sep">·</span> ${charsToSheets(countedChars(r))}매`;
     return `
@@ -2568,7 +2707,7 @@ export function renderListView(kind, rows, doc = document, opts = {}) {
       <div class="doc-list__chips">
         ${chip('all', '전체', stats.total, null)}
         ${chip('shared', '내가 공유한 글', stats.shared, 'var(--crail-base)')}
-        ${chip('soyeon', '소연이 공유한 글', stats.sharedSoyeon, 'var(--ink-2)')}
+        ${chip('soyeon', partnerChipLabel, stats.sharedSoyeon, 'var(--ink-2)')}
       </div>` : ''}
       <div class="doc-list__head">
         <span class="doc-list__head-no">NO.</span>
@@ -2757,6 +2896,50 @@ export function parseEntryDeepLink(hash, currentUserId) {
   return null;
 }
 
+/**
+ * 동기화 완료 후 화면 갱신 (B2/NEW-4/NEW-26).
+ * 사용자가 이미 글을 열어 읽고 있거나 작성 중(dirty/composing/신규 글)이면 최신 글로 덮어쓰지 않고
+ * 사이드바 목록만 갱신한다. 열려 있는 글이 없거나 fixture 일 때만 첫 글을 표시한다.
+ */
+export async function refreshAfterSync(doc = (typeof document !== 'undefined' ? document : null)) {
+  if (!doc) return;
+  const kind = getCurrentKind(doc);
+  if (!kind || kind === 'expense' || !Queries.ENTRY_KINDS.includes(kind)) return;
+  try {
+    const list = await fetchEntriesForCategory(kind);
+    if (_activeMainView === 'list') {
+      _listViewRows = list;
+      renderListView(kind, list, doc, { filter: _listViewFilter });
+      if (list.length > 0) await renderRecentsFromRows(kind, list, doc);
+      return;
+    }
+    if (list.length > 0) {
+      await renderRecentsFromRows(kind, list, doc);
+    } else {
+      clearRecentsList(doc);
+      setRecentsLabel(KIND_LABEL_KO[kind] || kind, '', doc);
+    }
+    const open = doc.querySelector?.('#mainView article.doc');
+    const openId = open?.dataset?.entryId || '';
+    const isRealOpen = Boolean(open && openId && !openId.startsWith('entry-fixture-'));
+    if (isRealOpen) {
+      // 새 글 작성 중이거나 편집·조합 중이면 화면 유지
+      if (openId.startsWith('new-') || isEditorDirty(open) || isComposing(open)) return;
+      const fresh = await Queries.getEntry(openId);
+      if (fresh && !fresh.deleted_at) {
+        renderDocFromRow(fresh, doc);
+        return;
+      }
+      // 열려 있던 글이 삭제·공유 해제됐으면 목록 첫 글 또는 빈 상태로 전환
+    }
+    if (_deepLinkInProgress) return;
+    if (list.length > 0) renderDocFromRow(list[0], doc);
+    else clearMainViewEmpty(KIND_LABEL_KO[kind] || kind, doc);
+  } catch (e) {
+    console.warn('[entries] refreshAfterSync 실패:', e?.message || e);
+  }
+}
+
 export function rebindCategoryObserver() {
   if (_onCategoryChange) observeCategoryChange(_onCategoryChange);
 }
@@ -2765,6 +2948,10 @@ export const Entries = {
   ENTRY_KINDS: Queries.ENTRY_KINDS,
   mountEntriesView,
   rebindCategoryObserver,
+  refreshAfterSync,
+  flushDirtyNow,
+  syncShownContent,
+  openEntryByRow,
   // spec §5.0 — 전체 목록 뷰
   computeListStats,
   filterListRows,

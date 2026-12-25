@@ -211,11 +211,11 @@ test.describe('Wave 11.7.3c-2 알림 드롭다운', () => {
   test('renderNotifDropdown — 빈 알림 → "새 알림 없음"', async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('#today-login-card');
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
       const root = document.createElement('div');
       root.innerHTML = `<div id="notifDropdownList"></div>`;
       document.body.appendChild(root);
-      const ok = window.todayNotifications.renderNotifDropdown([]);
+      const ok = await window.todayNotifications.renderNotifDropdown([]);
       const text = document.getElementById('notifDropdownList').textContent;
       const hasEmpty = !!document.querySelector('.notif-dropdown__empty');
       root.remove();
@@ -229,7 +229,7 @@ test.describe('Wave 11.7.3c-2 알림 드롭다운', () => {
   test('renderNotifDropdown — 알림 N건 → 행 N개 + preview/time + read 클래스', async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('#today-login-card');
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
       const root = document.createElement('div');
       root.innerHTML = `<div id="notifDropdownList"></div>`;
       document.body.appendChild(root);
@@ -239,7 +239,7 @@ test.describe('Wave 11.7.3c-2 알림 드롭다운', () => {
         { id: 'n2', entry_id: 'e2', preview: '미읽음 2', created_at: new Date(now - 30 * 60 * 1000).toISOString(), read_at: null },
         { id: 'n3', entry_id: 'e3', preview: '읽음', created_at: new Date(now - 2 * 60 * 60 * 1000).toISOString(), read_at: new Date(now).toISOString() },
       ];
-      window.todayNotifications.renderNotifDropdown(notifs);
+      await window.todayNotifications.renderNotifDropdown(notifs);
       const rows = [...document.querySelectorAll('.notif-dropdown__row')];
       const result = {
         rowCount: rows.length,
@@ -415,7 +415,7 @@ test.describe('Wave 11.7.3c-2 알림 드롭다운', () => {
   test('buildNotifRowHtml — kind 라벨 + comment_id 속성 (Q1 댓글/게시물 구분)', async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('#today-login-card');
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
       const root = document.createElement('div');
       root.innerHTML = `<div id="notifDropdownList"></div>`;
       document.body.appendChild(root);
@@ -424,7 +424,7 @@ test.describe('Wave 11.7.3c-2 알림 드롭다운', () => {
         { id: 'nc', entry_id: 'e1', comment_id: 'c1', kind: 'new_comment', preview: '댓글왔어요', created_at: now, read_at: null },
         { id: 'np', entry_id: 'e2', comment_id: null, kind: 'new_post', preview: '새글썼어요', created_at: now, read_at: null },
       ];
-      window.todayNotifications.renderNotifDropdown(notifs);
+      await window.todayNotifications.renderNotifDropdown(notifs);
       const rows = [...document.querySelectorAll('.notif-dropdown__row')];
       const out = {
         kinds: rows.map(r => r.getAttribute('data-kind')),
@@ -532,21 +532,23 @@ test.describe('Wave 11.7.3c-2 알림 드롭다운', () => {
         new: { id: 'n1', recipient_id: 'OTHER-USER', preview: 'p', read_at: null },
       });
 
-      // 3. recipient 본인 + 드롭다운 닫힌 상태 → refreshed but dropdownReloaded=false
-      const r3 = await window.todayNotifications.handleRealtimeNotificationChange({
-        table: 'today_notifications',
-        new: { id: 'n2', recipient_id: fakeUser.id, preview: 'p', read_at: null },
-      });
-
-      // 4. 드롭다운 열린 상태 → dropdownReloaded=true
+      // 3·4. recipient 본인 — 드롭다운이 닫혀 있어도 열려 있어도 목록을 다시 그린다 (다음 클릭 때 옛 목록 방지)
       const dropdown = document.getElementById('notifDropdown');
-      const dropdownExists = !!dropdown;
-      dropdown?.removeAttribute('hidden');
-      const r4 = await window.todayNotifications.handleRealtimeNotificationChange({
-        table: 'today_notifications',
-        new: { id: 'n3', recipient_id: fakeUser.id, preview: 'p', read_at: null },
-      });
-      dropdown?.setAttribute('hidden', '');
+      const origList = window.todayQueries.listNotifications;
+      const receive = async (id) => {
+        const row = { id, entry_id: null, recipient_id: fakeUser.id, preview: 'p', read_at: null };
+        window.todayQueries.listNotifications = async () => [row];
+        const r = await window.todayNotifications.handleRealtimeNotificationChange({ table: 'today_notifications', new: row });
+        // 목록 렌더는 handler 가 기다리지 않는다 → 최대 1초 확인
+        const find = () => !!dropdown.querySelector(`[data-notif-id="${id}"]`);
+        for (let i = 0; i < 50 && !find(); i += 1) await new Promise((res) => setTimeout(res, 20));
+        return { ...r, rendered: find(), hidden: dropdown.hasAttribute('hidden') };
+      };
+      const r3 = await receive('n2');
+      dropdown.removeAttribute('hidden');
+      const r4 = await receive('n3');
+      dropdown.setAttribute('hidden', '');
+      window.todayQueries.listNotifications = origList;
 
       // cleanup
       if (createdSbTop) {
@@ -554,16 +556,16 @@ test.describe('Wave 11.7.3c-2 알림 드롭다운', () => {
         sbTop.remove();
       }
 
-      return { r1, r2, r3, r4, dropdownExists };
+      return { r1, r2, r3, r4 };
     });
     expect(result.r1.applied).toBe(false);
     expect(result.r1.reason).toBe('table_mismatch');
     expect(result.r2.applied).toBe(false);
     expect(result.r2.reason).toBe('not_recipient');
-    expect(result.r3.applied).toBe(true);
-    expect(result.r3.dropdownReloaded).toBe(false);
-    expect(result.r4.applied).toBe(true);
-    expect(result.r4.dropdownReloaded).toBe(true);
+    // 닫힌 상태 — 목록만 갱신하고 저절로 열리지 않는다
+    expect(result.r3).toEqual({ applied: true, reason: 'refreshed', rendered: true, hidden: true });
+    // 열린 상태 — 열린 채로 갱신
+    expect(result.r4).toEqual({ applied: true, reason: 'refreshed', rendered: true, hidden: false });
   });
 
   test('closeNotifDropdown — hidden 추가', async ({ page }) => {

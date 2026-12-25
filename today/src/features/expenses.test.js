@@ -1486,12 +1486,13 @@ describe('detectIngestGapCards — 자동수집 끊김 감지 (2026-06-02 사각
   const mockRows = (rows) => vi.spyOn(Queries, 'listExpensesByRange').mockResolvedValue(rows);
   afterEach(() => vi.restoreAllMocks());
 
-  it('신한: 거래 많고 자동수집이 7일+ 끊김 → 갭 검출 (사각지대 fix 핵심)', async () => {
+  it('신한: 거래 많고 자동수집 이후 수동 거래가 쌓이며 7일+ 끊김 → 갭 검출 (사각지대 fix 핵심)', async () => {
     const rows = [
       auto('K-패스 신한카드 체크', '2026-05-25T09:00:00.000Z'), // 마지막 자동 = cutoff(5/26) 이전
       auto('K-패스 신한카드 체크', '2026-05-23T09:00:00.000Z'),
     ];
-    for (let i = 0; i < 15; i++) rows.push(man('K-패스 신한카드 체크', `2026-05-${10 + i}T09:00:00.000Z`)); // 전체 거래 17 ≥10
+    // 마지막 자동수집(5/25) 이후 2일 넘게 지난 수동 거래(5/29)가 존재 → 실제 누락 증거로 7일 기준 적용
+    for (let i = 0; i < 15; i++) rows.push(man('K-패스 신한카드 체크', `2026-05-${15 + i}T09:00:00.000Z`));
     mockRows(rows);
     const gaps = await detectIngestGapCards(NOW);
     const hit = gaps.find((g) => g.card === 'K-패스 신한카드 체크');
@@ -1557,12 +1558,15 @@ describe('detectIngestGapCards — 자동수집 끊김 감지 (2026-06-02 사각
     expect(gaps.length).toBe(0);
   });
 
-  it('회귀: 자동수집 ≥10건이 7일 끊김 → 여전히 검출 (기존 동작 호환)', async () => {
-    const rows = [];
-    for (let i = 0; i < 12; i++) rows.push(auto('신한카드 Air', `2026-05-${10 + i}T09:00:00.000Z`));
-    mockRows(rows);
-    const gaps = await detectIngestGapCards(NOW);
-    expect(gaps.find((g) => g.card === '신한카드 Air')).toBeTruthy();
+  it('회귀: 저빈도 카드는 빈도 기반 한도(최대 28일)까지 오탐하지 않고, 한도를 넘으면 검출한다', async () => {
+    // 12건/90일 → 한도 22.5일. 마지막 자동 5/21(12일 경과)은 정상, 5/08(25일 경과)은 갭.
+    const recent12 = Array.from({ length: 12 }, (_, i) => auto('신한카드 Air', `2026-05-${10 + i}T09:00:00.000Z`));
+    mockRows(recent12);
+    expect(await detectIngestGapCards(NOW)).toEqual([]);
+
+    const stale12 = Array.from({ length: 12 }, (_, i) => auto('신한카드 Air', `2026-04-${27 - i}T09:00:00.000Z`));
+    mockRows(stale12);
+    expect((await detectIngestGapCards(NOW)).find((g) => g.card === '신한카드 Air')).toBeTruthy();
   });
 });
 

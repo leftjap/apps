@@ -8103,11 +8103,21 @@
       return `<svg class="spotlight-item__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${icons[kind] || icons.action}</svg>`;
     }
 
+    function _escSpotHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function _highlight(text, q) {
-      if (!q) return text;
-      const i = text.toLowerCase().indexOf(q.toLowerCase());
-      if (i < 0) return text;
-      return text.slice(0, i) + '<mark>' + text.slice(i, i + q.length) + '</mark>' + text.slice(i + q.length);
+      const s = String(text ?? '');
+      if (!q) return _escSpotHtml(s);
+      const i = s.toLowerCase().indexOf(q.toLowerCase());
+      if (i < 0) return _escSpotHtml(s);
+      return _escSpotHtml(s.slice(0, i)) + '<mark>' + _escSpotHtml(s.slice(i, i + q.length)) + '</mark>' + _escSpotHtml(s.slice(i + q.length));
     }
 
     function _spotlightCollectDocs() {
@@ -8194,7 +8204,7 @@
       }
 
       if (_spotlightItems.length === 0) {
-        body.innerHTML = `<div class="spotlight-empty">"${q}" 와 일치하는 결과가 없습니다<div class="spotlight-empty__sub">글 제목·본문, 거래 메모·카테고리, 명령어로 검색하세요</div></div>`;
+        body.innerHTML = `<div class="spotlight-empty">"${_escSpotHtml(q)}" 와 일치하는 결과가 없습니다<div class="spotlight-empty__sub">글 제목·본문, 거래 메모·카테고리, 명령어로 검색하세요</div></div>`;
         _spotlightActive = -1;
         return;
       }
@@ -8222,13 +8232,13 @@
               excerpt = `<div class="spotlight-item__excerpt">${_highlight(raw, ql)}</div>`;
             }
           }
-          metaHtml = `<div class="spotlight-item__meta">${item.categoryLabel}</div>${excerpt}`;
+          metaHtml = `<div class="spotlight-item__meta">${_escSpotHtml(item.categoryLabel)}</div>${excerpt}`;
         }
         else if (item.kind === 'expense') {
           const [m, d] = (item.date || '').split('-');
-          metaHtml = `<div class="spotlight-item__meta">${item.category} · ${m}월 ${parseInt(d,10)}일</div>`;
+          metaHtml = `<div class="spotlight-item__meta">${_escSpotHtml(item.category)} · ${_escSpotHtml(m)}월 ${parseInt(d,10)}일</div>`;
           amountHtml = `<span class="spotlight-item__amount">${formatAmount(item.amount)}</span>`;
-        } else if (item.kind === 'action') metaHtml = `<div class="spotlight-item__meta">${item.meta}</div>`;
+        } else if (item.kind === 'action') metaHtml = `<div class="spotlight-item__meta">${_escSpotHtml(item.meta)}</div>`;
         return `
           <div class="spotlight-item" data-idx="${i}" onclick="_spotlightClick(${i})">
             ${_spotlightIcon(item.kind)}

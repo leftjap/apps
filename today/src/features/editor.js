@@ -395,6 +395,16 @@ function setupDelegatedClicks() {
       return;
     }
   });
+  // 체크리스트 체크 상태를 checked HTML 속성으로 동기화해 innerHTML 저장에 반영 (B3).
+  document.addEventListener('change', (e) => {
+    const cb = e.target;
+    if (!cb || cb.tagName !== 'INPUT' || cb.type !== 'checkbox') return;
+    const body = cb.closest?.(EDITOR_BODY_SELECTOR);
+    if (!body) return;
+    if (cb.checked) cb.setAttribute('checked', '');
+    else cb.removeAttribute('checked');
+    body.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 }
 
 let _editorMounted = false;

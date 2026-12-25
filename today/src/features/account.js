@@ -382,12 +382,19 @@ export function confirmModal(opts = {}, doc = (typeof document !== 'undefined' ?
       setTimeout(() => {
         if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
       }, REMOVE_DELAY);
-      doc.removeEventListener('keydown', onKey);
+      doc.removeEventListener('keydown', onKey, true);
       resolve(value);
     }
     function onKey(e) {
-      if (e.key === 'Escape') close(false);
-      else if (e.key === 'Enter') close(true);
+      if (e.key === 'Escape') {
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        close(false);
+      } else if (e.key === 'Enter') {
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        close(true);
+      }
     }
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) {
@@ -402,7 +409,7 @@ export function confirmModal(opts = {}, doc = (typeof document !== 'undefined' ?
       const cancel = e.target.closest?.('[data-confirm-cancel]');
       if (cancel) close(false);
     });
-    doc.addEventListener('keydown', onKey);
+    doc.addEventListener('keydown', onKey, true);
     // 자동 focus — confirm 버튼
     const confirmBtn = overlay.querySelector('[data-confirm-ok]');
     if (confirmBtn && typeof confirmBtn.focus === 'function') {

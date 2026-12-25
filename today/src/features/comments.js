@@ -403,6 +403,14 @@ async function submitComposer(input) {
     }
   } catch (err) {
     console.warn('[comments] createComment 실패:', err?.message || err);
+    // 실패 시 입력창이 비어 있고 같은 글이 열려 있으면 원문 복원 + 안내 (B13).
+    const curArticle = document.querySelector('#mainView article.doc');
+    if (input.value === '' && curArticle?.dataset?.entryId === entryId) {
+      input.value = body;
+    }
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert('댓글을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    }
   } finally {
     _composerSubmitting = false;
   }
@@ -697,11 +705,8 @@ export async function handleRealtimeCommentChange(payload, doc = (typeof documen
   // INSERT / UPDATE (살아있는 row)
   if (!newRow) return { applied: false, reason: 'no_new_row' };
   if (newRow.entry_id !== entryId) return { applied: false, reason: 'entry_mismatch' };
-  // Wave 11.6.10 — self-author skip (자기 댓글은 client 가 즉시 UI append 하므로 echo 불필요).
-  if (_currentUser?.id && newRow.author_id === _currentUser.id) {
-    return { applied: true, reason: 'self_author_dedup', id };
-  }
-  // Wave 11.6.8a — pending Set dedup (즉시 UI append 한 id 의 echo skip)
+  // 다른 기기에서 내가 쓴 댓글도 실시간 반영되도록 self-author skip 제거 (B12).
+  // 이 기기에서 방금 쓴 댓글은 _pendingCommentIds 와 DOM data-comment-id 로 중복 차단.
   if (_pendingCommentIds.has(id)) return { applied: true, reason: 'pending_dedup', id };
   // DOM dedup
   if (list.querySelector?.(`[data-comment-id="${id}"]`)) return { applied: true, reason: 'dedup', id };

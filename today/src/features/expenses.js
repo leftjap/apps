@@ -453,7 +453,7 @@ export function patchFeedMiniStats(rows, month = null, doc = document) {
       : brands;
     brandRows.innerHTML = all.slice(0, 5).map((b) => {
       const meta = [b.cat ? toCategoryLabel(b.cat) : '', b.count ? `${b.count}건` : ''].filter(Boolean).join(' · ');
-      return `<div class="exp-brand-row" onclick="openMerchantDetail('${escapeAttr(b.name)}', event)"><span class="exp-brand-row__num">${b.rank}</span><div class="exp-brand-row__body"><span class="exp-brand-row__name">${escapeHtml(b.name)}</span><span class="exp-brand-row__meta">${escapeHtml(meta)}</span></div><span class="exp-brand-row__amt">${(b.amount || 0).toLocaleString('ko-KR')} 원</span></div>`;
+      return `<div class="exp-brand-row" onclick="openMerchantDetail('${escapeJsAttr(b.name)}', event)"><span class="exp-brand-row__num">${b.rank}</span><div class="exp-brand-row__body"><span class="exp-brand-row__name">${escapeHtml(b.name)}</span><span class="exp-brand-row__meta">${escapeHtml(meta)}</span></div><span class="exp-brand-row__amt">${(b.amount || 0).toLocaleString('ko-KR')} 원</span></div>`;
     }).join('');
   }
   return true;
@@ -466,6 +466,11 @@ export function patchFeedMiniStats(rows, month = null, doc = document) {
 /** onclick 속성에 들어갈 가맹점 이름 — 작은따옴표/백슬래시 escape (가맹점명 한국어 안전). */
 export function escapeAttr(s) {
   return String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+/** HTML 큰따옴표 속성 안의 JS 작은따옴표 문자열용 안전 이스케이프 (따옴표·HTML·줄바꿈 모두 차단). */
+function escapeJsAttr(s) {
+  return escapeHtml(escapeAttr(String(s ?? '').replace(/\r?\n/g, ' ')));
 }
 
 /** 랭킹 카드 카테고리 칩(32px 원) 라벨 — 4글자+ 는 중간에서 <br> 로 균형 줄바꿈
@@ -510,7 +515,7 @@ export function patchRankSectionFromRows(rows, doc = document, month = null) {
   // 2~N위 — 번호 + 이름 + 카테고리(약하게) + 금액 행 (시안 §6, 그리드 카드 대체)
   const rankRows = section.querySelector('.exp-rank-rows');
   if (rankRows) {
-    rankRows.innerHTML = brands.slice(0, 6).map((b) => `<div class="exp-rank-row" onclick="openMerchantDetail('${escapeAttr(b.name)}', event)"><span class="exp-rank-row__num">${b.rank}</span><div class="exp-rank-row__body"><span class="exp-rank-row__name">${escapeHtml(b.name)}</span><span class="exp-rank-row__cat">${escapeHtml(toCategoryLabel(b.cat))}</span></div><span class="exp-rank-row__amt">${formatManwon(b.amount)}</span></div>`).join('');
+    rankRows.innerHTML = brands.slice(0, 6).map((b) => `<div class="exp-rank-row" onclick="openMerchantDetail('${escapeJsAttr(b.name)}', event)"><span class="exp-rank-row__num">${b.rank}</span><div class="exp-rank-row__body"><span class="exp-rank-row__name">${escapeHtml(b.name)}</span><span class="exp-rank-row__cat">${escapeHtml(toCategoryLabel(b.cat))}</span></div><span class="exp-rank-row__amt">${formatManwon(b.amount)}</span></div>`).join('');
   }
   return true;
 }
@@ -779,7 +784,7 @@ export async function patchCumulativeFromHistory(year, month, doc = document) {
   if (rankWrap) {
     const sorted = [...groups.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
     const subEl = rankWrap.querySelector('.exp-headline-sub');
-    const rowsHtml = sorted.map(([name, amount], idx) => `<div class="exp-cumulative-rank__row" onclick="openMerchantDetail('${escapeAttr(name)}', event)"><span class="exp-cumulative-rank__num">${idx + 1}</span><span class="exp-cumulative-rank__chip">${escapeHtml(name.slice(0, 1))}</span><span class="exp-cumulative-rank__name">${escapeHtml(name)}</span><span class="exp-cumulative-rank__amt">${formatManwon(amount)}</span></div>`).join('');
+    const rowsHtml = sorted.map(([name, amount], idx) => `<div class="exp-cumulative-rank__row" onclick="openMerchantDetail('${escapeJsAttr(name)}', event)"><span class="exp-cumulative-rank__num">${idx + 1}</span><span class="exp-cumulative-rank__chip">${escapeHtml(name.slice(0, 1))}</span><span class="exp-cumulative-rank__name">${escapeHtml(name)}</span><span class="exp-cumulative-rank__amt">${formatManwon(amount)}</span></div>`).join('');
     rankWrap.innerHTML = '';
     if (subEl) rankWrap.appendChild(subEl);
     else {
@@ -810,7 +815,7 @@ export async function patchCumulativeFromHistory(year, month, doc = document) {
       const pct = max > 0 ? Math.round((it.amount / max) * 100) : 0;
       const amountText = Math.round(it.amount / 10000) + '만';
       const isTop = idx === 0;
-      return `<div class="exp-cat-row${isTop ? ' is-top' : ''}" data-cat="${escapeAttr(it.key)}" onclick="openCategoryDetail('${escapeAttr(it.key)}', event)"><span class="exp-cat-row__label">${escapeHtml(it.key)}</span><div class="exp-cat-row__track"><div class="exp-cat-row__fill" style="width:${pct}%;"></div></div><span class="exp-cat-row__amt">${amountText}</span></div>`;
+      return `<div class="exp-cat-row${isTop ? ' is-top' : ''}" data-cat="${escapeHtml(it.key)}" onclick="openCategoryDetail('${escapeJsAttr(it.key)}', event)"><span class="exp-cat-row__label">${escapeHtml(it.key)}</span><div class="exp-cat-row__track"><div class="exp-cat-row__fill" style="width:${pct}%;"></div></div><span class="exp-cat-row__amt">${amountText}</span></div>`;
     }).join('');
     let catMoreHtml = '';
     if (hiddenCount > 0) {
@@ -1062,7 +1067,7 @@ export function rebuildExpModalCatGrid(doc = (typeof document !== 'undefined' ? 
   const TOP_N = 4;
   const html = list.map((c, i) => {
     const rankClass = i < TOP_N ? ' exp-cat-cell--rank-top' : '';
-    return `<button type="button" class="exp-cat-cell${rankClass}" data-cat="${escapeAttr(c.id)}" onclick="window.selectExpModalCat &amp;&amp; window.selectExpModalCat('${escapeAttr(c.id)}', this)">${escapeHtml(c.name)}</button>`;
+    return `<button type="button" class="exp-cat-cell${rankClass}" data-cat="${escapeHtml(c.id)}" onclick="window.selectExpModalCat &amp;&amp; window.selectExpModalCat('${escapeJsAttr(c.id)}', this)">${escapeHtml(c.name)}</button>`;
   }).join('');
   grid.innerHTML = html;
   if (grid.setAttribute) grid.setAttribute('data-expanded', 'false');
@@ -1146,10 +1151,37 @@ export function patchPasteExpenseSMSHandler({
     if (!raw) raw = win.prompt('카드사 문자를 붙여넣으세요', '') || '';
     if (!raw.trim()) return;
     const parsed = parseCardSms(raw);
-    if (!parsed) return;
+    if (!parsed) {
+      win.alert?.('결제 문자로 인식할 수 있는 내용이 아닙니다. 카드 승인 문자 전체를 붙여넣어 주세요.');
+      return;
+    }
     if (parsed.kind === 'cancellation') {
       win.alert?.('취소 문자는 기존 결제와 대조가 필요해 새 지출로 입력하지 않았어요. 기존 결제 내역을 확인해 주세요.');
       return;
+    }
+    // 문자 안 거래 일시(MM/DD HH:MM 또는 YYYY-MM-DD HH:MM)가 있으면 폼 일시에도 반영 (C4).
+    const fullDt = raw.match(/\b(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
+    const shortDt = !fullDt && raw.match(/\b(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
+    if (fullDt || shortDt) {
+      const now = new Date();
+      let y = fullDt ? Number(fullDt[1]) : now.getFullYear();
+      const mo = Number(fullDt ? fullDt[2] : shortDt[1]);
+      const da = Number(fullDt ? fullDt[3] : shortDt[2]);
+      const hh = Number((fullDt ? fullDt[4] : shortDt[3]) ?? 0);
+      const mi = Number((fullDt ? fullDt[5] : shortDt[4]) ?? 0);
+      if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31 && hh < 24 && mi < 60) {
+        let candidate = new Date(y, mo - 1, da, hh, mi);
+        if (!fullDt && candidate.getTime() > now.getTime() + 36 * 3600000) {
+          y -= 1;
+          candidate = new Date(y, mo - 1, da, hh, mi);
+        }
+        const dtInput = doc.getElementById('expModalDatetime');
+        if (dtInput) dtInput.value = isoToDatetimeLocal(candidate.toISOString());
+        const dtText = doc.getElementById('expModalDtText');
+        if (dtText) {
+          dtText.textContent = `${mo}월 ${da}일 ${String(hh).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
+        }
+      }
     }
     if (parsed.amount_krw != null) {
       const a = doc.getElementById('expModalAmount');
@@ -1199,7 +1231,8 @@ export function __resetPasteSmsPatchState() { _pasteSmsPatched = false; }
 export function populateExpenseForm(row, doc = document) {
   if (!row) return false;
   const set = (id, v) => { const el = doc.getElementById(id); if (el) el.value = v; };
-  set('expModalAmount', (row.amount_krw || 0).toLocaleString('ko-KR'));
+  // null 금액(검토 대기 행)은 0 대신 빈칸으로 표시해 사용자가 직접 입력 가능하게 (C8).
+  set('expModalAmount', row.amount_krw == null ? '' : row.amount_krw.toLocaleString('ko-KR'));
   set('expModalDatetime', isoToDatetimeLocal(row.spent_at));
   set('expModalMerchant', row.merchant || row.brand || '');
   set('expModalCard', row.card || '');
@@ -1240,40 +1273,58 @@ export function validateExpenseForm(data) {
   return missing;
 }
 
-/** 모달 저장 — new = createExpenseWithAutoMatch / edit = updateExpense (수정 가능 필드만). */
+/** 검토 필요 행(null 금액 또는 review_reason 존재)인지 판별 (C8). */
+function isReviewExpenseRow(row) {
+  return Boolean(row && (row.amount_krw == null || row.meta?.review_reason));
+}
+
+/** 모달 저장 — new = createExpenseWithAutoMatch / edit = updateExpense (검토 필요 행은 금액·일시·가맹점 수정 허용). */
 export async function saveExpenseFromForm(opts = {}, doc = document) {
   if (!_currentUser?.id) return { ok: false, reason: 'no_user' };
   const data = extractExpenseFromForm(doc);
   const mode = opts.mode || 'new';
   const editId = opts.editId || null;
   try {
+    let existing = null;
+    if (mode === 'edit' && editId) existing = await Queries.getExpense(editId);
+    const editableFinancial = isReviewExpenseRow(existing);
     let validationData = data;
     if (mode === 'edit' && editId && data.amount_krw < 0) {
-      const existing = await Queries.getExpense(editId);
-      // Only a persisted, reconciled cancellation can expose a negative amount.
-      // Its financial fields remain immutable; edits below touch metadata only.
-      if (existing?.owner_id === _currentUser.id && !existing.deleted_at &&
-          existing.source === 'sms' && existing.meta?.sms_kind === 'cancellation' &&
-          existing.meta?.cancelled_expense_id && existing.amount_krw === data.amount_krw) {
-        validationData = { ...data, amount_krw: -existing.amount_krw };
+      const isReconciledCancel = existing?.owner_id === _currentUser.id && !existing.deleted_at
+        && existing.source === 'sms' && existing.meta?.sms_kind === 'cancellation'
+        && existing.meta?.cancelled_expense_id && existing.amount_krw === data.amount_krw;
+      const isReviewCancel = editableFinancial && (
+        existing?.meta?.sms_kind === 'cancellation'
+        || /cancellation|refund/i.test(String(existing?.meta?.review_reason || ''))
+      );
+      if (isReconciledCancel || isReviewCancel) {
+        validationData = { ...data, amount_krw: -data.amount_krw };
       }
     }
     const missing = validateExpenseForm(validationData);
     if (missing.length) return { ok: false, reason: 'validation', missing };
     if (mode === 'edit' && editId) {
-      // 수정 모드: category / memo / merchant_url / card 변경 가능. amount/datetime/merchant 만 readonly.
-      const row = await Queries.updateExpense(editId, {
+      const patch = {
         category: data.category,
         memo: data.memo,
         merchant_url: data.merchant_url,
         card: data.card,
-      });
-      // 학습: 사용자가 카테고리 수동 변경 시 user-scope 룰 upsert →
-      //       이후 같은 가맹점 SMS 가 들어오면 동일 카테고리 자동 적용
+      };
+      // 검토 필요 행(null 금액 / review_reason)은 금액·일시·가맹점 보완 입력 허용 (C8).
+      if (editableFinancial) {
+        patch.amount_krw = data.amount_krw;
+        patch.spent_at = data.spent_at;
+        patch.merchant = data.merchant;
+      }
+      const row = await Queries.updateExpense(editId, patch);
+      // 학습: 실제로 카테고리가 바뀐 경우에만 정제된 가맹점명으로 user-scope 룰 upsert (C6).
       try {
-        if (data.category && row?.merchant_raw && _currentUser?.id) {
+        const categoryChanged = !existing || existing.category !== data.category;
+        const rawPattern = row?.merchant_raw || row?.merchant;
+        const cleanedPattern = rawPattern ? (Classifier.cleanMerchantName?.(rawPattern) || rawPattern) : null;
+        if (categoryChanged && data.category && cleanedPattern && _currentUser?.id) {
           await Queries.upsertUserMerchantRule(
-            row.merchant_raw,
+            cleanedPattern,
             { brand: row.brand ?? null, category: data.category },
             _currentUser.id,
           );
@@ -1339,8 +1390,15 @@ function callMocksClose(doc = document) {
   }
 }
 
-/** 카테고리 view 재패치 — save/delete 후 헤드라인/캘린더/타임라인/Recents 갱신. */
-async function refreshExpenseView() {
+/** 현재 보고 있는 월(_activeMonthKey)을 유지하며 재패치 — 과거 월 수정 후 이번 달로 점프 방지 (C5). */
+export async function refreshExpenseView(doc = (typeof document !== 'undefined' ? document : null)) {
+  if (!doc) return;
+  if (getCurrentKind(doc) !== 'expense') return;
+  const m = typeof _activeMonthKey === 'string' && _activeMonthKey.match(/^(\d{4})-(\d{2})$/);
+  if (m) {
+    await loadAndRenderMonth(Number(m[1]), Number(m[2]), doc);
+    return;
+  }
   await handleCategoryActive('expense');
 }
 
@@ -1382,16 +1440,17 @@ export function patchExpenseModalHandlers() {
     // 2) 폼 채우기
     populateExpenseForm(row);
     // 3) 제목 / 휴지통 / read-only / overlay open
+    const needsReview = isReviewExpenseRow(row);
     const title = document.getElementById('expModalTitle');
-    if (title) title.textContent = '거래 수정';   // 시안 §7
+    if (title) title.textContent = needsReview ? '거래 확인 · 수정' : '거래 수정';
     const dBtn = document.getElementById('expModalDeleteBtn');
     if (dBtn) dBtn.style.display = '';
     const modalEl = document.querySelector('#expModalOverlay .exp-modal');
     if (modalEl) modalEl.setAttribute('data-mode', 'edit');   // 붙여넣기 CTA 숨김 (신규만, §7)
-    // read-only 정책: category·card 는 변경 가능 (사용자 정정 허용). amount/datetime/merchant 만 readonly.
+    // 일반 SMS 거래는 증빙 보호를 위해 금액/일시/가맹점 잠금, 검토 필요 행(null 금액/review_reason)은 해제 (C8).
     ['amount', 'datetime', 'merchant'].forEach((name) => {
       const f = document.querySelector(`#expModalOverlay .exp-field[data-field="${name}"]`);
-      if (f) f.classList.add('is-readonly');
+      if (f) f.classList.toggle('is-readonly', !needsReview);
     });
     const overlay = document.getElementById('expModalOverlay');
     if (overlay) {
@@ -1410,6 +1469,8 @@ export function patchExpenseModalHandlers() {
         if (typeof window.alert === 'function') {
           window.alert(`${labels[first] || first}을(를) 입력해주세요.`);
         }
+      } else if (typeof window.alert === 'function') {
+        window.alert('지출을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');
       }
       return result;
     }
@@ -1418,11 +1479,29 @@ export function patchExpenseModalHandlers() {
     return result;
   };
 
-  // deleteExpenseFromModal — Dexie softDelete
+  // deleteExpenseFromModal — 확인 후 Dexie softDelete (C3/C4)
   window.deleteExpenseFromModal = async function patchedDelete() {
     if (!_spaModalEditId) return { ok: false, reason: 'no_id' };
+    let ok = true;
+    if (typeof window.todayAccount?.confirmModal === 'function') {
+      ok = await window.todayAccount.confirmModal({
+        title: '거래 삭제',
+        message: '이 지출 내역을 삭제할까요?',
+        confirmLabel: '삭제',
+        cancelLabel: '취소',
+        danger: true,
+      });
+    } else if (typeof window.confirm === 'function') {
+      ok = window.confirm('이 지출 내역을 삭제할까요?');
+    }
+    if (!ok) return { ok: false, reason: 'cancelled' };
     const result = await deleteExpenseFromForm(_spaModalEditId);
-    if (!result.ok) return result;
+    if (!result.ok) {
+      if (typeof window.alert === 'function') {
+        window.alert('지출을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      }
+      return result;
+    }
     callMocksClose();
     await refreshExpenseView();
     return result;
@@ -1703,8 +1782,9 @@ export async function fetchCategoryExpenses(category, opts = {}) {
   let rows = [];
   try {
     if (scope === 'year') {
-      const from = `${year}-01-01T00:00:00.000Z`;
-      const to = `${year}-12-31T23:59:59.999Z`;
+      const KST_MS = 9 * 60 * 60 * 1000;
+      const from = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0) - KST_MS).toISOString();
+      const to = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0, 0) - KST_MS - 1).toISOString();
       rows = await Queries.listExpensesByRange(from, to);
     } else {
       rows = await Queries.listExpensesByMonth(year, month);
@@ -1804,8 +1884,9 @@ export async function fetchBrandExpenses(brand, opts = {}) {
   let rows = [];
   try {
     if (scope === 'year') {
-      const from = `${year}-01-01T00:00:00.000Z`;
-      const to = `${year}-12-31T23:59:59.999Z`;
+      const KST_MS = 9 * 60 * 60 * 1000;
+      const from = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0) - KST_MS).toISOString();
+      const to = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0, 0) - KST_MS - 1).toISOString();
       rows = await Queries.listExpensesByRange(from, to);
     } else {
       rows = await Queries.listExpensesByMonth(year, month);
@@ -1872,7 +1953,10 @@ export function patchOpenMerchantDetailHandler({
   _merchantDetailPatched = true;
   win.openMerchantDetail = function patchedOpenMerchantDetail(brand, event) {
     if (event?.stopPropagation) event.stopPropagation();
-    openBrandDetailPopup(brand, { scope: 'year' }, doc).catch((e) =>
+    const viewedYear = typeof _activeMonthKey === 'string' && /^\d{4}-\d{2}$/.test(_activeMonthKey)
+      ? Number(_activeMonthKey.slice(0, 4))
+      : undefined;
+    openBrandDetailPopup(brand, { scope: 'year', ...(viewedYear ? { year: viewedYear } : {}) }, doc).catch((e) =>
       console.warn('[expenses] openBrandDetailPopup 실패:', e?.message || e),
     );
   };
@@ -1891,9 +1975,10 @@ export function patchOpenCategoryDetailHandler({
   _categoryDetailPatched = true;
   win.openCategoryDetail = function patchedOpenCategoryDetail(cat, event) {
     if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
-    // 2026-05-12: 누적 위젯 (.exp-cat-row, year-to-date) 클릭 케이스. scope='year' 로
-    // 모달이 2026년 전체 결제를 노출 (이전엔 현재 월만 → 사용자 인지 불일치).
-    openCategoryDetailPopup(cat, { scope: 'year' }, doc).catch((e) =>
+    const viewedYear = typeof _activeMonthKey === 'string' && /^\d{4}-\d{2}$/.test(_activeMonthKey)
+      ? Number(_activeMonthKey.slice(0, 4))
+      : undefined;
+    openCategoryDetailPopup(cat, { scope: 'year', ...(viewedYear ? { year: viewedYear } : {}) }, doc).catch((e) =>
       console.warn('[expenses] openCategoryDetailPopup 실패:', e?.message || e),
     );
   };
@@ -1944,7 +2029,7 @@ export async function handleRealtimeExpenseChange(payload, doc = document) {
   }
   try { await refreshSidebarExpenseTotal(doc); } catch (_) {}
   if (getCurrentKind(doc) === 'expense') {
-    await handleCategoryActive('expense');
+    await refreshExpenseView(doc);
     return { applied: true, reason: 'rerendered' };
   }
   return { applied: true, reason: 'sidebar_only' };
@@ -2110,6 +2195,7 @@ export const Expenses = {
   clearExpensesFixture,
   rebuildCalendarGrid,
   loadAndRenderMonth,
+  refreshExpenseView,
   patchMonthlyTrendChart,
   patchCumulativeFromHistory,
   toCategoryLabel,

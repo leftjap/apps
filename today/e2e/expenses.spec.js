@@ -316,12 +316,13 @@ test.describe('Wave 11.6.3 expenses', () => {
       `;
       document.body.appendChild(root);
       // 4 가맹점 — 쿠팡 (다중 거래 합산 1위), 파인만컴, 주식회사우아, 양화정
+      // category 는 DB 와 같은 영문 id — 화면에는 한글 라벨로 나온다 (목록에 없는 값은 '기타')
       const rows = [
-        { amount_krw: 1000000, brand: '쿠팡', category: '온라인쇼핑' },
-        { amount_krw: 550000, brand: '쿠팡', category: '온라인쇼핑' },
-        { amount_krw: 300000, brand: '파인만컴', category: '외식' },
-        { amount_krw: 90000, brand: '주식회사우아', category: '배달' },
-        { amount_krw: 60000, brand: '양화정', category: '외식' },
+        { amount_krw: 1000000, brand: '쿠팡', category: 'online' },
+        { amount_krw: 550000, brand: '쿠팡', category: 'online' },
+        { amount_krw: 300000, brand: '파인만컴', category: 'dining' },
+        { amount_krw: 90000, brand: '주식회사우아', category: 'delivery' },
+        { amount_krw: 60000, brand: '양화정', category: 'dining' },
       ];
       const ok = window.todayExpenses.patchRankSectionFromRows(rows);
       const rank1 = root.querySelector('.exp-rank-1');
@@ -569,7 +570,7 @@ test.describe('별 wave C — openExpSearch Dexie wiring', () => {
 // ─────────────────────────────────────────────────────────────────────────
 // patchCumulativeFromHistory — 카테고리 treemap 실 데이터 patch (2026-05-12).
 // fixture 의 `cumulativeCategories` (주거 130만 등) 가 사용자에게 노출되던 회귀 방지.
-// 검증: collapsed (5 rows) / expanded (>5 rows) / 동일 카테고리 합산 / null → 미분류 / 빈 데이터 fixture 유지.
+// 검증: collapsed (5 rows) / expanded (>5 rows) / 동일 카테고리 합산 / null → 기타 / 빈 데이터 fixture 유지.
 // ─────────────────────────────────────────────────────────────────────────
 test.describe('patchCumulativeFromHistory — 카테고리 treemap (2026-05-12)', () => {
   /** mock listExpensesByMonth 헬퍼 — patch 호출 전/후 원복. */
@@ -645,8 +646,10 @@ test.describe('patchCumulativeFromHistory — 카테고리 treemap (2026-05-12)'
     expect(result.labels).toEqual(['구독', '문화', '배달', '외식', '편의점']);
     expect(result.moreText).toBe('+ 1개 더 보기');
     // 2026-05-12 — year-to-date 로 변경. month=5 면 1~5월 합산 (사용자 인지 정렬).
-    expect(result.headSub).toBe('2026년 누적');
+    // 기간은 헤드라인이 말하고 부제는 비운다.
+    expect(result.headTitle).toContain('2026년 5월');
     expect(result.headTitle).toContain('45만원');
+    expect(result.headSub).toBe('');
   });
 
   test('fixture 10 rows (expanded) — DOM 추론으로 isExpanded=true → 전체 노출 + 접기 버튼', async ({ page }) => {
@@ -707,7 +710,7 @@ test.describe('patchCumulativeFromHistory — 카테고리 treemap (2026-05-12)'
     expect(result.labels[0]).toBe('외식'); // 최고 금액 1위 (100000)
   });
 
-  test('동일 카테고리 합산 + null → 미분류', async ({ page }) => {
+  test('동일 카테고리 합산 + null → 기타', async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('#today-login-card');
     const result = await withMockedQueries(
@@ -752,8 +755,8 @@ test.describe('patchCumulativeFromHistory — 카테고리 treemap (2026-05-12)'
         return data;
       },
     );
-    // dining 3건 합산 = 60,000 → 6만 / null+undefined → 미분류 10,000 → 1만
-    expect(result.labels).toEqual(['외식', '미분류']);
+    // dining 3건 합산 = 60,000 → 6만 / null+undefined → 기타 10,000 → 1만
+    expect(result.labels).toEqual(['외식', '기타']);
     expect(result.amounts).toEqual(['6만', '1만']);
     expect(result.headTitle).toContain('7만원');
   });

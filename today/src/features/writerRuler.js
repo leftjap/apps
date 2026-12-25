@@ -27,12 +27,9 @@ const AHEAD_PAD = 48; // 다음 목표 점선 아래 여유(px)
 // 순수 계산 (단위 테스트 대상)
 // ───────────────────────────────────────────────────────────────────────────
 
-/** DOM 글자 하나가 charCount(innerHTML) 에서 몇 글자로 세어지는지. */
+/** DOM 글자 하나가 charCount(html) 에서 몇 글자로 세어지는지 (공백·nbsp=0, 그 외=1). */
 export function charWeight(ch) {
-  if (ch === ' ') return 6; // &nbsp;
   if (/\s/.test(ch)) return 0;
-  if (ch === '&') return 5;      // &amp;
-  if (ch === '<' || ch === '>') return 4; // &lt; &gt;
   return 1;
 }
 

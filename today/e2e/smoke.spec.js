@@ -31,8 +31,10 @@ test.describe('Wave 11.2 smoke — static assets', () => {
     const m = await res.json();
     expect(m.name).toBe('Today');
     expect(m.display).toBe('standalone');
-    expect(m.scope).toBe('/');
-    expect(m.start_url).toBe('/');
+    // 상대경로여야 한다 — '/' 로 두면 배포 서브경로(/apps/today/)에서 홈 화면 앱이 404 로 열린다 (2170df60)
+    expect(m.scope).toBe('./');
+    expect(m.start_url).toBe('./');
+    expect(m.icons.filter((i) => i.src.startsWith('/'))).toEqual([]);
     expect(m.lang).toBe('ko');
     expect(m.theme_color).toBeTruthy();
     expect(m.background_color).toBeTruthy();

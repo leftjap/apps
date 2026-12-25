@@ -81,12 +81,12 @@ test.describe('Wave 11.5.2b autosave', () => {
   test('renderRecentsFromRows — fake #recentsList 패치 + XSS escape', async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('#today-login-card');
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
       document.querySelector('#recentsList')?.remove();
       const list = document.createElement('div');
       list.id = 'recentsList';
       document.body.appendChild(list);
-      const ok = window.todayEntries.renderRecentsFromRows('navi', [
+      const ok = await window.todayEntries.renderRecentsFromRows('navi', [
         { id: 'abc-1', title: '<script>alert(1)</script>' },
         { id: 'abc-2', title: '두 번째' },
       ]);
@@ -105,13 +105,13 @@ test.describe('Wave 11.5.2b autosave', () => {
   test('renderRecentsFromRows — rows=0 → no-op (mocks fixture 보존)', async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('#today-login-card');
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
       document.querySelector('#recentsList')?.remove();
       const list = document.createElement('div');
       list.id = 'recentsList';
       list.innerHTML = '<div class="sb__item--recent">기존 fixture</div>';
       document.body.appendChild(list);
-      const ok = window.todayEntries.renderRecentsFromRows('navi', []);
+      const ok = await window.todayEntries.renderRecentsFromRows('navi', []);
       const html = list.innerHTML;
       list.remove();
       return { ok, html };
@@ -364,25 +364,31 @@ test.describe('Wave 11.5.2b autosave', () => {
 // ───────────────────────────────────────────────────────────────────────────
 
 test.describe('Wave 11.7.3 recents share 라벨', () => {
-  test('renderRecentsFromRows — soyoun_navi kind row 에 \'소연\' 라벨 추가', async ({ page }) => {
+  test('renderRecentsFromRows — 파트너 글(owner_id 가 다른 글)에만 공유자 아바타', async ({ page }) => {
     await page.goto('/');
     await page.waitForSelector('#today-login-card');
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
+      const GIO = '7bae5645-61c6-4476-9ff2-4c30a72812ff';
+      const SOYOUN = 'aeafd9a7-4094-4e7c-a621-188d6b2e336d';
       document.querySelector('#recentsList')?.remove();
       const list = document.createElement('div');
       list.id = 'recentsList';
       document.body.appendChild(list);
+      // 라벨은 kind 가 아니라 로그인 사용자와 owner_id 비교로 정한다 (2026-05-05) — 지오로 마운트
+      window.todayEntries.mountEntriesView({ id: GIO });
       const rows = [
-        { id: 'r-mine', kind: 'navi', title: '내 글' },
-        { id: 'r-partner', kind: 'soyoun_navi', title: '소연 글' },
+        { id: 'r-mine', kind: 'navi', owner_id: GIO, title: '내 글' },
+        { id: 'r-partner', kind: 'soyoun_navi', owner_id: SOYOUN, title: '소연 글' },
       ];
-      const ok = window.todayEntries.renderRecentsFromRows('navi', rows);
+      const ok = await window.todayEntries.renderRecentsFromRows('navi', rows);
       const items = [...list.querySelectorAll('.sb__item--recent')];
       const result = items.map((it) => ({
         id: it.getAttribute('data-doc-id'),
-        title: it.textContent.replace('소연', '').trim(),
-        hasLabel: !!it.querySelector('.rc-sub .sh'),
-        labelText: it.querySelector('.rc-sub .sh')?.textContent || '',
+        title: it.querySelector('.rc-title')?.textContent,
+        // 제목 줄 오른쪽 15px 원형 아바타 — 이니셜 + title 풀네임 (시안 06)
+        hasLabel: !!it.querySelector('.sh'),
+        labelText: it.querySelector('.rc-main .sh')?.textContent || '',
+        labelTitle: it.querySelector('.rc-main .sh')?.getAttribute('title') || '',
       }));
       list.remove();
       return { ok, items: result };
@@ -393,6 +399,7 @@ test.describe('Wave 11.7.3 recents share 라벨', () => {
     expect(result.items[0].hasLabel).toBe(false);
     expect(result.items[1].id).toBe('r-partner');
     expect(result.items[1].hasLabel).toBe(true);
-    expect(result.items[1].labelText).toBe('소연');
+    expect(result.items[1].labelText).toBe('소');
+    expect(result.items[1].labelTitle).toBe('소연');
   });
 });

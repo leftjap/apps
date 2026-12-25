@@ -16,7 +16,8 @@
  *  - 새 글 / 거래 추가 직후 spotlight 열면 stale 가능 (open 시 refresh 호출 권장)
  */
 import { Queries } from '../db/queries.js';
-import { renderDocFromRow } from './entries.js';
+import { openEntryByRow, renderDocFromRow } from './entries.js';
+import { htmlToText } from './entryVolume.js';
 
 let _currentUser = null;
 let _cachedDocs = [];
@@ -39,7 +40,7 @@ const KIND_TO_CATEGORY_KEY = Object.freeze({
   memo: 'memo',
 });
 
-/** Dexie entry → mocks spotlight doc 형식. */
+/** Dexie entry → mocks spotlight doc 형식. 본문은 HTML 태그 제거·엔티티 디코딩된 평문 (B4). */
 export function entryToSpotlightDoc(row) {
   const kind = row?.kind || 'navi';
   return {
@@ -48,7 +49,7 @@ export function entryToSpotlightDoc(row) {
     categoryLabel: KIND_TO_LABEL[kind] || '오늘의 네비',
     id: row?.id || '',
     title: row?.title || '(제목 없음)',
-    body: row?.content || '',
+    body: htmlToText(row?.content),
   };
 }
 
@@ -134,22 +135,20 @@ export function patchOpenItemHandler({
       // action / expense 분기는 mocks 원본 그대로 (closeSpotlight + 모달 등)
       return orig.call(this, item);
     }
-    // doc 분기 — 카테고리 활성화 + 특정 entry 렌더
+    // doc 분기 — 고정 80/200ms 타이머 대신 openEntryByRow 로 즉시 카테고리 전환 + 대상 글 렌더 (B4).
     if (typeof win.closeSpotlight === 'function') win.closeSpotlight();
-    setTimeout(() => {
-      if (typeof win._spotlightGoCategory === 'function') {
-        win._spotlightGoCategory(item.categoryKey || 'navi');
-      }
-    }, 80);
-    setTimeout(async () => {
-      if (!item.id) return;
-      try {
-        const row = await Queries.getEntry(item.id);
-        if (row && doc) renderDocFromRow(row, doc);
-      } catch (e) {
+    if (!item.id) return;
+    Promise.resolve(Queries.getEntry(item.id))
+      .then((row) => {
+        if (row && doc) {
+          if (!openEntryByRow(row, doc)) renderDocFromRow(row, doc);
+        } else if (typeof win._spotlightGoCategory === 'function') {
+          win._spotlightGoCategory(item.categoryKey || 'navi');
+        }
+      })
+      .catch((e) => {
         console.warn('[spotlight] getEntry 실패:', e?.message || e);
-      }
-    }, 200);
+      });
   };
 }
 

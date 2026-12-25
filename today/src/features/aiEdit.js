@@ -332,6 +332,7 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
       const content = { content: state.body.innerHTML };
       if (state.addedChars < 0) await Queries.removeEntryAiChars(state.entryId, -state.addedChars, content);
       else await Queries.addEntryAiChars(state.entryId, state.addedChars, content);
+      globalThis.todayEntries?.syncShownContent?.(state.body.closest?.('article.doc'), state.body.innerHTML);
     } catch (_) {
       state.request?.cancel();
       if (active === state) {
@@ -463,7 +464,14 @@ export function mountAiEdit(user, sendRequest = supabase && ((params, update) =>
         if (range && now !== record.applied && trimAddedText(body, range, record.applied, now, getIndex)) now = record.applied;
         const compact = compactText(now);
         const initialLength = record.initialAppliedLength ?? compactText(record.applied).length;
-        if (!compact || compact.length < initialLength / 2 || compact === compactText(record.original)) {
+        const revertedToOriginal = compact === compactText(record.original);
+        if (!compact || compact.length < initialLength / 2 || revertedToOriginal) {
+          // Cmd+Z 등으로 AI 치환을 원문으로 되돌린 경우 누적된 ai_chars 도 함께 차감 (B5).
+          if (revertedToOriginal && record.addedChars > 0 && entryId) {
+            Queries.removeEntryAiChars(entryId, record.addedChars)
+              .then(() => globalThis.todaySidebarCal?.refresh?.())
+              .catch(() => {});
+          }
           dropRecord(record.id);
           changed = true;
           continue;
