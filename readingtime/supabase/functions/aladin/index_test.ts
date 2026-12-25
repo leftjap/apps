@@ -298,3 +298,22 @@ Deno.test('카카오 표지: 120×174 썸네일 대신 fname 원본(458×687 등
     });
   });
 });
+
+Deno.test('카카오 검색: 자모가 분리된(NFD) 한글 쿼리도 프록시가 NFC 로 합쳐 전달한다', async () => {
+  const nfd = '서성이다'.normalize('NFD');
+  assert.equal([...nfd].length, 9);
+  const req = new Request(
+    `${BASE}ItemSearch.aspx?Query=${encodeURIComponent(nfd)}&QueryType=Keyword&MaxResults=3&start=1`,
+    { headers: { origin: ORIGIN } },
+  );
+  const { impl, seen } = route(async () => { throw timeoutError(); }, kakaoOk);
+  await withEnv({ KAKAO_REST_API_KEY: 'test-kakao-key' }, async () => {
+    await withUpstream(impl, async () => {
+      const res = await handler!(req);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.query, '서성이다');
+    });
+  });
+  assert.equal(seen.kakaoUrl!.searchParams.get('query'), '서성이다');
+});

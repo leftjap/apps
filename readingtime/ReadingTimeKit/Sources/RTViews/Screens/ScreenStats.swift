@@ -410,9 +410,17 @@ struct RTMapCardLive: View {
         .safeAreaPadding(.bottom, 42)
         .onMapCameraChange(frequency: .continuous) { visibleRect = $0.rect }
         .onAppear { camera = .region(defaultRegion()) }
+        .onChange(of: anchorKey) { _, _ in camera = .region(defaultRegion()) }
         .frame(width: Self.size.width, height: Self.size.height)
         .padding(1)
         .allowsHitTesting(false)
+    }
+
+    /// 주체(나↔파트너)나 동네 중심 좌표가 바뀌면 카메라를 다시 맞춘다 — onAppear 만으로는 비동기 로드·주체 전환 시
+    /// 예전 동네에 머물러 파트너 핀이 카드 밖으로 나갔다 (2026-12-25 교차 검증).
+    private var anchorKey: String {
+        let c = model?.cardAnchorCoord
+        return "\(String(describing: model?.statsSubject))|\(ds.places.count)|\(c?.lat ?? .nan)|\(c?.lng ?? .nan)"
     }
 
     private var pins: [RTStats.Pin] {

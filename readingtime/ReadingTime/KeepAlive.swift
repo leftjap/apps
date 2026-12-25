@@ -52,21 +52,34 @@ final class KeepAlive: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func updateAuth() {
         let s = manager.authorizationStatus
         authorized = (s == .authorizedWhenInUse || s == .authorizedAlways)
-        guard wantAlive, authorized, session == nil else { return }
+        if !authorized {
+            updatesTask?.cancel()
+            updatesTask = nil
+            session?.invalidate()
+            session = nil
+            return
+        }
+        guard wantAlive, session == nil else { return }
 
         // 전경에서 세션 생성 (문서: create the session while in the foreground)
-        session = CLBackgroundActivitySession()
+        let current = CLBackgroundActivitySession()
+        session = current
 
         // 필수: liveUpdates 스트림을 실제로 소비해야 백그라운드 실행이 문서상 유지됨.
         // 위치 값 자체는 버린다 — 스트림 소비가 목적(프로세스 keep-alive).
-        updatesTask = Task {
+        // 스트림이 오류·종료로 끝나면 session 을 비워 다음 start() 나 복귀 시 다시 열 수 있게 한다 (2026-12-25 교차 검증).
+        updatesTask = Task { [weak self] in
             do {
                 for try await _ in CLLocationUpdate.liveUpdates() {
                     if Task.isCancelled { break }
                 }
             } catch {
-                // 스트림 종료/에러 무시
+                // 스트림 종료/에러 시 아래 정리 경로로 복구 가능하게 둔다
             }
+            guard !Task.isCancelled, let self, self.session === current else { return }
+            self.session?.invalidate()
+            self.session = nil
+            self.updatesTask = nil
         }
     }
 }

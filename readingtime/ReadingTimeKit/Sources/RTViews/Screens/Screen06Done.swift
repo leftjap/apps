@@ -41,8 +41,9 @@ public struct Screen06Done: View {
             f.dateFormat = "HH:mm"
             // 끝난 시각 = 마지막으로 읽은 시각(저장 시각과 같은 값). 지금 시각을 쓰면 밤에 멈추고 아침에 끝낸 세션이
             // '종료 08:00 · 일시정지 570분' 으로 보였다 (2026-12-25 점검).
+            let cal = Calendar(identifier: .gregorian)
             let end = s.stoppedAt ?? m.now()
-            let isToday = Calendar.current.isDate(end, inSameDayAs: m.now())
+            let isToday = cal.isDate(end, inSameDayAs: m.now())
             let today = m.secondsRead(on: end)
             let pausedSec = max(0, Int(end.timeIntervalSince(s.startedAt)) - s.elapsed)
             // 기록 중에 끝냈다 '이어 읽기' 로 돌아간 사이처럼 횟수에 안 잡힌 쉼도 있다 — 시작·종료·읽은 시간과 합이 맞게
@@ -51,7 +52,7 @@ public struct Screen06Done: View {
             self.live = Live(
                 bookTitle: m.sessionBook?.title ?? m.currentBook?.title ?? "기록",
                 dayTitle: isToday ? "오늘의 리딩타임"
-                    : "\(Calendar.current.component(.month, from: end))월 \(Calendar.current.component(.day, from: end))일의 리딩타임",
+                    : "\(cal.component(.month, from: end))월 \(cal.component(.day, from: end))일의 리딩타임",
                 todayMin: today / 60,
                 todayAfterMin: (today + s.elapsed) / 60,
                 startHM: f.string(from: s.startedAt),
@@ -161,7 +162,7 @@ public struct Screen06Done: View {
                         Button("저장하기") { model?.saveSession() }
                         Button("취소", role: .cancel) {}
                     } message: {
-                        Text("저장하면 0분으로 남고, 읽은 날로 세지 않아요.")
+                        Text("1분 미만은 읽은 날과 마지막 기록에 포함되지 않아요.")
                     }
                 HStack(spacing: 6) {
                     RTIcon(RTIconPath.play, size: 13, fill: RT.green)

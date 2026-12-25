@@ -356,6 +356,25 @@ private func sess(_ isbn: String?, _ at: Date, min: Int, place: (id: String, nam
         #expect(rec?.latitude == 37.556 && rec?.longitude == 126.929, "진행 중 저장본도 소수 셋째 자리까지만")
     }
 
+    // 시작 직후 잠그거나 일시정지해 틱이 멈춰도 역지오코딩 결과를 즉시 세션에 실어 영속화한다 (2026-12-25 교차 검증)
+    @Test func attachSessionPlacePersistsWithoutTickAndKeepsResolvedName() throws {
+        let m = model()
+        var saved: Data?
+        m.onSessionPersist = { s in saved = s.flatMap { try? JSONEncoder().encode($0) } }
+        m.simFlip()
+        m.togglePause()                             // 틱 없이 일시정지(또는 백그라운드)
+        let resolved = RTPlaceFix(latitude: 37.556123, longitude: 126.929456,
+                                  placeId: "KR:서울특별시:서교동", placeName: "서교동", country: "대한민국")
+        m.attachSessionPlace(resolved)
+        let decoded = try JSONDecoder().decode(RTSession.self, from: #require(saved))
+        #expect(decoded.place?.placeName == "서교동")
+        #expect(decoded.place?.latitude == 37.556 && decoded.place?.longitude == 126.929)
+        // 저장 시점 provider 가 이름 없는 좌표 키만 돌려줘도 이미 해석된 이름을 보존한다
+        m.locationProvider = { RTPlaceFix(latitude: 37.556, longitude: 126.929, placeId: "37.556,126.929") }
+        m.endSession(); m.saveSession()
+        #expect(m.userData?.sessions.last?.placeName == "서교동")
+    }
+
     @Test func oldSavedSessionWithoutPlaceStillDecodes() throws {
         let old = #"{"mode":"flip","status":"paused","elapsed":90,"pauseCount":1,"startedAt":800000000,"isbn":"A"}"#
         let s = try JSONDecoder().decode(RTSession.self, from: Data(old.utf8))

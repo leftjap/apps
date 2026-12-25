@@ -24,7 +24,6 @@ public struct Screen12Library: View {
         self.sort = model?.librarySort ?? .recent
         self.returnISBN = model.flatMap { $0.route == .detail ? $0.selectedISBN : $0.libraryReturnISBN }
         if let m = model, let d = m.userData {
-            let cal = Calendar(identifier: .gregorian)
             let query = m.libraryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             let books = d.books.filter {
                 query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
@@ -36,8 +35,7 @@ public struct Screen12Library: View {
             let reading = books.filter { !$0.finished }.readingSortedForLibrary(m.librarySort, lastRead: lastRead)
             var meta: [String: String] = [:]
             for b in reading {
-                let days = (cal.dateComponents([.day], from: cal.startOfDay(for: b.addedAt),
-                                               to: cal.startOfDay(for: m.now())).day ?? 0) + 1
+                let days = m.daysSinceAdded(b)
                 // 밀리 편입 책은 세션이 없다 — "0:00 · 0회" 대신 자동 기록임을 표기
                 meta[b.isbn] = b.millieBookId != nil
                     ? "밀리 · 자동 기록 · \(days)일째"

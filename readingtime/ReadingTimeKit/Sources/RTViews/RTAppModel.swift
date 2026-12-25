@@ -1382,9 +1382,10 @@ public final class RTAppModel: ObservableObject {
     }
 
     /// 목표 상태로 맞춘다 — 잠금 화면 버튼(탭 모드)용. 버튼이 꺼진 앱을 깨우면 세션은 일시정지로 복원돼 있어,
-    /// 뒤집으면 '일시정지'를 누른 것이 재개가 된다. 이미 그 상태면 아무것도 하지 않는다.
+    /// 뒤집으면 '일시정지'를 누른 것이 재개가 된다. 이미 그 상태이거나 완료(06) 화면이면 아무것도 하지 않는다.
     public func setSessionPaused(_ paused: Bool) {
-        guard let s = session, (s.status == .paused) != paused else { return }
+        guard route == .tapTimer || route == .flipTimer,
+              let s = session, (s.status == .paused) != paused else { return }
         togglePause()
     }
 
@@ -1464,7 +1465,9 @@ public final class RTAppModel: ObservableObject {
         if let s = session {
             onSessionSaved?(s.mode, s.elapsed)
             if userData != nil {
-                let fix = locationProvider?().map(Self.coarse) ?? s.place   // 복원된 세션은 픽스가 비어 있다
+                // 복원된 세션은 locationProvider 가 비어 있고, 이미 해석된 동네 이름이 s.place 에 있으면 좌표 키로 덮지 않는다.
+                let live = locationProvider?().map(Self.coarse)
+                let fix: RTPlaceFix? = (s.place?.placeName != nil && live?.placeName == nil) ? s.place : (live ?? s.place)
                 // 저장 시각 = 마지막 기록 시각 — 밤에 멈추고 다음 날 저장해도 읽은 날로 남는다
                 let endedAt = s.stoppedAt ?? now()
                 let rec = RTSessionRecord(isbn: s.isbn, mode: s.mode.rawValue,
@@ -1805,6 +1808,16 @@ public final class RTAppModel: ObservableObject {
         func r(_ x: Double) -> Double { (x * 1000).rounded() / 1000 }
         return RTPlaceFix(latitude: r(f.latitude), longitude: r(f.longitude), placeId: f.placeId,
                           placeName: f.placeName, country: f.country)
+    }
+
+    /// 위치 픽스 확보·역지오코딩 완료 시 진행 중 세션에 즉시 싣는다 — 시작 직후 잠그거나 일시정지해 틱이
+    /// 멈춰도 저장본(rt.session)에 해석된 장소가 남는다 (2026-12-25 교차 검증).
+    public func attachSessionPlace(_ fix: RTPlaceFix) {
+        guard var s = session else { return }
+        let c = Self.coarse(fix)
+        guard s.place != c else { return }
+        s.place = c
+        session = s
     }
 
     // ── 타이머 틱 (app.js startTick — recording 일 때만 1초 증가) ──

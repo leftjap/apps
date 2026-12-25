@@ -11,6 +11,8 @@ final class LocationCapture: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var pending = false
     private(set) var fix: RTPlaceFix?
+    /// 좌표 확보·역지오코딩 완료 시 즉시 알림 — 시작 직후 잠겨 틱이 멈춰도 진행 중 세션에 위치를 싣기 위함.
+    var onFix: ((RTPlaceFix) -> Void)?
 
     override init() {
         super.init()
@@ -55,8 +57,10 @@ final class LocationCapture: NSObject, CLLocationManagerDelegate {
         // 좌표는 즉시 확보 — 역지오코딩(네트워크) 실패 시 좌표 그리드가 클러스터 키 폴백
         let grid = String(format: "%.3f,%.3f", loc.coordinate.latitude, loc.coordinate.longitude)
         RTDbg.p("loc: 픽스 확보")   // 좌표는 남기지 않는다 — rtdbg.log 는 기기 Documents 에 쌓이고 회수해 읽는다
-        fix = RTPlaceFix(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude,
-                         placeId: grid)
+        let initial = RTPlaceFix(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude,
+                                 placeId: grid)
+        fix = initial
+        onFix?(initial)
         CLGeocoder().reverseGeocodeLocation(loc) { [weak self] placemarks, _ in
             guard let p = placemarks?.first else { return }
             Task { @MainActor in
@@ -65,11 +69,13 @@ final class LocationCapture: NSObject, CLLocationManagerDelegate {
                 var parts: [String] = []
                 for x in [p.isoCountryCode, p.administrativeArea, p.locality, p.subLocality]
                     .compactMap({ $0 }) where x != parts.last { parts.append(x) }
-                self.fix = RTPlaceFix(latitude: cur.latitude, longitude: cur.longitude,
-                                      placeId: parts.isEmpty ? grid : parts.joined(separator: ":"),
-                                      placeName: p.subLocality ?? p.locality ?? p.administrativeArea,
-                                      country: p.country)
-                RTDbg.p("loc: 역지오코딩 해석 (\(self.fix?.placeName ?? "?"))")
+                let resolved = RTPlaceFix(latitude: cur.latitude, longitude: cur.longitude,
+                                          placeId: parts.isEmpty ? grid : parts.joined(separator: ":"),
+                                          placeName: p.subLocality ?? p.locality ?? p.administrativeArea,
+                                          country: p.country)
+                self.fix = resolved
+                self.onFix?(resolved)
+                RTDbg.p("loc: 역지오코딩 해석 (\(resolved.placeName ?? "?"))")
             }
         }
     }

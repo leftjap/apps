@@ -293,4 +293,18 @@ import Combine
         #expect(m.lockScreenState(for: m.session)?.paused == true)
         #expect(m.lockScreenState(for: m.session, route: .done) == nil)
     }
+
+    // 완료(06) 화면에 있는데 잠금 화면 버튼 인텐트가 뒤늦게 도착해도 세션이 기록 중으로 되돌아가면 안 된다 (2026-12-25 교차 검증)
+    @Test func lockScreenButtonOnDoneDoesNotResumeSession() {
+        let m = RTAppModel()
+        m.sessionSeed = 0
+        m.login()
+        m.userData = RTUserData(books: [RTBook(isbn: "A", title: "몰입", author: "", publisher: "", coverUrl: "",
+                                               addedAt: Date(timeIntervalSince1970: 0))], sessions: [])
+        m.setMode(.tap); m.start(isbn: "A")
+        m.endSession()
+        #expect(m.route == .done && m.session?.status == .paused)
+        m.setSessionPaused(false)
+        #expect(m.route == .done && m.session?.status == .paused, "06 완료 화면에서는 잠금 화면 버튼이 세션을 재개하지 않는다")
+    }
 }

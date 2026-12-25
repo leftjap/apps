@@ -257,6 +257,8 @@ final class FlipEngine: ObservableObject {
         scriptTimer?.invalidate()
         scriptTimer = nil
         scriptStart = nil
+        idleTimer?.invalidate()
+        idleTimer = nil
         detector.reset()
         if isFaceDown { isFaceDown = false }
         // 세션 경계 넘는 소급 방지 — 이전 세션의 보류 엎힘이 새 세션 시작 후
@@ -342,10 +344,12 @@ final class FlipEngine: ObservableObject {
         if model.route == .flipWait || (model.route == .home && model.flipTargetISBN != nil) {
             // 읽기 뎁스 제거(§4-1): 홈(책 있음, 포그라운드)에서 엎으면 대기 화면 없이 즉시 기록.
             // 빈 홈(책 없음)은 기록 대상이 없으므로 시작하지 않는다 (수용기준#1 — 빈 홈은 책 추가 유도).
+            idleTimer?.invalidate(); idleTimer = nil
             model.simFlip(at: now)   // now = 엎은 시각 (보류 소급이면 과거)
             if signal { signals.signalStart() }   // 화면이 안 보이는 상태의 "기록 시작" 신호
         } else if model.route == .flipTimer, model.session?.mode == .flip,
                   model.session?.status == .paused {
+            idleTimer?.invalidate(); idleTimer = nil
             model.togglePause(at: now)   // 다시 엎으면 이어서
             if signal { signals.signalStart() }
         }

@@ -84,6 +84,11 @@ struct ReadingTimeApp: App {
             }
             // 읽은 위치는 세션을 새로 시작할 때만 잡는다 (재개마다 잡으면 마지막 재개 위치가 세션 위치가 됐다)
             model.onSessionStart = { location.capture() }
+            // 시작 직후 잠그거나 일시정지해 틱이 멈춰도 GPS·역지오코딩 결과를 즉시 세션에 실어 영속화한다.
+            location.onFix = { [weak model] fix in
+                guard let model, model.sheet != .addtime else { return }
+                model.attachSessionPlace(fix)
+            }
             // 저장 시점에 세션에 부착할 위치 스냅샷 (미확보면 nil → 위치 없이 저장)
             model.locationProvider = { location.fix }
         }
@@ -268,7 +273,8 @@ struct ReadingTimeApp: App {
         let la = liveActivity
         RTLiveActivityBridge.setPaused = { [weak model] paused in
             guard let model, model.session?.mode == .tap else { return }
-            model.setSessionPaused(paused)
+            // 완료(06) 화면에서 늦게 도착한 버튼은 세션을 바꾸지 않고 남은 활동만 정리한다.
+            if model.route == .tapTimer { model.setSessionPaused(paused) }
             la.sync(model.lockScreenState(for: model.session))
         }
         _model = StateObject(wrappedValue: model)
@@ -340,8 +346,9 @@ struct ReadingTimeApp: App {
     /// 밀리(전자책) 일별 초 로드 — book_reading_seconds 읽기 전용, 통계 표시 계층 합산.
     /// 실패/미로그인은 무시 (기존 값 유지).
     @MainActor private static func loadEbook(from cloud: CloudStore, to model: RTAppModel?) async {
+        guard let owner = cloud.currentOwnerID else { return }
         // 빈 응답 무시 — 미로그인 RLS 는 에러가 아니라 빈 배열(200)이라 데모 시드·기존 값을 지운다
-        if let books = try? await cloud.fetchEbookBooks(), !books.isEmpty {
+        if let books = try? await cloud.fetchEbookBooks(), cloud.currentOwnerID == owner, !books.isEmpty {
             model?.ebookBooks = Dictionary(grouping: books, by: \.day).mapValues { $0.map(\.title) }
             model?.ebookCovers = Dictionary(books.compactMap { r in r.cover_url.map { (r.title, $0) } },
                                             uniquingKeysWith: { a, _ in a })
@@ -350,24 +357,25 @@ struct ReadingTimeApp: App {
                                             uniquingKeysWith: { a, b in max(a, b) })
         }
         // 책 단위 메타 (서재 편입·ISBN 매칭 재료) — 제목 키, 같은 제목 재등록 시 최신 우선
-        if let meta = try? await cloud.fetchMillieBooks(), !meta.isEmpty {
+        if let meta = try? await cloud.fetchMillieBooks(), cloud.currentOwnerID == owner, !meta.isEmpty {
             model?.millieMeta = Dictionary(meta.map { r in
                 (r.title, RTMillieMeta(bookId: r.book_id, author: r.author,
                                        publisher: r.publisher, coverUrl: r.cover_url))
             }, uniquingKeysWith: { _, b in b })
         }
-        guard let rows = try? await cloud.fetchEbookDaily(), !rows.isEmpty else { return }
+        guard let rows = try? await cloud.fetchEbookDaily(), cloud.currentOwnerID == owner, !rows.isEmpty else { return }
         model?.ebookDaily = Dictionary(rows.map { ($0.day, $0.seconds) }, uniquingKeysWith: +)
     }
 
     /// 함께 읽기 — 파트너 스냅샷(RTUserData JSON + 프레즌스)을 클라우드에서 받아 모델에 주입.
     /// reading_since 가 최근(≤12h — 크래시 스테일 가드)이면 "지금 읽는 중". 실패/미로그인은 무시.
     @MainActor private static func loadPartner(from cloud: CloudStore, to model: RTAppModel?) async {
+        guard let owner = cloud.currentOwnerID else { return }
         if let name = cloud.partnerName {   // 보는 사람 기준 이름
             model?.partnerName = name
             UserDefaults.standard.set(name, forKey: "rt.partnerName")
         }
-        guard let snap = try? await cloud.fetchPartner() else { return }
+        guard let snap = try? await cloud.fetchPartner(), cloud.currentOwnerID == owner else { return }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         guard let raw = snap.data.data(using: .utf8),
@@ -569,11 +577,22 @@ struct ReadingTimeApp: App {
                     }
                 }
                 .onAppear {
-                    // 앱을 떠나 멈춘 채 30분이 지나면 백그라운드 위치 세션도 끝낸다 — 엎기를 기다릴 이유가 없어졌다.
-                    // 앱을 다시 열면 아래 scenePhase .active 가 되살린다.
+                    // 앱을 떠나 멈춘 채 30분이 지나면 잠금 화면 안내를 먼저 갱신한 뒤 백그라운드 위치 세션을 끝낸다.
+                    // 위치 세션을 먼저 끊으면 iOS 가 갱신 XPC 전에 프로세스를 중단할 수 있다 (2026-12-25 교차 검증).
+                    // 갱신 중 사용자가 앱으로 돌아오면(idleExpired=false) 되살린 세션을 건드리지 않는다.
                     flip.onIdleExpired = {
-                        keepAlive.stop()
-                        liveActivity.sync(model.lockScreenState(for: model.session, flipIdle: true))
+                        var bg: UIBackgroundTaskIdentifier = .invalid
+                        bg = UIApplication.shared.beginBackgroundTask(withName: "rt.flipIdleLA") {
+                            Task { @MainActor in
+                                if flip.idleExpired { keepAlive.stop() }
+                                if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
+                            }
+                        }
+                        Task { @MainActor in
+                            await liveActivity.syncAndWait(model.lockScreenState(for: model.session, flipIdle: true))
+                            if flip.idleExpired { keepAlive.stop() }
+                            if bg != .invalid { UIApplication.shared.endBackgroundTask(bg); bg = .invalid }
+                        }
                     }
                 }
                 .onReceive(model.$session) { session in

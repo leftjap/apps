@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 // 앱 루트 — 라우트 스위치 + 시트 레이어 + 1초 틱. 인터랙션 정본 prototype/app.js 의
 // render()/renderSheet() 대응. 화면 뷰는 model 을 주입받아 렌더만 한다 (nil = 정적 데모).

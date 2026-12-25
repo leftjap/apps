@@ -15,11 +15,19 @@ final class LiveActivityController {
     /// 세션 상태 변화에 맞춰 시작/갱신/종료. 초 틱마다 불려도 내용(RTLockScreenState)이 같으면 아무것도 하지 않는다.
     /// flip·tap 공통 — 잠금 화면에서 어느 모드든 타이머 현황이 보여야 한다 (실기기 피드백).
     func sync(_ next: RTLockScreenState?) {
+        _ = syncTask(next)
+    }
+
+    /// 잠금 화면 갱신이 ActivityKit 에 전달될 때까지 기다린다 — 백그라운드 종료 직전(엎기 대기 만료)용.
+    func syncAndWait(_ next: RTLockScreenState?) async {
+        await syncTask(next)?.value
+    }
+
+    private func syncTask(_ next: RTLockScreenState?) -> Task<Void, Never>? {
         guard let next else {
-            end()
-            return
+            return endTask()
         }
-        guard next != last else { return }
+        guard next != last else { return nil }
         last = next
         // 잠금 화면에서 밀어 지웠거나 8시간이 지나 시스템이 끝낸 활동은 갱신해도 나타나지 않는다 — 다시 등록한다.
         // 상태가 바뀔 때만 여기까지 오므로 지운 배너가 바로 되살아나지는 않는다.
@@ -40,7 +48,7 @@ final class LiveActivityController {
             // alertConfiguration 제거 — 실기기 실측(2026-07-04): 화면 웨이크 효과는 없고
             // 사운드만 냄(사용자 불만). 상태 갱신은 무음으로 충분.
             RTDbg.p("la: 갱신 (\(key))")
-            Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
+            return Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
         } else if let old = Activity<RTReadingActivityAttributes>.activities.first(where: {
             $0.attributes.bookTitle == next.bookTitle && ($0.activityState == .active || $0.activityState == .stale)
         }) {
@@ -48,7 +56,7 @@ final class LiveActivityController {
             // 백그라운드에서 앱을 깨운 경우 등록이 거절될 때(visibility) 잠금 화면에서 타이머가 사라진다 (2026-12-25 점검).
             RTDbg.p("la: 이전 프로세스 활동 이어받기 id=\(old.id) (\(key))")
             activity = old
-            Task {
+            return Task {
                 await old.update(ActivityContent(state: state, staleDate: nil))
                 for a in Activity<RTReadingActivityAttributes>.activities where a.id != old.id {
                     await a.end(nil, dismissalPolicy: .immediate)
@@ -77,16 +85,19 @@ final class LiveActivityController {
                 Self.log.error("live activity 등록 실패: \(String(describing: error), privacy: .public)")
                 RTDbg.p("la: 등록 실패 — \(String(describing: error))")
             }
+            return nil
         }
     }
 
     private static let log = Logger(subsystem: "com.leftjap.readingtime", category: "liveactivity")
 
-    func end() {
+    func end() { _ = endTask() }
+
+    private func endTask() -> Task<Void, Never> {
         last = nil
         let mine = activity
         activity = nil
-        Task {
+        return Task {
             if let mine {
                 RTDbg.p("la: 종료 id=\(mine.id)")
                 await mine.end(nil, dismissalPolicy: .immediate)

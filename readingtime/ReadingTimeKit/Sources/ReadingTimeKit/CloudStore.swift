@@ -135,6 +135,9 @@ public final class CloudStore: ObservableObject {
             .execute()
     }
 
+    // 현재 로그인된 사용자 uid — 비동기 조회(파트너·밀리) 전후 계정 전환 여부를 호출부에서도 검증한다.
+    public var currentOwnerID: UUID? { ownerID }
+
     // 파트너 uid — 본인 아닌 household 멤버 (순수 로직은 Config, 대소문자 정합 테스트됨).
     private var partnerOwnerID: String? {
         ownerID.flatMap { Config.partnerOwnerID(myOwnerID: $0.uuidString) }
@@ -147,11 +150,12 @@ public final class CloudStore: ObservableObject {
 
     // 파트너 스냅샷 로드 (household 상대 — RLS 로 파트너 것만 읽힘). data JSON + 프레즌스 시각.
     public func fetchPartner() async throws -> (data: String, readingSince: Date?)? {
-        guard let partner = partnerOwnerID else { return nil }
+        guard let owner = ownerID, let partner = partnerOwnerID else { return nil }
         let rows: [PartnerSnapshotRow] = try await client.from("readingtime_userdata")
             .select("data,reading_since")
             .eq("owner_id", value: partner)
             .execute().value
+        guard ownerID == owner else { throw CancellationError() }
         guard let r = rows.first else { return nil }
         return (r.data, r.reading_since.flatMap(Self.parseTimestamp))
     }
@@ -206,11 +210,14 @@ public final class CloudStore: ObservableObject {
 
     // 전자책(밀리) 일별 (book_reading_seconds 전체 = 전부 밀리, 읽기 전용)
     public func fetchEbookDaily() async throws -> [DailyRow] {
-        try await Self.fetchAllPages { r in
+        guard let owner = ownerID else { return [] }
+        let rows: [DailyRow] = try await Self.fetchAllPages { r in
             try await client.from("book_reading_seconds").select("day,seconds")
                 .order("day").order("source")
                 .range(from: r.lowerBound, to: r.upperBound).execute().value
         }
+        guard ownerID == owner else { throw CancellationError() }
+        return rows
     }
 
     // 밀리 일별×책별 (book_reading_books, 읽기 전용) — 일별 시간의 책 귀속
@@ -222,11 +229,14 @@ public final class CloudStore: ObservableObject {
         public let read_at: Date?
     }
     public func fetchEbookBooks() async throws -> [EbookBookRow] {
-        try await Self.fetchAllPages { r in
+        guard let owner = ownerID else { return [] }
+        let rows: [EbookBookRow] = try await Self.fetchAllPages { r in
             try await client.from("book_reading_books").select("day,title,cover_url,read_at")
                 .order("day").order("title")
                 .range(from: r.lowerBound, to: r.upperBound).execute().value
         }
+        guard ownerID == owner else { throw CancellationError() }
+        return rows
     }
 
     // 밀리 책 단위 메타 (book_millie_books, 읽기 전용) — 서재 편입·알라딘 ISBN 매칭 재료.
@@ -239,12 +249,15 @@ public final class CloudStore: ObservableObject {
         public let cover_url: String?
     }
     public func fetchMillieBooks() async throws -> [MillieBookRow] {
-        try await Self.fetchAllPages { r in
+        guard let owner = ownerID else { return [] }
+        let rows: [MillieBookRow] = try await Self.fetchAllPages { r in
             try await client.from("book_millie_books")
                 .select("book_id,title,author,publisher,cover_url")
                 .order("book_id")
                 .range(from: r.lowerBound, to: r.upperBound).execute().value
         }
+        guard ownerID == owner else { throw CancellationError() }
+        return rows
     }
 
 }

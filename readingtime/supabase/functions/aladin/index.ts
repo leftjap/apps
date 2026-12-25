@@ -66,7 +66,8 @@ function toAladin(data: KakaoBooks, query: string, startIndex: number, itemsPerP
 // 알라딘 ItemSearch(Query·MaxResults·start) / ItemLookUp(ItemId) 파라미터로 카카오 책 검색. 실패(비 2xx·예외·JSON 아님)는 null.
 async function kakao(path: string, p: URLSearchParams, kakaoKey: string) {
   const isLookup = path === 'ItemLookUp.aspx';
-  const query = (isLookup ? p.get('ItemId') : p.get('Query')) ?? '';
+  // 구버전 앱·외부 호출이 자모 분리(NFD) 한글을 보내도 카카오에서 0건이 되지 않게 프록시에서도 합친다.
+  const query = ((isLookup ? p.get('ItemId') : p.get('Query')) ?? '').normalize('NFC');
   const size = Number(p.get('MaxResults')) || 10;
   const page = Number(p.get('start')) || 1;
   const target = new URL(KAKAO_BOOK);
