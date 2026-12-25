@@ -4,7 +4,7 @@ import XCTest
 // (프록시 상류 무응답을 try? 가 삼켜 로딩·에러 표시 없이 끝남 → "검색 자체가 안 됨" 으로 보임).
 // 여기선 시뮬레이터에서 키보드 리턴(제출) → "검색 중…" → 시간 초과 안내 + 다시 시도 → 재시도 성공 →
 // 결과 행("서성이다 / 장강명 · 현대문학")까지 실제 렌더를 확인한다.
-// 검색 스텁 = 앱 --stub-search (flaky: 첫 호출 URLError.timedOut, 둘째 성공). 라이브 프록시는 마지막 케이스.
+// 검색 스텁 = 앱 --stub-search (flaky: 첫 호출 URLError.timedOut, 둘째 성공). 실서버를 부르는 케이스는 RT_LIVE=1 일 때만 돈다.
 // 스크린샷: XCTAttachment + RT_SHOT_DIR(테스트 러너 환경변수, CI 가 TEST_RUNNER_RT_SHOT_DIR 로 전달)에 PNG.
 final class AddBookSearchUITests: XCTestCase {
 
@@ -71,8 +71,12 @@ final class AddBookSearchUITests: XCTestCase {
     }
 
     // 라이브 프록시 — 결과든 실패 안내든 35초 안에 화면에 뜬다 (무반응 금지). 상류 상태에 따라 둘 중 하나.
-    // 2026-09-10 상류 장애 중엔 20초 시간 초과 → "알라딘이 응답하지 않아요" 가 기대값.
-    func testLiveProxyNeverStaysSilent() {
+    // 2026-09-10 상류 장애 중엔 20초 시간 초과 → 실패 안내가 기대값.
+    // 실서버 상태에 결과가 달려 있어 옵트인이다(단위 테스트의 RT_LIVE 와 같은 규칙): TEST_RUNNER_RT_LIVE=1 xcodebuild test …
+    // CI 는 이것을 빼고 돌고, 서버 상태는 data-sentinel 이 매일 본다 (2026-11-07~12-05 CI 가 이 테스트 하나로 12번 연속 실패).
+    // XCUITest 는 실행 인자의 한글을 자모로 분해해(NFD) 넘긴다 — 앱이 합쳐 보내지 않으면 여기서 0건이 된다.
+    func testLiveProxyNeverStaysSilent() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RT_LIVE"] == "1", "실서버 테스트 — RT_LIVE=1 일 때만")
         let app = XCUIApplication()
         app.launchArguments = ["--seq", "login,nav:12,sheet:addbook,query:서성이다"]
         app.launch()
@@ -82,21 +86,20 @@ final class AddBookSearchUITests: XCTestCase {
         field.tap()
         field.typeText("\n")
 
+        // '검색 중…' 은 여기서 보지 않는다 — 서버가 빠르면 폴링 사이에 지나간다. 표시 자체는 스텁 케이스가 본다.
         let count = app.staticTexts["addbook.count"]
-        XCTAssertTrue(waitForLabel(count, "검색 중…", timeout: 5), "라이브 검색: '검색 중…' 미표시")
-
         let error = app.staticTexts["addbook.error"]
-        let result = app.staticTexts["서성이다"]
         let deadline = Date().addingTimeInterval(35)
         var outcome = "none"
         while Date() < deadline {
             if error.exists { outcome = "error: \(error.label)"; break }
-            if result.exists { outcome = "result: \(count.exists ? count.label : "?")"; break }
+            if count.exists, count.label.hasPrefix("검색 결과") { outcome = "result: \(count.label)"; break }
             Thread.sleep(forTimeInterval: 0.5)
         }
         NSLog("RT-LIVE-OUTCOME %@", outcome)
         shot("05-live")
         XCTAssertNotEqual(outcome, "none", "라이브 검색이 35초 동안 무반응 (count=\(count.exists ? count.label : "-"))")
+        XCTAssertNotEqual(outcome, "result: 검색 결과 · 0건", "있는 책인데 0건 — 검색어가 분해된 채 나갔거나 프록시 상류 이상")
     }
 
     // 시트를 열면 검색칸을 누르지 않아도 선택되고 키보드가 뜬다 (2026-11-08: 첫 탭 뒤 0.3~0.43초 무반응 —

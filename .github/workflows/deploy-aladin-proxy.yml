@@ -30,18 +30,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Require SUPABASE_ACCESS_TOKEN
-        run: |
-          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
-            echo "::error::repo secret SUPABASE_ACCESS_TOKEN 미설정 — https://supabase.com/dashboard/account/tokens 에서 발급해 등록"; exit 1
-          fi
-
+      # 단위 테스트가 먼저다 — 토큰 확인이 앞에 있던 동안엔 토큰이 없다는 이유로 테스트도 한 번도 돌지 않았다.
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Unit tests
         run: deno test --allow-env readingtime/supabase/functions/aladin/index_test.ts
+
+      # 토큰이 없으면 여기서 실패로 끝낸다 — 건너뛰고 성공으로 두면 고친 프록시가 배포되지 않은 것을 알 수 없다.
+      - name: Require SUPABASE_ACCESS_TOKEN
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::repo secret SUPABASE_ACCESS_TOKEN 미설정 — https://supabase.com/dashboard/account/tokens 에서 발급해 등록"; exit 1
+          fi
 
       - uses: supabase/setup-cli@v1
         with:

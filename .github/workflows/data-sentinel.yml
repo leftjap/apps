@@ -4,8 +4,9 @@
 #   ① audit-screentime  — 화면시간 충실성 + DB 위생(데니리스트 행 존재 시 FAIL)
 #   ② audit-faithfulness — 4활동 adapter vs raw 1:1 (어학 실학습 신호 게이트 정합)
 #   ③ audit-study-hygiene — study_daily_stats 팬텀·폭주·증거결핍 행 감지
-#   ④ aladin-proxy        — 알라딘 프록시 헬스: ItemSearch 가 20초 안에 200 + JSON(item 배열)이 아니면 FAIL (2026-09-11 신설,
+#   ④ aladin-proxy        — 알라딘 프록시 헬스: ItemSearch 가 20초 안에 200 + JSON(item 배열, 1건 이상)이 아니면 FAIL (2026-09-11 신설,
 #                            readingtime/README.md "알라딘 장애 대처" ③). 별도 잡이라 ①~③ 결과와 무관하게 돈다.
+#                            0건도 FAIL (2026-12-25): 있는 책을 찾는 검색이라 0건이면 고장이고, 앱 CI 의 실서버 테스트를 뺀 자리를 대신한다.
 name: Data integrity sentinel
 
 on:
@@ -65,6 +66,9 @@ jobs:
           fi
           if ! jq -e '.item | type == "array"' resp.json >/dev/null; then
             echo "::error::알라딘 프록시 응답이 item 배열 JSON 이 아님"; head -c 300 resp.json; echo; exit 1
+          fi
+          if ! jq -e '.item | length > 0' resp.json >/dev/null; then
+            echo "::error::있는 책(서성이다)을 검색했는데 0건"; head -c 300 resp.json; echo; exit 1
           fi
           if [ "$(jq -r '.source // empty' resp.json)" = "kakao" ]; then
             echo "카카오 정상 ($(jq '.item | length' resp.json)건)"
