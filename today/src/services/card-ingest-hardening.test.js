@@ -196,6 +196,7 @@ describe('비결제 노이즈 5종 거절 + 미지원 카드 결제 보존', () 
     ['월 결제금액 출금완료', '[Web발신]\n[삼성카드]홍*동님 12월 결제금액 123,400원 12/01출금완료'],
     ['통신요금 이용상세내역', '[Web발신]\n[이용상세내역]\n① 통신요금\n▶ 기본료 : 20,000원\n▶ 납부카드명 : 삼성카드'],
     ['해외원화거래 안내', '[Web발신]\n[삼성카드] 해외원화거래 시 수수료가 발생할 수 있으므로 가급적 현지통화로 결제하세요.'],
+    ['KT 월 명세서', '[Web발신]\n[KT] 12월 명세서\n고객님 명세서 안내드립니다.\n납부카드 : 삼성카드'],
   ])('%s 문자는 unparsed 행을 만들지 않고 rejected 로 버린다', async (_label, text) => {
     const res = await planSmsIngest({ owner_id: OWNER, text, received_at: AT, existing: [] });
     expect(res.status).toBe('rejected');
@@ -206,5 +207,12 @@ describe('비결제 노이즈 5종 거절 + 미지원 카드 결제 보존', () 
     const res = await planSmsIngest({ owner_id: OWNER, text, received_at: AT, existing: [] });
     expect(res.status).toBe('unparsed');
     expect(res.row.amount_krw).toBeNull();
+  });
+
+  it('체크 출금·해외이용·해외취소 엣지케이스는 노이즈 규칙에 오탐 거절되지 않는다', async () => {
+    const r1 = await planSmsIngest({ owner_id: OWNER, text: '[Web발신]\n[체크카드9999] 결제금액 12,000원 출금', received_at: AT, existing: [] });
+    expect(r1.status).toBe('unparsed');
+    const r2 = await planSmsIngest({ owner_id: OWNER, text: '[Web발신]\n[삼성카드]1595 해외결제취소 해외원화거래 KRW -10,000', received_at: AT, existing: [] });
+    expect(r2.status).toBe('review');
   });
 });
