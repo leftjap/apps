@@ -185,3 +185,26 @@ describe('NEW-9 — 소연의 kind=navi 공유 글 메일 대상 인정', () => 
     })).toBe(false);
   });
 });
+
+describe('비결제 노이즈 5종 거절 + 미지원 카드 결제 보존', () => {
+  const OWNER = '7bae5645-61c6-4476-9ff2-4c30a72812ff';
+  const AT = '2026-12-26T09:00:00Z';
+
+  it.each([
+    ['인증번호', '<#>인증번호[123456] - 삼성화재 본인확인용'],
+    ['인증서 갱신', '[Web발신]\n[KB국민은행] 홍*동님 12월 06일 13:57 KB국민인증서가 갱신되었습니다.'],
+    ['월 결제금액 출금완료', '[Web발신]\n[삼성카드]홍*동님 12월 결제금액 123,400원 12/01출금완료'],
+    ['통신요금 이용상세내역', '[Web발신]\n[이용상세내역]\n① 통신요금\n▶ 기본료 : 20,000원\n▶ 납부카드명 : 삼성카드'],
+    ['해외원화거래 안내', '[Web발신]\n[삼성카드] 해외원화거래 시 수수료가 발생할 수 있으므로 가급적 현지통화로 결제하세요.'],
+  ])('%s 문자는 unparsed 행을 만들지 않고 rejected 로 버린다', async (_label, text) => {
+    const res = await planSmsIngest({ owner_id: OWNER, text, received_at: AT, existing: [] });
+    expect(res.status).toBe('rejected');
+  });
+
+  it('거래 일시·금액·사용 문구가 있는 미지원 카드 결제는 검토용 unparsed 로 보존한다', async () => {
+    const text = '[Web발신]\n[새카드9999] 홍*동\n12/20 14:15 12,000원 알파상점 사용 (인증번호 불필요)';
+    const res = await planSmsIngest({ owner_id: OWNER, text, received_at: AT, existing: [] });
+    expect(res.status).toBe('unparsed');
+    expect(res.row.amount_krw).toBeNull();
+  });
+});

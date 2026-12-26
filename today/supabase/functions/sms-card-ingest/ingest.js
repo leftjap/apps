@@ -70,9 +70,21 @@ function rejected(text) {
     || (/(?:삼성|신한|KB국민|하나|현대|롯데|우리)\s*\(?\d{4}\)?/.test(text) && /승인|사용|결제|취소/.test(text));
   const bankAccountNotice = /은행|신한|KB국민|하나|우리|농협|기업|카카오뱅크|토스뱅크/.test(text)
     && /입금|출금|이체|송금|잔액|계좌/.test(text);
-  // 넓은 카드사 트리거에 잡힌 계좌 알림은 버리되, 미지원 카드/체크 사용은
+  // 거래 일시·금액·승인/사용 시그니처가 모두 있는 미지원 카드 거래는 거절하지 않고 검토용으로 보존.
+  const looksLikeTx = /\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}/.test(text)
+    && /[\d,]+\s*원/.test(text)
+    && /승인|사용/.test(text);
+  const nonPaymentNotice = !looksLikeTx && (
+    /인증번호\s*[\[\(:]?\s*\d{4,8}|본인\s*확인[\s\S]{0,40}인증번호/.test(text)
+    || /인증서[가이]?\s*(?:갱신|발급|폐기|만료)/.test(text)
+    || /결제금액\s*[\d,]+\s*원[\s\S]{0,40}출금/.test(text)
+    || /\[이용상세내역\]|통신요금[\s\S]{0,80}기본료/.test(text)
+    || /해외원화거래/.test(text)
+  );
+  // 넓은 카드사 트리거에 잡힌 계좌 알림·비결제 안내는 버리되, 미지원 카드/체크 사용은
   // 잔액·출금 문구가 있어도 검토할 수 있게 null 금액으로 남긴다.
   return (!cardSignature && bankAccountNotice)
+    || nonPaymentNotice
     || /거절|문자명세서|카드대금|\(광고\)|,\s*[^\]\n]*안내\]|차단\s*(신청|서비스)|비밀번호\s*변경|카드(발급|교부)/.test(text)
     || (/결제예정/.test(text) && !/후불하이패스/.test(text))
     || (/(?:USD|EUR|GBP|JPY|CNY|THB|VND|PHP|HUF|KHR|SGD|KRW|MYR|INR|CAD|AUD|AED|TWD|HKD)\s+0(?:\.0+)?\b|\b0(?:\.0+)?\s*\((?:US\$?|[A-Z]{3})\)/.test(text));
