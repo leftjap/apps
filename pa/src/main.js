@@ -1362,8 +1362,12 @@ function renderHistory() {
 
   const nowIso = new Date().toISOString();
   const todayCount = state.attempts.filter((a) => isSameLocalDay(a.created_at, nowIso)).length;
-  const doneScores = state.attempts
-    .filter((a) => a.status === 'done' && a.total_score !== null && Number.isFinite(Number(a.total_score)))
+  const scoredAttempts = state.attempts.filter(
+    (a) => a.status === 'done' && a.total_score !== null && Number.isFinite(Number(a.total_score)),
+  );
+  const scoreVersion = Number(scoredAttempts[0]?.feedback?.score_version || 1);
+  const doneScores = scoredAttempts
+    .filter((a) => Number(a.feedback?.score_version || 1) === scoreVersion)
     .map((a) => Number(a.total_score));
   const bestScore = doneScores.length ? Math.max(...doneScores) : null;
   const recentScore = doneScores.length ? doneScores[0] : null;

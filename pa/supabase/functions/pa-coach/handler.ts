@@ -21,6 +21,7 @@ import {
   evaluateFinePronunciation,
   type ModelPronRef,
 } from './fine_pron.ts';
+import { normalizeWavForScoring } from './loudness.ts';
 
 export interface AuthAttemptResult {
   allowed: boolean;
@@ -544,7 +545,6 @@ export function createHandler(deps: {
       rubricSpec?: RubricSpec | null;
       clientMetrics?: Record<string, unknown>;
       durationSec?: number;
-      lowVolume?: boolean;
       signal?: AbortSignal;
     },
   ): Promise<any | null> {
@@ -584,7 +584,18 @@ export function createHandler(deps: {
               : '목소리가 거의 들리지 않습니다. 마이크를 확인하고 다시 녹음해 주세요.',
           );
         }
-        const lowVolume = preloaded?.lowVolume ?? speechGate.lowVolume;
+        // Level-matched copy for Gemini/Azure only; gate, duration and Storage keep the raw WAV
+        let scoringWav = userWav;
+        let loudness: Record<string, unknown> | null = null;
+        let lowVolume = false;
+        try {
+          const { wav, activeRmsDbfs, gainDb, limitedPct, underCompensated } = normalizeWavForScoring(userWav);
+          scoringWav = wav;
+          lowVolume = underCompensated;
+          loudness = { active_rms_dbfs: activeRmsDbfs, gain_db: gainDb, limited_pct: limitedPct };
+        } catch (normErr) {
+          console.warn('normalizeWavForScoring failed (fail-open):', normErr instanceof Error ? normErr.message : String(normErr));
+        }
 
         const segments = sanitizeSegments(script.segments);
         const wavDur = getWavDurationSec(userWav);
@@ -600,14 +611,13 @@ export function createHandler(deps: {
           const payload = buildGeminiPayload({
             modelFileUri: audio.modelFileUri,
             modelWav: audio.modelWav,
-            userWav,
+            userWav: scoringWav,
             scriptText: script.script_text,
             segments,
             lang: script.lang,
             rubricSpec,
             modelMetrics: script.model_metrics ?? {},
             clientMetrics,
-            lowVolume,
             ...thinking,
           });
           return await callGeminiEvaluation(
@@ -677,7 +687,7 @@ export function createHandler(deps: {
               {
                 key: azKey,
                 region: azRegion,
-                userWav,
+                userWav: scoringWav,
                 segments,
                 spokenIndices,
                 rawTimings: result.rawSpokenTimings,
@@ -716,6 +726,7 @@ export function createHandler(deps: {
           file_cache: usedCacheSource,
         };
         result.feedback.timing = timing;
+        if (loudness) result.feedback.content = { ...(result.feedback.content as Record<string, unknown> | undefined), loudness };
         console.log(`pa-coach eval done: id=${resolvedAttempt.id} cache=${usedCacheSource} setup=${setupMs}ms total=${totalMs}ms`);
 
         const updated = await store.updateAttemptIf(
@@ -1122,7 +1133,6 @@ export function createHandler(deps: {
           userWav,
           clientMetrics,
           durationSec,
-          lowVolume: speechGate.lowVolume,
           signal: evalAbort.signal,
         });
 

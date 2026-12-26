@@ -1,3 +1,4 @@
+import { normalizeWavForScoring } from './loudness.ts';
 import { assertEquals, assertExists, assertNotEquals } from 'jsr:@std/assert@1';
 import { constantTimeEqual, signToken, verifyToken } from './auth.ts';
 import {
@@ -332,7 +333,29 @@ Deno.test('gemini: speech gate blocks silence and short clicks, passes real spee
 
   const speech = analyzeSpeechPresence(makeSpeechWav(1.0, 0.25));
   assertEquals(speech.ok, true);
-  assertEquals(speech.lowVolume, false);
+});
+
+Deno.test('loudness: same speech at any mic level reaches the same scoring level, clicks do not block it', () => {
+  const read = (b: Uint8Array) => new Int16Array(b.slice(44).buffer);
+  const rms = (x: Int16Array) => 20 * Math.log10(Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length) / 32768);
+  for (const amp of [0.009, 0.05, 0.25]) {
+    const raw = makeSpeechWav(2.0, amp);
+    const before = raw.slice();
+    const r = normalizeWavForScoring(raw);
+    assertEquals(raw, before); // input is never mutated
+    assertEquals(r.wav.byteLength, raw.byteLength);
+    assertEquals(Math.abs(rms(read(r.wav)) + 24) < 0.2, true);
+  }
+  const clicked = makeSpeechWav(5.0, 0.01);
+  new DataView(clicked.buffer).setInt16(44 + 16000 * 2, 32767, true);
+  const c = normalizeWavForScoring(clicked);
+  assertEquals(c.gainDb > 18, true);
+  assertEquals(read(c.wav).reduce((a, v) => Math.max(a, Math.abs(v)), 0) <= Math.ceil(32768 * Math.pow(10, -1.5 / 20)), true);
+
+  const tooQuiet = normalizeWavForScoring(makeSpeechWav(2.0, 0.002));
+  assertEquals(tooQuiet.gainDb, 24);
+  assertEquals(tooQuiet.underCompensated, true);
+  assertEquals(normalizeWavForScoring(makeFakeWav(32000)).gainDb, 0);
 });
 
 Deno.test('gemini: semi-global DP alignment catches fine thank you on seg 0, wrong script, omissions, and JUNK filter', () => {
@@ -691,7 +714,10 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
     assertEquals(parts[0].text.includes('UserAcoustic'), false);
     assertEquals(parts[2].fileData.fileUri, 'https://generativelanguage.googleapis.com/v1beta/files/mock-1');
     assertEquals(parts[3].text.includes('UserAcoustic'), true);
-    assertEquals(Boolean(parts[4].inlineData?.data), true);
+    // Gemini hears the level-matched copy and is never told about mic level
+    assertEquals(parts[3].text.includes('lowVolume'), false);
+    const heard = Uint8Array.from(atob(parts[4].inlineData.data), (c) => c.charCodeAt(0));
+    assertEquals(Math.abs(normalizeWavForScoring(heard).activeRmsDbfs + 24) < 0.5, true);
 
     return new Response(
       JSON.stringify({
@@ -745,11 +771,14 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
     retryDelayMs: 0,
   });
 
+  const quietWav = makeSpeechWav(1.5, 0.009);
+  quietWav.fill(0, 44, 44 + 16000); // 0.5s lead-in silence
+
   // 1st evaluation uploads model WAV once via Files API and returns status=done synchronously
   const fd1 = new FormData();
   fd1.set('script_id', '10000000-0000-4000-8000-000000000001');
   fd1.set('client_metrics', JSON.stringify({ trimmedDurationSec: 3.1 }));
-  fd1.set('audio', new File([makeSpeechWav(1.0)], 'r1.wav', { type: 'audio/wav' }));
+  fd1.set('audio', new File([quietWav], 'r1.wav', { type: 'audio/wav' }));
   const r1 = await handler(
     new Request('https://fn.test/evaluate', {
       method: 'POST',
@@ -761,8 +790,11 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
   const b1 = await r1.json();
   assertEquals(b1.status, 'done');
   assertEquals(b1.attempt.total_score, 96);
-  assertEquals(b1.attempt.feedback.score_version, 2);
+  assertEquals(b1.attempt.feedback.score_version, 3);
   assertEquals(b1.attempt.feedback.timing.cached_tokens, 800);
+  assertEquals(b1.attempt.feedback.content.loudness.active_rms_dbfs, -43.9);
+  assertEquals(b1.attempt.feedback.warnings, []);
+  assertEquals(new Uint8Array((await store.downloadObject(b1.attempt.user_wav_path))!), quietWav);
   assertEquals(fileUploadCalls, 1);
 
   // 2nd evaluation hits warm Files API cache -> 0 additional uploads!

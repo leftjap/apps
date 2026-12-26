@@ -66,6 +66,21 @@ describe('audio.js: trimSilence, analyzePcm, compareMetrics', () => {
     assert.ok(m.endingDropDb < -2, `expected negative endingDropDb, got ${m.endingDropDb}`);
   });
 
+  it('reports the same pauses and duration regardless of microphone level', () => {
+    const sr = 16000;
+    const noise = (sec) => Float32Array.from({ length: Math.floor(sr * sec) }, (_, i) => (((i * 7919) % 200) / 100 - 1) * 0.0005);
+    const buf = concat(noise(1), makeTone(sr, 1.5, 0.3), noise(0.6), makeTone(sr, 1.5, 0.05), noise(0.8), makeTone(sr, 1, 0.2), noise(1));
+    const base = analyzePcm(buf, sr);
+    assert.equal(base.pauseCount, 2);
+    for (const gain of [0.3, 0.1, 0.03]) {
+      const m = analyzePcm(buf.map((v) => v * gain), sr);
+      assert.deepEqual([m.pauseCount, m.trimmedDurationSec, m.speechRatio], [base.pauseCount, base.trimmedDurationSec, base.speechRatio]);
+    }
+    const sparse = analyzePcm(concat(noise(20), makeTone(sr, 1.5, 0.2), noise(20)), sr);
+    assert.ok(Math.abs(sparse.trimmedDurationSec - 1.5) <= 0.1);
+    assert.equal(analyzePcm(noise(5), sr).hasSpeech, false);
+  });
+
   it('compareMetrics uses trimmedDurationSec so leading silence does not distort speed ratio', () => {
     const cmp = compareMetrics(
       { durationSec: 12, trimmedDurationSec: 10, pauseCount: 4, avgPauseSec: 0.6, maxPauseSec: 0.9 },

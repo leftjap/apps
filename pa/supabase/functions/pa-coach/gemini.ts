@@ -101,7 +101,6 @@ export interface SpeechGate {
   peakDbfs: number;
   activeSec: number;
   medianActiveDbfs: number;
-  lowVolume: boolean;
 }
 
 export interface MisreadItem {
@@ -201,8 +200,8 @@ export function getWavDurationSec(bytes: Uint8Array): number {
 }
 
 export function analyzeSpeechPresence(bytes: Uint8Array): SpeechGate {
-  const failOpen: SpeechGate = { ok: true, peakDbfs: 0, activeSec: 1, medianActiveDbfs: -20, lowVolume: false };
-  if (bytes.byteLength < 44) return { ok: false, reason: 'no_speech', peakDbfs: -120, activeSec: 0, medianActiveDbfs: -120, lowVolume: true };
+  const failOpen: SpeechGate = { ok: true, peakDbfs: 0, activeSec: 1, medianActiveDbfs: -20 };
+  if (bytes.byteLength < 44) return { ok: false, reason: 'no_speech', peakDbfs: -120, activeSec: 0, medianActiveDbfs: -120 };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let audioFormat = 0;
   let channels = 0;
@@ -233,7 +232,7 @@ export function analyzeSpeechPresence(bytes: Uint8Array): SpeechGate {
   const bytesPerSampleFrame = 2 * channels;
   const totalSamples = Math.floor(dataSize / bytesPerSampleFrame);
   if (totalSamples <= 0) {
-    return { ok: false, reason: 'no_speech', peakDbfs: -120, activeSec: 0, medianActiveDbfs: -120, lowVolume: true };
+    return { ok: false, reason: 'no_speech', peakDbfs: -120, activeSec: 0, medianActiveDbfs: -120 };
   }
   const frameSamples = Math.max(80, Math.round(sampleRate * 0.02)); // 20ms
   const dbs: number[] = [];
@@ -254,7 +253,7 @@ export function analyzeSpeechPresence(bytes: Uint8Array): SpeechGate {
     dbs.push(rms > 0 ? 20 * Math.log10(rms) : -120);
   }
   if (!dbs.length) {
-    return { ok: false, reason: 'no_speech', peakDbfs: -120, activeSec: 0, medianActiveDbfs: -120, lowVolume: true };
+    return { ok: false, reason: 'no_speech', peakDbfs: -120, activeSec: 0, medianActiveDbfs: -120 };
   }
   const sorted = [...dbs].sort((a, b) => a - b);
   const noiseFloor = sorted[Math.floor(sorted.length * 0.1)] ?? -120;
@@ -264,14 +263,13 @@ export function analyzeSpeechPresence(bytes: Uint8Array): SpeechGate {
   const activeSec = Number((active.length * 0.02).toFixed(2));
   const peakDbfs = Number((peakAbs > 0 ? 20 * Math.log10(peakAbs / 32768) : -120).toFixed(1));
   const medianActiveDbfs = Number((active.length ? active[active.length >> 1] : -120).toFixed(1));
-  const lowVolume = medianActiveDbfs < -35;
   if (peakDbfs < -45 || activeSec < 0.35) {
-    return { ok: false, reason: 'no_speech', peakDbfs, activeSec, medianActiveDbfs, lowVolume };
+    return { ok: false, reason: 'no_speech', peakDbfs, activeSec, medianActiveDbfs };
   }
   if (activeSec < 0.55) {
-    return { ok: false, reason: 'too_short', peakDbfs, activeSec, medianActiveDbfs, lowVolume };
+    return { ok: false, reason: 'too_short', peakDbfs, activeSec, medianActiveDbfs };
   }
-  return { ok: true, peakDbfs, activeSec, medianActiveDbfs, lowVolume };
+  return { ok: true, peakDbfs, activeSec, medianActiveDbfs };
 }
 
 const CONTRACTION_MAP: Record<string, string[]> = {
@@ -933,7 +931,6 @@ export function buildGeminiPayload(params: {
   rubricSpec: RubricSpec;
   modelMetrics: Record<string, unknown>;
   clientMetrics: Record<string, unknown>;
-  lowVolume?: boolean;
   thinkingLevel?: string;
   thinkingBudget?: number;
 }) {
@@ -968,7 +965,6 @@ export function buildGeminiPayload(params: {
     avgPauseSec: params.clientMetrics?.avgPauseSec,
     endingDropDb: params.clientMetrics?.endingDropDb,
   };
-  if (params.lowVolume) dynamicUserAcoustic.lowVolume = true;
 
   // Keep systemInstruction + AUDIO A prefix 100% static so Gemini Implicit Prefix Caching caches rules + rubric + AUDIO A!
   const systemText = [
@@ -1372,7 +1368,7 @@ export async function callGeminiEvaluation(
       }
 
       const warnings: string[] = [];
-      if (params.lowVolume) warnings.push('녹음 음량이 다소 작습니다. 마이크에 조금 더 가까이 대고 읽어 보세요.');
+      if (params.lowVolume) warnings.push('녹음 음량이 매우 작습니다. 마이크에 조금 더 가까이 대고 읽어 보세요.');
 
       const usage = data?.usageMetadata || {};
       const geminiMs = Date.now() - tStart;
@@ -1385,7 +1381,7 @@ export async function callGeminiEvaluation(
         rubric,
         rawSpokenTimings,
         feedback: {
-          score_version: 2,
+          score_version: 3,
           verdict,
           overall_comment: overallComment,
           top_priorities: [],

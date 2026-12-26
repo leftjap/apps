@@ -30,6 +30,35 @@ function smoothActiveFrames(frames, thresh) {
   return smooth;
 }
 
+const SPEECH_MIN_REF = 0.0016; // -56 dBFS: quieter than this is room noise, not speech
+
+// Gain-invariant speech threshold: same pauses at any mic level.
+function speechThreshold(frames) {
+  const sorted = Float32Array.from(frames).sort();
+  const at = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] || 0;
+  const ref = Math.max(at(0.9), at(0.99) * 0.4); // p99 term covers short speech inside a long recording
+  const thresh = ref < SPEECH_MIN_REF ? Infinity : Math.max(ref * 0.14, Math.min(at(0.1) * 2, ref * 0.5));
+  return { ref, thresh };
+}
+
+// First/last speech frame, skipping isolated edge blips (<0.1s followed by >=0.35s of silence).
+function speechBounds(smooth, frameSec) {
+  const runs = [];
+  for (let i = 0; i < smooth.length; i++) {
+    if (!smooth[i]) continue;
+    const s = i;
+    while (i + 1 < smooth.length && smooth[i + 1]) i++;
+    runs.push([s, i]);
+  }
+  const blip = (r) => (r[1] - r[0] + 1) * frameSec < 0.1;
+  const gap = (a, b) => (b[0] - a[1] - 1) * frameSec >= 0.35;
+  let lo = 0;
+  let hi = runs.length - 1;
+  while (lo < hi && blip(runs[lo]) && gap(runs[lo], runs[lo + 1])) lo++;
+  while (hi > lo && blip(runs[hi]) && gap(runs[hi - 1], runs[hi])) hi--;
+  return { first: runs[lo][0], last: runs[hi][1] };
+}
+
 export function trimSilence(samples, sampleRate) {
   if (!samples || samples.length === 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) {
     return { hasSpeech: false, startSample: 0, endSample: 0, trimStartSec: 0, trimEndSec: 0, trimmedDurationSec: 0 };
@@ -38,9 +67,7 @@ export function trimSilence(samples, sampleRate) {
   if (frames.length === 0) {
     return { hasSpeech: false, startSample: 0, endSample: 0, trimStartSec: 0, trimEndSec: 0, trimmedDurationSec: 0 };
   }
-  const sorted = Float32Array.from(frames).sort();
-  const p90 = sorted[Math.floor(sorted.length * 0.9)] || 0;
-  const thresh = Math.max(0.008, p90 * 0.14);
+  const { thresh } = speechThreshold(frames);
   const smooth = smoothActiveFrames(frames, thresh);
 
   let activeCount = 0;
@@ -50,10 +77,7 @@ export function trimSilence(samples, sampleRate) {
     return { hasSpeech: false, startSample: 0, endSample: 0, trimStartSec: 0, trimEndSec: 0, trimmedDurationSec: 0 };
   }
 
-  let first = 0;
-  while (first < smooth.length && !smooth[first]) first++;
-  let last = smooth.length - 1;
-  while (last > first && !smooth[last]) last--;
+  const { first, last } = speechBounds(smooth, frameSec);
 
   const trimStartSec = Number((first * frameSec).toFixed(2));
   const trimEndSec = Number(((last + 1) * frameSec).toFixed(2));
@@ -100,7 +124,7 @@ export function computeRms50msBase64(samples, sampleRate, p90Ref = 0) {
     const sorted = Float32Array.from(frames).sort();
     norm = sorted[Math.floor(sorted.length * 0.9)] || 0;
   }
-  const denom = Math.max(norm, 0.01);
+  const denom = Math.max(norm, SPEECH_MIN_REF);
   const bytes = new Uint8Array(Math.min(frames.length, 4000)); // up to 200s
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = Math.max(0, Math.min(255, Math.round((frames[i] / denom) * 255)));
@@ -131,11 +155,9 @@ export function analyzePcm(samples, sampleRate) {
   const { frames, frameSec } = computeRmsFrames(samples, sampleRate, 0.02);
   if (frames.length === 0) return empty;
 
-  const sorted = Float32Array.from(frames).sort();
-  const p90 = sorted[Math.floor(sorted.length * 0.9)] || 0;
-  const thresh = Math.max(0.008, p90 * 0.14);
+  const { ref, thresh } = speechThreshold(frames);
   const smooth = smoothActiveFrames(frames, thresh);
-  const rms50ms = computeRms50msBase64(samples, sampleRate, p90);
+  const rms50ms = computeRms50msBase64(samples, sampleRate, ref);
 
   const bins = 120;
   const rmsTimeline = [];
@@ -146,7 +168,7 @@ export function analyzePcm(samples, sampleRate) {
     for (let k = a; k < e && k < frames.length; k++) {
       if (frames[k] > m) m = frames[k];
     }
-    rmsTimeline.push(Number(Math.min(1, m / Math.max(p90, 0.01)).toFixed(3)));
+    rmsTimeline.push(Number(Math.min(1, m / Math.max(ref, SPEECH_MIN_REF)).toFixed(3)));
   }
 
   let totalActive = 0;
@@ -156,10 +178,7 @@ export function analyzePcm(samples, sampleRate) {
     return { ...empty, rmsTimeline, rms50ms };
   }
 
-  let first = 0;
-  while (first < smooth.length && !smooth[first]) first++;
-  let last = smooth.length - 1;
-  while (last > first && !smooth[last]) last--;
+  const { first, last } = speechBounds(smooth, frameSec);
 
   const trimStartSec = Number((first * frameSec).toFixed(2));
   const trimEndSec = Number(((last + 1) * frameSec).toFixed(2));
