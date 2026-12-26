@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BRANCH_ELEMENT_IDX,
+  BRANCH_MAIN_STEM,
+  ELEMENTS,
+  STEM_ELEMENT_IDX,
+  TEN_STEM_NATURES,
+  TWELVE_BRANCH_NATURES,
   analyzeHangulName,
   calculateSaju,
   checkSamjae,
   getLichunJdUtc,
+  josa,
   jdUtcToKst,
   withTopicParticle,
 } from '../src/saju.js';
@@ -138,4 +145,15 @@ test('한글 이름 소리오행(NFD 정규화, 상생 vs 동일 오행 구분) 
   // 한국어 조사 은/는
   assert.equal(withTopicParticle('지민'), '지민은');
   assert.equal(withTopicParticle('유나'), '유나는');
+});
+
+test('10일간·12지지 자연물 데이터: 오행 배속이 천간·지지 표와 일치하고 조사가 정확함', () => {
+  assert.equal(TEN_STEM_NATURES.length, 10);
+  assert.equal(new Set(TEN_STEM_NATURES.map((x) => x.name)).size, 10);
+  TEN_STEM_NATURES.forEach((x, i) => assert.equal(x.element, ELEMENTS[STEM_ELEMENT_IDX[i]]));
+  assert.equal(new Set(TWELVE_BRANCH_NATURES).size, 12);
+  // 지지 본기의 오행은 그 지지의 오행과 같아야 한다
+  BRANCH_MAIN_STEM.forEach((stem, b) => assert.equal(STEM_ELEMENT_IDX[stem], BRANCH_ELEMENT_IDX[b]));
+  assert.equal(josa('큰 나무', '과', '와'), '큰 나무와');
+  assert.equal(josa('마른 흙', '이', '가'), '마른 흙이');
 });

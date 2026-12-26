@@ -3,10 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>오늘의 럭키 | 매일 12띠 순위 · 내 60유형 데일리 사주</title>
-  <meta name="description" content="로그인 없이 바로 보는 오늘의 12띠 순위, 같은 띠라도 태어난 날로 달라지는 60유형 오늘의 운세 영수증, 도화살·역마살, 오늘 둘의 합.">
-  <meta name="theme-color" content="#FBF7F0">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23FBF7F0'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='40'%3E%F0%9F%8D%80%3C/text%3E%3C/svg%3E">
+  <meta name="color-scheme" content="light dark">
+  <title>오늘의 럭키 | 열 가지 사주 기질로 읽는 오늘</title>
+  <meta name="description" content="로그인 없이 바로 보는 오늘의 사주 기질 흐름. 태어난 날로 정해지는 열 가지 기질이 오늘의 기운을 만나 어떻게 흐르는지 쉬운 자연 비유로 읽어 드립니다.">
+  <meta name="theme-color" content="#F4EFE6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23B83B2A' d='M1 1h22v22H1z'/%3E%3Cpath fill='none' stroke='%23FBF9F4' stroke-width='1.8' d='M6 5.5h6.5V9H6v3.5h7M17.5 4.5v9M14.5 8.8h3M6.5 16.5h11v4'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=IBM+Plex+Mono:wght@400;500&family=Noto+Serif+KR:wght@500;700&display=swap">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
   <style>
 /*STYLE*/
   </style>
@@ -14,308 +21,283 @@
 <body>
   <a href="#main-content" class="skip-link visually-hidden">본문으로 바로가기</a>
 
-  <header class="site-header">
-    <div class="header-inner">
-      <div class="brand-row">
-        <button type="button" class="brand-btn" data-view="home" aria-label="오늘의 럭키 홈으로">
-          <span class="brand-mark" aria-hidden="true">🍀</span>
-          <span class="brand-text">오늘의 럭키</span>
-        </button>
-        <div class="date-pill" id="header-date-pill">오늘</div>
-      </div>
-
+  <header class="masthead">
+    <div class="masthead-inner">
+      <button type="button" class="wordmark" data-view="home" aria-label="오늘의 럭키 홈으로">
+        <svg class="seal" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path class="seal-bg" d="M1.2 1.6 22.6 1 23 22.5 1.5 23Z"/>
+          <path class="seal-line" d="M6 5.5h6.5V9H6v3.5h7M17.5 4.5v9M14.5 8.8h3M6.5 16.5h11v4"/>
+        </svg>
+        <span class="wordmark-text">오늘의 럭키</span>
+      </button>
       <nav class="primary-nav" aria-label="화면 전환">
-        <button type="button" class="nav-btn" data-view="home" aria-current="page">오늘 순위</button>
-        <button type="button" class="nav-btn" data-view="me">내 운세</button>
-        <button type="button" class="nav-btn" data-view="compat">오늘 둘의 합</button>
+        <button type="button" class="nav-btn" data-view="home" aria-current="page">오늘</button>
+        <button type="button" class="nav-btn" data-view="me">내 사주</button>
+        <button type="button" class="nav-btn" data-view="compat">둘의 합</button>
       </nav>
     </div>
   </header>
 
+  <div class="dateline">
+    <p class="dateline-inner" id="dateline"></p>
+  </div>
+
   <main id="main-content" class="page-main" tabindex="-1">
     <div id="shared-preview-slot" hidden></div>
 
-    <!-- =================================================================== -->
-    <!-- 1. 홈: 날짜 기준 오늘의 12띠 순위 + 내 순위 빠른 진입                 -->
-    <!-- =================================================================== -->
-    <section id="view-home" class="view-section">
-      <div class="hero-header">
-        <p class="eyebrow" id="home-eyebrow">매일 바뀌는 날짜 기준 순위</p>
-        <h1 id="home-heading" tabindex="-1">오늘의 12띠 순위와 내 진짜 순위</h1>
-        <p class="hero-sub">같은 띠라도 태어난 날 기운에 따라 60유형 중 오늘 순위가 달라져요.</p>
+    <!-- 1. 오늘: 오늘의 기운 + 생일 입력(또는 내 요약) + 열 가지 기질 흐름 -->
+    <section id="view-home" class="view" aria-labelledby="home-heading">
+      <div class="home-top">
+        <div class="day-hero">
+          <div class="day-hero-head">
+            <p class="kicker" id="home-kicker">오늘의 기운</p>
+            <div class="date-switch" role="group" aria-label="날짜 이동">
+              <button type="button" class="date-btn" id="btn-prev-day">전날</button>
+              <button type="button" class="date-btn" id="btn-today">오늘</button>
+              <button type="button" class="date-btn" id="btn-next-day">다음 날</button>
+            </div>
+          </div>
+          <h1 id="home-heading" class="day-title" tabindex="-1"></h1>
+          <div class="day-scene" id="day-scene" aria-hidden="true"></div>
+          <p class="day-weather" id="day-weather"></p>
+        </div>
+
+        <div class="home-entry">
+          <article id="my-summary" class="stub" hidden></article>
+
+          <article id="start-card" class="stub">
+            <h2 class="stub-title">나는 열 가지 중 어떤 기질일까</h2>
+            <form id="profile-form" class="form" novalidate>
+              <fieldset class="bare-fieldset">
+                <legend class="sr-only">내 생년월일</legend>
+                <div class="field">
+                  <label for="input-birth">생년월일 <span class="label-note" id="birth-hint">양력 기준</span></label>
+                  <div class="birth-row">
+                    <input id="input-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="birth-hint birth-error">
+                    <button type="submit" class="btn btn-primary">내 기질 보기</button>
+                  </div>
+                  <span id="birth-error" class="field-error" role="alert" hidden></span>
+                </div>
+              </fieldset>
+
+              <details class="optional">
+                <summary>태어난 시각과 이름도 넣기 <span class="label-note" id="time-hint">몰라도 괜찮아요</span></summary>
+                <fieldset class="bare-fieldset optional-grid">
+                  <legend class="sr-only">더 자세한 정보 (선택)</legend>
+                  <div class="field">
+                    <label for="input-name">별명 또는 이름</label>
+                    <input id="input-name" name="name" type="text" maxlength="20" placeholder="한글이면 소리 풀이도 나와요" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+                  </div>
+                  <div class="field">
+                    <label for="input-time">태어난 시각</label>
+                    <input id="input-time" name="birthTime" type="time" aria-describedby="time-hint time-error">
+                    <span id="time-error" class="field-error" role="alert" hidden></span>
+                  </div>
+                  <div class="field">
+                    <label for="input-birth-city">태어난 곳</label>
+                    <select id="input-birth-city" name="birthCity"></select>
+                  </div>
+                  <div class="field">
+                    <label for="input-current-city">지금 사는 곳</label>
+                    <select id="input-current-city" name="currentCity"></select>
+                  </div>
+                </fieldset>
+              </details>
+              <p class="fine">로그인 없이 바로 나오고, 입력한 정보는 이 브라우저에만 저장됩니다.</p>
+            </form>
+          </article>
+        </div>
       </div>
 
-      <article id="saved-profile-banner" class="card my-banner" hidden></article>
-
-      <article id="quick-start-card" class="card start-card">
-        <div class="card-head">
-          <h2>내 60유형 중 오늘 순위 보기</h2>
-          <span class="chip chip-soft">로그인 없음 · 5초</span>
+      <section class="board" aria-labelledby="board-title">
+        <div class="board-head">
+          <h2 id="board-title" class="section-title">열 가지 기질의 오늘</h2>
+          <p class="section-lede">사주에서는 태어난 날의 첫 글자를 타고난 기질로 봅니다. 그 열 가지가 오늘의 기운을 만난 모습입니다.</p>
         </div>
-        <form id="profile-form" class="lucky-form" novalidate aria-labelledby="quick-form-label">
-          <p id="quick-form-label" class="form-desc">생년월일만 넣어도 바로 나와요. 별명과 태어난 시간은 몰라도 괜찮아요.</p>
+        <div id="stem-board"></div>
 
-          <div class="field">
-            <label for="input-birth">생년월일 <span class="req" aria-hidden="true">*</span></label>
-            <input id="input-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="birth-hint birth-error">
-            <span id="birth-hint" class="hint">양력 기준 (예: 1995-07-14)</span>
-            <span id="birth-error" class="field-error" role="alert" hidden></span>
-          </div>
-
-          <details class="optional-details" id="optional-details">
-            <summary>더 자세히 보기 (선택: 별명·이름 · 태어난 시각 · 도시)</summary>
-            <div class="optional-grid">
-              <div class="field">
-                <label for="input-name">별명 또는 이름</label>
-                <input id="input-name" name="name" type="text" maxlength="20" placeholder="예: 지민 (한글이면 소리 풀이 포함)" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
-              </div>
-
-              <div class="field">
-                <label for="input-time">태어난 시각 (모르면 비워 두세요)</label>
-                <input id="input-time" name="birthTime" type="time" aria-describedby="time-hint">
-                <span id="time-hint" class="hint">시·분까지 넣으면 진태양시·서머타임까지 정확히 반영돼요.</span>
-              </div>
-
-              <div class="field">
-                <label for="input-birth-city">태어난 곳 (시각 보정용)</label>
-                <select id="input-birth-city" name="birthCity"></select>
-              </div>
-
-              <div class="field">
-                <label for="input-current-city">지금 사는 곳 (한 줄 리듬 코멘트용)</label>
-                <select id="input-current-city" name="currentCity"></select>
-              </div>
-            </div>
-          </details>
-
-          <div class="form-actions">
-            <button type="submit" class="btn btn-primary btn-block">내 오늘 순위 · 운세 영수증 뽑기</button>
-            <p class="storage-note">입력 정보는 내 폰 브라우저에만 저장돼요. (아이폰 사파리는 7일 이상 안 열면 초기화될 수 있어 ‘홈 화면에 추가’를 추천해요)</p>
-          </div>
-        </form>
-      </article>
-
-      <article class="card ranking-card">
-        <div class="ranking-top">
-          <div>
-            <h2 id="ranking-title">오늘의 12띠 순위</h2>
-            <p class="muted" id="ranking-subtitle">띠를 눌러 행운 색·숫자·아이템을 확인하세요.</p>
-          </div>
-          <div class="date-switch" role="group" aria-label="날짜 이동">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-prev-day">이전 날</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-today">오늘</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-next-day">다음 날</button>
+        <div class="publish">
+          <p class="publish-title">오늘의 열 가지 기질, 통째로 가져가기</p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-line" id="btn-copy-board"><span data-icon="copy"></span>텍스트 복사</button>
+            <button type="button" class="btn btn-line" id="btn-save-board"><span data-icon="save"></span>포스터 카드 보기·저장</button>
           </div>
         </div>
-
-        <div class="spotlight-grid" id="zodiac-spotlight"></div>
-        <ol class="zodiac-list" id="zodiac-ranking-list"></ol>
-
-        <div class="sns-bar">
-          <div class="sns-bar-copy">
-            <strong>SNS 채널용 12띠 순위표</strong>
-            <span>X · 스레드 · 인스타에 바로 올릴 수 있어요</span>
-          </div>
-          <div class="btn-group">
-            <button type="button" class="btn btn-outline btn-sm" id="btn-copy-sns-ranking">텍스트 복사</button>
-            <button type="button" class="btn btn-dark btn-sm" id="btn-download-sns-ranking">순위 이미지 보기·저장</button>
-          </div>
-        </div>
-      </article>
+      </section>
     </section>
 
-    <!-- =================================================================== -->
-    <!-- 2. 내 운세: 영수증 팩폭 카드 + 4개 분야 탭 + 캐릭터·신살·이름          -->
-    <!-- =================================================================== -->
-    <section id="view-me" class="view-section" hidden>
-      <div class="hero-header">
-        <p class="eyebrow" id="me-eyebrow">60유형 맞춤 영수증</p>
-        <h2 id="me-heading" class="view-title" tabindex="-1">내 운세 영수증</h2>
+    <!-- 2. 내 사주: 오늘의 운세 영수증 + 분야별 4탭 + 타고난 사주 -->
+    <section id="view-me" class="view" aria-labelledby="me-heading" hidden>
+      <h1 id="me-heading" class="sr-only" tabindex="-1">오늘의 운세 영수증</h1>
+
+      <div id="me-empty-state" class="stub empty" hidden>
+        <h2 class="stub-title">아직 생년월일이 없어요</h2>
+        <p>생년월일 한 칸만 넣으면 타고난 기질과 오늘의 운세 영수증이 바로 나옵니다.</p>
+        <button type="button" class="btn btn-primary" id="btn-go-input">생년월일 넣으러 가기</button>
       </div>
 
-      <div id="me-empty-state" class="card empty-card" hidden>
-        <h3>아직 내 생년월일이 없어요</h3>
-        <p class="muted">생년월일 한 칸만 넣으면 60유형 중 오늘 내 순위와 맞춤 운세 영수증이 바로 나옵니다.</p>
-        <button type="button" class="btn btn-primary" id="btn-go-input">생년월일 입력하러 가기</button>
-      </div>
+      <div id="me-content" class="me-grid" hidden>
+        <div class="me-receipt">
+          <article class="ticket" id="my-receipt-card" aria-label="오늘의 운세 영수증"></article>
 
-      <div id="me-content" hidden>
-        <article class="card receipt-card" id="my-receipt-card"></article>
-
-        <div class="share-privacy-row">
-          <input type="checkbox" id="chk-share-nickname" name="shareNickname">
-          <label for="chk-share-nickname">공유 이미지·텍스트에 입력한 별명 포함 (기본은 캐릭터 별명만 표시)</label>
-        </div>
-
-        <div class="action-strip">
-          <button type="button" class="btn btn-primary" id="btn-download-my-card">영수증 이미지 저장</button>
-          <button type="button" class="btn btn-outline" id="btn-copy-my-text">결과 텍스트 복사</button>
-          <button type="button" class="btn btn-outline" id="btn-copy-my-link">공유 링크 복사</button>
-          <button type="button" class="btn btn-ghost" id="btn-open-profile-edit">내 정보 수정</button>
-        </div>
-
-        <article class="card domain-card">
-          <div class="card-head">
-            <h3 class="section-subhead">분야별 오늘의 운세</h3>
-            <span class="chip chip-accent" id="focus-domain-badge">오늘의 핵심</span>
-          </div>
-
-          <div class="tabs-shell">
-            <div class="tablist" role="tablist" aria-label="운세 분야 선택" id="domain-tablist">
-              <button type="button" role="tab" id="tab-love" aria-selected="true" tabindex="0" data-domain="love">연애</button>
-              <button type="button" role="tab" id="tab-money" aria-selected="false" tabindex="-1" data-domain="money">돈</button>
-              <button type="button" role="tab" id="tab-work" aria-selected="false" tabindex="-1" data-domain="work">일</button>
-              <button type="button" role="tab" id="tab-condition" aria-selected="false" tabindex="-1" data-domain="condition">컨디션</button>
+          <div class="share-box">
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary" id="btn-save-my-card"><span data-icon="save"></span>카드 이미지 저장</button>
+              <button type="button" class="btn btn-line" id="btn-copy-my-text"><span data-icon="copy"></span>텍스트 복사</button>
+              <button type="button" class="btn btn-line" id="btn-copy-my-link"><span data-icon="link"></span>링크 복사</button>
             </div>
-            <div class="tabpanels-stack" id="domain-panels">
-              <div role="tabpanel" aria-labelledby="tab-love" data-panel="love" tabindex="0">
-                <div class="tab-panel-inner" id="panel-inner-love"></div>
-              </div>
-              <div role="tabpanel" aria-labelledby="tab-money" data-panel="money" hidden="until-found">
-                <div class="tab-panel-inner" id="panel-inner-money"></div>
-              </div>
-              <div role="tabpanel" aria-labelledby="tab-work" data-panel="work" hidden="until-found">
-                <div class="tab-panel-inner" id="panel-inner-work"></div>
-              </div>
-              <div role="tabpanel" aria-labelledby="tab-condition" data-panel="condition" hidden="until-found">
-                <div class="tab-panel-inner" id="panel-inner-condition"></div>
-              </div>
+            <div class="share-foot">
+              <label class="check"><input type="checkbox" id="chk-share-nickname" name="shareNickname"><span>공유할 때 내 별명 넣기</span></label>
+              <button type="button" class="text-btn" id="btn-open-profile-edit">정보 수정</button>
             </div>
           </div>
-        </article>
 
-        <article class="card character-card" id="my-character-card"></article>
+          <section class="block" aria-labelledby="domain-title">
+            <h2 class="section-title" id="domain-title">분야별 오늘</h2>
+            <div class="tablist" role="tablist" aria-labelledby="domain-title" id="domain-tablist">
+              <button type="button" role="tab" id="tab-love" aria-controls="panel-love" aria-selected="true" tabindex="0" data-domain="love">연애</button>
+              <button type="button" role="tab" id="tab-money" aria-controls="panel-money" aria-selected="false" tabindex="-1" data-domain="money">돈</button>
+              <button type="button" role="tab" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" data-domain="work">일</button>
+              <button type="button" role="tab" id="tab-condition" aria-controls="panel-condition" aria-selected="false" tabindex="-1" data-domain="condition">컨디션</button>
+            </div>
+            <div id="domain-panels">
+              <div role="tabpanel" id="panel-love" aria-labelledby="tab-love" data-panel="love" tabindex="0"><div class="tab-inner" id="panel-inner-love"></div></div>
+              <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" data-panel="money" hidden="until-found"><div class="tab-inner" id="panel-inner-money"></div></div>
+              <div role="tabpanel" id="panel-work" aria-labelledby="tab-work" data-panel="work" hidden="until-found"><div class="tab-inner" id="panel-inner-work"></div></div>
+              <div role="tabpanel" id="panel-condition" aria-labelledby="tab-condition" data-panel="condition" hidden="until-found"><div class="tab-inner" id="panel-inner-condition"></div></div>
+            </div>
+          </section>
+        </div>
 
-        <article class="card cta-banner">
-          <div>
-            <h3 class="section-subhead">친구·연인·최애랑 오늘 둘의 합 보기</h3>
-            <p class="muted">상대 생일만 넣으면 오늘 케미 점수와 같이 해 볼 일을 바로 뽑아 드려요.</p>
-          </div>
-          <button type="button" class="btn btn-dark" data-view="compat">오늘 둘의 합 보러 가기</button>
-        </article>
+        <div class="me-detail">
+          <section class="block" id="my-character" aria-labelledby="character-title"></section>
+
+          <aside class="block cross-link">
+            <p>친구나 연인의 생일을 넣으면 오늘 둘이 어떤 사이인지 볼 수 있어요.</p>
+            <button type="button" class="btn btn-line" data-view="compat">둘의 합 보기<span data-icon="arrow"></span></button>
+          </aside>
+        </div>
       </div>
     </section>
 
-    <!-- =================================================================== -->
-    <!-- 3. 오늘 둘의 합 (친구·연인·최애 비교)                                 -->
-    <!-- =================================================================== -->
-    <section id="view-compat" class="view-section" hidden>
-      <div class="hero-header">
-        <p class="eyebrow">친구 · 연인 · 최애 대입</p>
-        <h2 id="compat-heading" class="view-title" tabindex="-1">오늘 둘의 합</h2>
-        <p class="hero-sub">두 사람 생년월일만으로 오늘 케미 점수와 한 줄 비유를 확인하세요. 공유 카드에 생일·실명은 기본으로 안 들어가요.</p>
-      </div>
+    <!-- 3. 오늘 둘의 합 -->
+    <section id="view-compat" class="view" aria-labelledby="compat-heading" hidden>
+      <div class="compat-grid">
+        <div class="compat-entry">
+          <h1 id="compat-heading" class="page-title" tabindex="-1">오늘 둘의 합</h1>
+          <p class="section-lede">두 사람의 생년월일로 타고난 기질이 만나는 방식을 봅니다. 누구를 먼저 넣어도 결과는 같습니다.</p>
 
-      <article class="card">
-        <form id="compat-form" class="lucky-form" novalidate aria-label="오늘 둘의 합 입력">
-          <div class="compat-inputs">
-            <fieldset class="compat-box">
-              <legend>첫 번째 사람 (나)</legend>
+          <form id="compat-form" class="form" novalidate aria-labelledby="compat-heading">
+            <fieldset class="person">
+              <legend>첫 번째 사람</legend>
               <div class="field">
-                <label for="compat-name-a">별명</label>
+                <label for="compat-birth-a">생년월일</label>
+                <input id="compat-birth-a" name="birthA" type="date" min="1900-01-01" required aria-describedby="compat-error-a">
+              </div>
+              <div class="field">
+                <label for="compat-name-a">별명 <span class="label-note">선택</span></label>
                 <input id="compat-name-a" name="nameA" type="text" maxlength="16" placeholder="나" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
               </div>
-              <div class="field">
-                <label for="compat-birth-a">생년월일 <span class="req" aria-hidden="true">*</span></label>
-                <input id="compat-birth-a" name="birthA" type="date" min="1900-01-01" required aria-describedby="compat-error">
-              </div>
+              <span id="compat-error-a" class="field-error" role="alert" hidden></span>
             </fieldset>
+            <fieldset class="person">
+              <legend>두 번째 사람</legend>
+              <div class="field">
+                <label for="compat-birth-b">생년월일</label>
+                <input id="compat-birth-b" name="birthB" type="date" min="1900-01-01" required aria-describedby="compat-error-b">
+              </div>
+              <div class="field">
+                <label for="compat-name-b">별명 <span class="label-note">선택</span></label>
+                <input id="compat-name-b" name="nameB" type="text" maxlength="16" placeholder="상대" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+              </div>
+              <span id="compat-error-b" class="field-error" role="alert" hidden></span>
+            </fieldset>
+            <button type="submit" class="btn btn-primary btn-block">둘의 합 보기</button>
+          </form>
+        </div>
 
-            <fieldset class="compat-box">
-              <legend>두 번째 사람 (상대)</legend>
-              <div class="field">
-                <label for="compat-name-b">별명</label>
-                <input id="compat-name-b" name="nameB" type="text" maxlength="16" placeholder="친구 / 연인 / 최애" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+        <div class="compat-output">
+          <div class="compat-idle" id="compat-idle" aria-hidden="true"></div>
+          <div id="compat-result" hidden>
+            <article id="compat-result-card" class="ticket" tabindex="-1" aria-label="오늘 둘의 합 결과"></article>
+            <div class="share-box">
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="btn-save-compat"><span data-icon="save"></span>카드 이미지 저장</button>
+                <button type="button" class="btn btn-line" id="btn-copy-compat"><span data-icon="copy"></span>텍스트 복사</button>
               </div>
-              <div class="field">
-                <label for="compat-birth-b">생년월일 <span class="req" aria-hidden="true">*</span></label>
-                <input id="compat-birth-b" name="birthB" type="date" min="1900-01-01" required aria-describedby="compat-error">
+              <div class="share-foot">
+                <label class="check"><input type="checkbox" id="chk-compat-nickname" name="compatNickname"><span>공유할 때 별명 넣기</span></label>
               </div>
-            </fieldset>
+            </div>
           </div>
-          <p id="compat-error" class="field-error" role="alert" hidden></p>
-          <button type="submit" class="btn btn-primary btn-block">오늘 둘의 합 확인하기</button>
-        </form>
-      </article>
-
-      <article id="compat-result-card" class="card receipt-card" hidden></article>
+        </div>
+      </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <p>오늘의 럭키 · 만세력 계산 기반 데일리 운세 · 오락 및 일상 참고용으로 가볍게 즐겨 주세요.</p>
-    <p class="footer-sub">입력 정보는 브라우저에만 저장되며 공유 링크·이미지에는 생년월일과 실명을 기본으로 담지 않습니다.</p>
+    <p>오늘의 럭키는 만세력 계산으로 만든 하루 운세입니다. 가볍게 즐겨 주세요.</p>
+    <p>공유 링크와 이미지에는 생년월일과 이름을 기본으로 담지 않습니다.</p>
   </footer>
 
-  <!-- 띠 상세 네이티브 모달 -->
-  <dialog id="zodiac-dialog" class="lucky-dialog" closedby="any" aria-labelledby="zodiac-dialog-title">
-    <div class="dialog-inner">
-      <div class="dialog-head">
-        <h1 id="zodiac-dialog-title" class="dialog-title">띠 상세</h1>
-        <form method="dialog">
-          <button type="submit" value="close" class="icon-close-btn" aria-label="닫기">✕</button>
-        </form>
-      </div>
-      <div id="zodiac-dialog-body"></div>
-      <div class="dialog-foot">
-        <button type="button" class="btn btn-primary btn-block" id="btn-zodiac-to-me">내 생일로 60유형 중 진짜 순위 보기</button>
-      </div>
+  <!-- 기질 상세 -->
+  <dialog id="stem-dialog" class="sheet" closedby="any" aria-labelledby="stem-dialog-title">
+    <div class="sheet-inner">
+      <form method="dialog" class="sheet-close"><button type="submit" value="close" class="icon-btn" aria-label="닫기"><span data-icon="cross"></span></button></form>
+      <div id="stem-dialog-body"></div>
+      <button type="button" class="btn btn-primary btn-block" id="btn-stem-to-me">내 생일로 내 기질 찾기</button>
     </div>
   </dialog>
 
-  <!-- 프로필 수정 네이티브 모달 -->
-  <dialog id="profile-dialog" class="lucky-dialog" closedby="any" aria-labelledby="profile-dialog-title">
-    <div class="dialog-inner">
-      <div class="dialog-head">
-        <h1 id="profile-dialog-title" class="dialog-title">내 정보 수정</h1>
-        <form method="dialog">
-          <button type="submit" value="close" class="icon-close-btn" aria-label="닫기">✕</button>
-        </form>
-      </div>
-      <form id="edit-profile-form" class="lucky-form" novalidate>
-        <div class="field">
-          <label for="edit-birth">생년월일 <span class="req" aria-hidden="true">*</span></label>
-          <input id="edit-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="edit-error">
-        </div>
-        <div class="field">
-          <label for="edit-name">별명 또는 이름 (선택)</label>
-          <input id="edit-name" name="name" type="text" maxlength="20" placeholder="예: 지민" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
-        </div>
-        <div class="field">
-          <label for="edit-time">태어난 시각 (모르면 비워 두세요)</label>
-          <input id="edit-time" name="birthTime" type="time">
-        </div>
-        <div class="field">
-          <label for="edit-birth-city">태어난 곳</label>
-          <select id="edit-birth-city" name="birthCity"></select>
-        </div>
-        <div class="field">
-          <label for="edit-current-city">지금 사는 곳</label>
-          <select id="edit-current-city" name="currentCity"></select>
-        </div>
-        <p id="edit-error" class="field-error" role="alert" hidden></p>
-        <div class="dialog-actions">
-          <button type="button" class="btn btn-ghost" id="btn-reset-profile">저장 지우기</button>
+  <!-- 내 정보 수정 -->
+  <dialog id="profile-dialog" class="sheet" closedby="any" aria-labelledby="profile-dialog-title">
+    <div class="sheet-inner">
+      <form method="dialog" class="sheet-close"><button type="submit" value="close" class="icon-btn" aria-label="닫기"><span data-icon="cross"></span></button></form>
+      <h2 id="profile-dialog-title" class="sheet-title">내 정보 수정</h2>
+      <form id="edit-profile-form" class="form" novalidate>
+        <fieldset class="bare-fieldset optional-grid">
+          <legend class="sr-only">내 정보</legend>
+          <div class="field field-wide">
+            <label for="edit-birth">생년월일 <span class="label-note">양력 기준</span></label>
+            <input id="edit-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="edit-error">
+            <span id="edit-error" class="field-error" role="alert" hidden></span>
+          </div>
+          <div class="field">
+            <label for="edit-name">별명 또는 이름</label>
+            <input id="edit-name" name="name" type="text" maxlength="20" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="edit-time">태어난 시각</label>
+            <input id="edit-time" name="birthTime" type="time" aria-describedby="edit-time-error">
+            <span id="edit-time-error" class="field-error" role="alert" hidden></span>
+          </div>
+          <div class="field">
+            <label for="edit-birth-city">태어난 곳</label>
+            <select id="edit-birth-city" name="birthCity"></select>
+          </div>
+          <div class="field">
+            <label for="edit-current-city">지금 사는 곳</label>
+            <select id="edit-current-city" name="currentCity"></select>
+          </div>
+        </fieldset>
+        <div class="btn-row">
           <button type="submit" class="btn btn-primary">저장하고 다시 보기</button>
+          <button type="button" class="btn btn-line" id="btn-reset-profile">저장 지우기</button>
         </div>
       </form>
     </div>
   </dialog>
 
-  <!-- 이미지 미리보기·저장·공유 모달 (카톡·인스타 인앱 브라우저 호환) -->
-  <dialog id="image-dialog" class="lucky-dialog" closedby="any" aria-labelledby="image-dialog-title">
-    <div class="dialog-inner">
-      <div class="dialog-head">
-        <h1 id="image-dialog-title" class="dialog-title">카드 이미지 저장</h1>
-        <form method="dialog">
-          <button type="submit" value="close" class="icon-close-btn" aria-label="닫기">✕</button>
-        </form>
-      </div>
-      <p class="muted" style="margin: 0;">바로 저장이 안 되는 앱 안에서는 아래 이미지를 길게 눌러 저장할 수 있어요.</p>
-      <img id="image-dialog-preview" class="preview-img" src="" alt="생성된 운세 카드 이미지" width="540" height="675">
-      <div class="dialog-actions">
-        <button type="button" class="btn btn-outline" id="btn-image-share" hidden>공유하기</button>
-        <button type="button" class="btn btn-primary btn-block" id="btn-image-download">PNG 파일 저장</button>
+  <!-- 공유 카드 미리보기 (인앱 브라우저에서는 길게 눌러 저장) -->
+  <dialog id="image-dialog" class="sheet" closedby="any" aria-labelledby="image-dialog-title">
+    <div class="sheet-inner">
+      <form method="dialog" class="sheet-close"><button type="submit" value="close" class="icon-btn" aria-label="닫기"><span data-icon="cross"></span></button></form>
+      <h2 id="image-dialog-title" class="sheet-title">카드 이미지</h2>
+      <img id="image-dialog-preview" class="preview-img" alt="" width="540" height="675">
+      <p class="fine">저장 버튼이 듣지 않는 앱에서는 이미지를 길게 눌러 저장하세요.</p>
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary" id="btn-image-download"><span data-icon="save"></span>PNG 저장</button>
+        <button type="button" class="btn btn-line" id="btn-image-share" hidden>공유하기</button>
       </div>
     </div>
   </dialog>

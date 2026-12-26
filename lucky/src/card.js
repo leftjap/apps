@@ -1,17 +1,31 @@
-// Canvas 기반 공유용 PNG 카드 생성기 + 개인정보(생년월일·실명) 없는 공유 링크/텍스트 빌더
+// 공유용 포스터 PNG(1080×1350, 4:5) 3종과 개인정보(생년월일·이름) 없는 공유 링크·텍스트 생성기
 
-const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif';
+import { FLOW_SYMBOLS, SEAL_GLYPH, STEM_SYMBOLS } from './symbols.js';
 
-function roundRect(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
+const DISPLAY = '"Gowun Batang", "Noto Serif KR", AppleMyungjo, "Nanum Myeongjo", Batang, serif';
+const HANJA = '"Noto Serif KR", AppleMyungjo, "Songti SC", serif';
+const SANS = '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif';
+const MONO = '"IBM Plex Mono", ui-monospace, Menlo, "Pretendard Variable", "Apple SD Gothic Neo", monospace';
+
+export const CARD_W = 1080;
+export const CARD_H = 1350;
+const EDGE = 100; // 글이 시작되는 왼쪽 선
+const INNER = CARD_W - EDGE * 2;
+
+const C = {
+  paper: '#F4EFE6',
+  leaf: '#FBF9F4',
+  ink: '#1A1612',
+  ink2: '#5B534A',
+  rule: 'rgba(26, 22, 18, 0.22)',
+  seal: '#B83B2A',
+  목: '#265943',
+  화: '#B83B2A',
+  토: '#8F6225',
+  금: '#485360',
+  수: '#224160',
+};
+const FLOW_COLOR = { rise: C.화, steady: C.목, rest: C.수 };
 
 // 줄바꿈 유틸: 끝까지 정확히 줄을 나눈 뒤 maxLines 초과 시에만 마지막 줄에 말줄임(…) 처리
 export function wrapKoreanLines(ctx, text, maxWidth, maxLines = 4) {
@@ -21,7 +35,7 @@ export function wrapKoreanLines(ctx, text, maxWidth, maxLines = 4) {
 
   for (const para of raw.split('\n')) {
     let line = '';
-    const tokens = para.split(/(\s+)/);
+    const tokens = para.split(/([ \t]+)/);
     for (const token of tokens) {
       if (!token) continue;
       if (ctx.measureText(line + token).width <= maxWidth) {
@@ -57,39 +71,308 @@ export function wrapKoreanLines(ctx, text, maxWidth, maxLines = 4) {
   return clipped;
 }
 
-// 한 줄 제목이 maxWidth를 넘지 않도록 폰트 크기 자동 축소 후 말줄임
-function drawFittedSingleLine(ctx, text, x, y, maxWidth, startSize, minSize, weight = 800) {
-  let size = startSize;
-  let str = String(text || '');
-  while (size > minSize) {
-    ctx.font = `${weight} ${size}px ${FONT_STACK}`;
-    if (ctx.measureText(str).width <= maxWidth) break;
-    size -= 2;
+// CSS text-wrap: balance 와 같은 효과: 줄 수를 늘리지 않는 가장 좁은 폭으로 다시 나눈다
+export function balanceKoreanLines(ctx, text, maxWidth, maxLines = 4) {
+  const base = wrapKoreanLines(ctx, text, maxWidth, 99);
+  if (base.length < 2 || base.length > maxLines) return wrapKoreanLines(ctx, text, maxWidth, maxLines);
+  const widest = Math.max(...String(text).split(/[ \t\n]+/).map((w) => ctx.measureText(w).width));
+  let lo = Math.min(widest, maxWidth);
+  let hi = maxWidth;
+  while (hi - lo > 4) {
+    const mid = (lo + hi) / 2;
+    if (wrapKoreanLines(ctx, text, mid, 99).length <= base.length) hi = mid;
+    else lo = mid;
   }
-  ctx.font = `${weight} ${size}px ${FONT_STACK}`;
-  if (ctx.measureText(str).width > maxWidth) {
-    while (str.length > 1 && ctx.measureText(`${str}…`).width > maxWidth) {
-      str = str.slice(0, -1).trimEnd();
-    }
-    str = `${str}…`;
-  }
-  ctx.fillText(str, x, y);
+  return wrapKoreanLines(ctx, text, hi, maxLines);
 }
 
-// 1. 공유 링크 생성 — 생년월일·실명 절대 미포함!
-export function buildSafeShareUrl({ mode, pillarIdx, zodiacIdx, dateStr, baseHref }) {
+/* ---------- 그리기 도우미 ---------- */
+
+function setFont(ctx, size, family = SANS, weight = 400, tracking = 0) {
+  ctx.font = `${weight} ${size}px ${family}`;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = `${(size * tracking).toFixed(2)}px`;
+}
+
+function text(ctx, str, x, y, { size, family, weight, tracking, color = C.ink, align = 'left', max = 0 }) {
+  let s = size;
+  setFont(ctx, s, family, weight, tracking);
+  while (max && s > size * 0.6 && ctx.measureText(str).width > max) {
+    s -= 1;
+    setFont(ctx, s, family, weight, tracking);
+  }
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.fillText(str, x, y);
+  const { width } = ctx.measureText(str);
+  ctx.textAlign = 'left';
+  return width;
+}
+
+function paragraph(ctx, str, x, y, { size, family = SANS, weight = 400, tracking = 0, color = C.ink, width, lines = 3, leading = 1.45, align = 'left', balance = false }) {
+  setFont(ctx, size, family, weight, tracking);
+  const rows = (balance ? balanceKoreanLines : wrapKoreanLines)(ctx, str, width, lines);
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  rows.forEach((row, i) => ctx.fillText(row, x, y + i * size * leading));
+  ctx.textAlign = 'left';
+  return y + (rows.length - 1) * size * leading;
+}
+
+// 큰 문구: 주어진 상자 안에 들어가는 가장 큰 크기를 찾아 세로 가운데에 놓는다
+function bigQuote(ctx, str, { x, top, height, width, max, min, lines, align = 'left' }) {
+  const leading = 1.26;
+  let size = max;
+  let rows = [];
+  for (; size >= min; size -= 2) {
+    setFont(ctx, size, DISPLAY, 700, -0.05);
+    rows = balanceKoreanLines(ctx, str, width, lines);
+    if (rows.length * size * leading <= height && !rows[rows.length - 1].endsWith('…')) break;
+  }
+  const block = (rows.length - 1) * size * leading;
+  const first = top + (height - block) / 2 + size * 0.36;
+  ctx.fillStyle = C.ink;
+  ctx.textAlign = align;
+  rows.forEach((row, i) => ctx.fillText(row, x, first + i * size * leading));
+  ctx.textAlign = 'left';
+}
+
+function line(ctx, x1, y1, x2, y2, { color = C.ink, width = 1.5, dash = [] } = {}) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function symbol(ctx, d, grid, x, y, size, color, weight = 3) {
+  const k = size / grid;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(k, k);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = weight / k;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke(new Path2D(d));
+  ctx.restore();
+}
+
+function sheet() {
+  const canvas = document.createElement('canvas');
+  canvas.width = CARD_W;
+  canvas.height = CARD_H;
+  const ctx = canvas.getContext('2d');
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = C.paper;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  ctx.fillStyle = C.leaf;
+  ctx.fillRect(48, 48, CARD_W - 96, CARD_H - 96);
+  ctx.strokeStyle = C.ink;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(48, 48, CARD_W - 96, CARD_H - 96);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(58.5, 58.5, CARD_W - 117, CARD_H - 117);
+  return { canvas, ctx };
+}
+
+function masthead(ctx, dateStr, weather) {
+  ctx.fillStyle = C.seal;
+  ctx.fillRect(EDGE, 98, 54, 54);
+  ctx.save();
+  ctx.translate(EDGE, 98);
+  ctx.scale(54 / 24, 54 / 24);
+  ctx.strokeStyle = C.leaf;
+  ctx.lineWidth = 1.8;
+  ctx.stroke(new Path2D(SEAL_GLYPH));
+  ctx.restore();
+  text(ctx, '오늘의 럭키', EDGE + 72, 138, { size: 38, family: DISPLAY, weight: 700, tracking: -0.03 });
+  text(ctx, dateStr.replaceAll('-', '.'), CARD_W - EDGE, 120, { size: 25, family: MONO, weight: 500, align: 'right' });
+  text(ctx, weather.title, CARD_W - EDGE, 154, { size: 24, color: C.ink2, align: 'right' });
+  line(ctx, EDGE, 180, CARD_W - EDGE, 180, { width: 2 });
+  line(ctx, EDGE, 187, CARD_W - EDGE, 187, { width: 1 });
+}
+
+function footer(ctx, left, right) {
+  line(ctx, EDGE, 1222, CARD_W - EDGE, 1222, { width: 1, color: C.rule });
+  text(ctx, left, EDGE, 1262, { size: 24, color: C.ink2 });
+  text(ctx, right, CARD_W - EDGE, 1262, { size: 23, family: MONO, color: C.ink2, align: 'right' });
+}
+
+function drawFlowTag(ctx, flow, label, x, y, size = 32) {
+  symbol(ctx, FLOW_SYMBOLS[flow], 24, x, y - size * 0.95, size * 1.2, FLOW_COLOR[flow], 3);
+  text(ctx, label, x + size * 1.45, y, { size, weight: 700, color: FLOW_COLOR[flow] });
+}
+
+// 한글 웹폰트는 글자 묶음별로 나뉘어 있어, 카드에 쓸 글자를 넘겨 필요한 묶음을 먼저 받는다.
+// 네트워크가 없거나 느리면 2.5초 뒤 시스템 글꼴로 그린다.
+export async function ensureCardFonts(sample) {
+  if (typeof document === 'undefined' || !document.fonts || !document.fonts.load) return;
+  const str = `${sample}오늘의 럭키0123456789.×`;
+  const jobs = [
+    document.fonts.load('700 40px "Gowun Batang"', str),
+    document.fonts.load('700 40px "Noto Serif KR"', str),
+    document.fonts.load('500 24px "IBM Plex Mono"', '0123456789.-'),
+    document.fonts.load('400 24px "IBM Plex Mono"', '0123456789.-'),
+    document.fonts.load('400 28px "Pretendard Variable"', str),
+    document.fonts.load('700 28px "Pretendard Variable"', str),
+  ];
+  await Promise.race([Promise.allSettled(jobs), new Promise((resolve) => setTimeout(resolve, 2500))]);
+}
+
+/* ---------- 1. 내 오늘의 운세 카드 ---------- */
+
+export function renderPersonalCardCanvas(fortune, { includeNickname = false } = {}) {
+  const { canvas, ctx } = sheet();
+  const { daily, saju } = fortune;
+  const elColor = C[daily.stem.element];
+  masthead(ctx, daily.dateStr, daily.weather);
+
+  // 누구의 카드인가
+  symbol(ctx, STEM_SYMBOLS[daily.stem.stemIdx], 48, CARD_W - EDGE - 196, 222, 196, elColor, 4);
+  drawFlowTag(ctx, daily.flow, daily.flowLabel, EDGE, 262, 34);
+  const nick = includeNickname && saju.input.name ? saju.input.name : '';
+  text(ctx, daily.profile.alias, EDGE, 334, { size: 58, family: DISPLAY, weight: 700, tracking: -0.045, max: INNER - 230 });
+  const kindW = text(ctx, `${daily.stem.name}, ${daily.stem.plainElement} 기질`, EDGE, 386, { size: 28, weight: 600, color: elColor });
+  text(ctx, nick ? `${nick}의 카드` : `${daily.pillar.name} 일주`, EDGE + kindW + 22, 386, { size: 26, color: C.ink2, max: INNER - 230 - kindW });
+
+  // 한 줄
+  bigQuote(ctx, daily.headline, { x: EDGE, top: 430, height: 350, width: INNER, max: 98, min: 54, lines: 4 });
+
+  // 절취선
+  const cut = 822;
+  line(ctx, 80, cut, CARD_W - 80, cut, { dash: [10, 9], width: 2 });
+  for (const [x, a, b] of [[48, -Math.PI / 2, Math.PI / 2], [CARD_W - 48, Math.PI / 2, (Math.PI * 3) / 2]]) {
+    ctx.beginPath();
+    ctx.arc(x, cut, 25, a, b);
+    ctx.fillStyle = C.paper;
+    ctx.fill();
+    ctx.fillRect(x - 13, cut - 25, 26, 50);
+    ctx.beginPath();
+    ctx.arc(x, cut, 25, a, b);
+    ctx.strokeStyle = C.ink;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // 조심할 점과 대처법
+  const half = INNER / 2;
+  text(ctx, '조심할 점', EDGE, 890, { size: 26, weight: 700, color: C.화 });
+  paragraph(ctx, daily.caution.watch, EDGE, 932, { size: 28, width: half - 40, lines: 3, balance: true });
+  line(ctx, EDGE + half, 866, EDGE + half, 1022, { width: 1, color: C.rule });
+  text(ctx, '바로 해 볼 대처법', EDGE + half + 36, 890, { size: 26, weight: 700, color: C.목 });
+  paragraph(ctx, daily.caution.fix, EDGE + half + 36, 932, { size: 28, width: half - 40, lines: 3, balance: true });
+
+  // 행운 요소
+  line(ctx, EDGE, 1056, CARD_W - EDGE, 1056, { width: 1.5 });
+  const col = INNER / 3;
+  const cells = ['행운 색', '행운 숫자', '행운 아이템'];
+  cells.forEach((label, i) => {
+    const x = EDGE + i * col + (i ? 30 : 0);
+    if (i) line(ctx, EDGE + i * col, 1076, EDGE + i * col, 1196, { width: 1, color: C.rule });
+    text(ctx, label, x, 1100, { size: 24, color: C.ink2 });
+  });
+  ctx.fillStyle = daily.color.hex;
+  ctx.fillRect(EDGE, 1124, 72, 64);
+  ctx.strokeStyle = C.rule;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(EDGE, 1124, 72, 64);
+  text(ctx, daily.color.name, EDGE + 90, 1167, { size: 32, weight: 600, max: col - 110 });
+  text(ctx, daily.numbers.join(', '), EDGE + col + 30, 1175, { size: 54, family: DISPLAY, weight: 700, tracking: -0.02, max: col - 50 });
+  text(ctx, daily.item, EDGE + col * 2 + 30, 1167, { size: 32, weight: 600, max: col - 34 });
+
+  footer(ctx, '태어난 날의 기질로 읽는 하루', `No. ${daily.issueNo}`);
+  return canvas;
+}
+
+/* ---------- 2. 오늘의 10기질 포스터 ---------- */
+
+export function renderStemBoardCanvas(board) {
+  const { canvas, ctx } = sheet();
+  masthead(ctx, board.dateStr, board.weather);
+
+  text(ctx, '열 가지 기질의 오늘', EDGE, 268, { size: 66, family: DISPLAY, weight: 700, tracking: -0.055, max: INNER });
+  paragraph(ctx, board.weather.groundDescription, EDGE, 318, { size: 26, color: C.ink2, width: INNER, lines: 1 });
+
+  const rowH = 66;
+  let y = 346;
+  for (const g of board.groups) {
+    const color = FLOW_COLOR[g.flow];
+    line(ctx, EDGE, y, CARD_W - EDGE, y, { width: 2 });
+    drawFlowTag(ctx, g.flow, g.label, EDGE, y + 38, 27);
+    y += 52;
+    g.items.forEach((s, i) => {
+      if (g.flow === 'rise') {
+        ctx.fillStyle = color;
+        ctx.fillRect(EDGE, y + 1, INNER, rowH - (i === g.items.length - 1 ? 1 : 0));
+      }
+      if (i) line(ctx, EDGE, y, CARD_W - EDGE, y, { width: 1, color: g.flow === 'rise' ? 'rgba(251, 249, 244, 0.4)' : C.rule });
+      const on = g.flow === 'rise' ? C.leaf : C.ink;
+      const pad = g.flow === 'rise' ? 14 : 0;
+      symbol(ctx, STEM_SYMBOLS[s.stemIdx], 48, EDGE + pad, y + 8, 50, g.flow === 'rise' ? C.leaf : C[s.element], 2.4);
+      const w = text(ctx, s.name, EDGE + 82, y + 44, { size: 32, family: DISPLAY, weight: 700, tracking: -0.03, color: on });
+      text(ctx, s.hanja, EDGE + 82 + w + 12, y + 43, { size: 23, family: HANJA, weight: 500, color: g.flow === 'rise' ? C.leaf : C.ink2 });
+      text(ctx, s.scene, CARD_W - EDGE - pad, y + 43, { size: 27, color: on, align: 'right', max: 570 });
+      y += rowH;
+    });
+    y += 14;
+  }
+
+  footer(ctx, '내 기질은 태어난 날로 정해져요', board.todayPillar.hanja);
+  return canvas;
+}
+
+/* ---------- 3. 오늘 둘의 합 카드 ---------- */
+
+export function renderCompatCardCanvas(compat, { includeNickname = false } = {}) {
+  const { canvas, ctx } = sheet();
+  const { personA: a, personB: b } = compat;
+  masthead(ctx, compat.todayDateStr, compat.weather);
+
+  const mid = CARD_W / 2;
+  const r = 138;
+  [[a, mid - 112], [b, mid + 112]].forEach(([p, cx]) => {
+    const color = C[p.stem.element];
+    ctx.beginPath();
+    ctx.arc(cx, 372, r, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  });
+  symbol(ctx, STEM_SYMBOLS[a.stem.stemIdx], 48, mid - 146 - 68, 304, 136, C[a.stem.element], 3.6);
+  symbol(ctx, STEM_SYMBOLS[b.stem.stemIdx], 48, mid + 146 - 68, 304, 136, C[b.stem.element], 3.6);
+
+  text(ctx, compat.keyword, mid, 632, { size: 98, family: DISPLAY, weight: 700, tracking: -0.06, align: 'center', max: INNER });
+  text(ctx, `${a.profile.alias} × ${b.profile.alias}`, mid, 692, { size: 31, weight: 600, align: 'center', max: INNER });
+  const sub = includeNickname ? `${a.name}, ${b.name}` : `${a.stem.name}${a.stem.name === b.stem.name ? ' 둘' : `, ${b.stem.name}`}`;
+  text(ctx, sub, mid, 734, { size: 26, color: C.ink2, align: 'center', max: INNER });
+
+  line(ctx, EDGE, 774, CARD_W - EDGE, 774, { dash: [10, 9], width: 2 });
+  bigQuote(ctx, compat.headline, { x: mid, top: 790, height: 190, width: INNER, max: 62, min: 40, lines: 3, align: 'center' });
+  line(ctx, EDGE, 996, CARD_W - EDGE, 996, { width: 1, color: C.rule });
+  paragraph(ctx, compat.elementNote, EDGE, 1040, { size: 27, color: C.ink2, width: INNER, lines: 1 });
+  text(ctx, '오늘 같이 해 볼 일', EDGE, 1102, { size: 26, weight: 700, color: C.목 });
+  paragraph(ctx, compat.togetherTip, EDGE, 1146, { size: 31, weight: 600, width: INNER, lines: 2, balance: true });
+
+  footer(ctx, '태어난 날의 기질로 보는 두 사람', compat.todayPillar.hanja);
+  return canvas;
+}
+
+/* ---------- 공유 링크와 텍스트 ---------- */
+
+// 생년월일과 이름은 절대 넣지 않는다 (60유형 번호와 날짜만)
+export function buildSafeShareUrl({ pillarIdx = null, dateStr = '', baseHref }) {
   try {
     const rawBase = baseHref || (typeof window !== 'undefined' ? window.location.href : 'https://example.com/');
     const url = new URL(rawBase);
     url.search = '';
     url.hash = '';
-    if (mode === 'pillar') {
+    if (Number.isInteger(pillarIdx)) {
       url.searchParams.set('v', '60');
       url.searchParams.set('p', String(pillarIdx));
-      url.searchParams.set('d', dateStr);
-    } else if (mode === 'zodiac') {
-      url.searchParams.set('v', 'zodiac');
-      url.searchParams.set('z', String(zodiacIdx));
       url.searchParams.set('d', dateStr);
     }
     return url.toString();
@@ -98,304 +381,40 @@ export function buildSafeShareUrl({ mode, pillarIdx, zodiacIdx, dateStr, baseHre
   }
 }
 
-// 2. SNS(X·스레드)용 매일 12띠 순위 복사 텍스트
-export function buildSnsRankingText(ranking) {
-  const lines = [
-    `[${ranking.dateStr} 12띠 운세 순위 · ${ranking.todayPillar.name}일]`,
-    '',
-    ...ranking.list.map((z) => {
-      const medal = z.rank === 1 ? '👑' : z.rank === 12 ? '🧯' : `${z.rank}위`;
-      return `${medal} ${z.emoji} ${z.animal}띠 — ${z.oneLiner}`;
-    }),
-    '',
-    `✨ 1위 ${ranking.first.animal}띠 행운: ${ranking.first.color.name} · 숫자 ${ranking.first.numbers.join(', ')} · ${ranking.first.item}`,
-    `🧯 12위 ${ranking.last.animal}띠 대처법: ${ranking.last.caution.fix}`,
-    '',
-    '같은 띠여도 태어난 날에 따라 60유형 중 진짜 순위가 달라져요!',
-  ];
-  return lines.join('\n');
+const withLink = (lines, label, url) => (url && /^https?:/i.test(url) ? [...lines, '', `${label} ${url}`] : lines);
+
+// SNS(X·스레드)용 오늘의 10기질 텍스트
+export function buildBoardShareText(board, shareUrl = '') {
+  const lines = [`${board.dateStr.replaceAll('-', '.')} 오늘은 ${board.weather.title}`, board.weather.description];
+  for (const g of board.groups) {
+    lines.push('', `[${g.label}]`, ...g.items.map((s) => `${s.name}(${s.stem}): ${s.scene}`));
+  }
+  lines.push('', '내 기질은 태어난 날로 정해져요.');
+  return withLink(lines, '내 기질 찾기:', shareUrl).join('\n');
 }
 
-// 3. 내 오늘 운세 텍스트 복사 (기본: 생년월일·이름 미포함! includeNickname=true일 때만 별명 포함)
 export function buildMyShareText(fortune, shareUrl = '', { includeNickname = false } = {}) {
   const { daily, saju } = fortune;
-  const headerOwner = includeNickname && saju.input.name ? `${saju.input.name} · ` : '';
+  const owner = includeNickname && saju.input.name ? `${saju.input.name}, ` : '';
   const lines = [
-    `[${daily.dateStr}] ${headerOwner}오늘의 럭키 영수증`,
-    `🏆 60유형 중 ${daily.rank}위 (상위 ${daily.topPercent}%) · ${daily.profile.alias}`,
-    `💬 "${daily.headline}"`,
-    `⚠️ 조심: ${daily.caution.watch}`,
-    `✅ 대처법: ${daily.caution.fix}`,
-    `🍀 행운: ${daily.color.name} · 숫자 ${daily.numbers.join(', ')} · ${daily.item}`,
+    `${daily.dateStr.replaceAll('-', '.')} 오늘의 운세 영수증`,
+    `${owner}${daily.profile.alias} (${daily.stem.name}) · ${daily.flowLabel}`,
+    '',
+    `“${daily.headline}”`,
+    '',
+    `조심할 점: ${daily.caution.watch}`,
+    `대처법: ${daily.caution.fix}`,
+    `행운: ${daily.color.name}, ${daily.numbers.join('·')}, ${daily.item}`,
   ];
-  if (shareUrl && /^https?:/i.test(shareUrl)) {
-    lines.push('', `👉 나도 오늘 순위 보기: ${shareUrl}`);
-  }
-  return lines.join('\n');
+  return withLink(lines, '나도 보기:', shareUrl).join('\n');
 }
 
-// 4. 오늘 둘의 합 텍스트 복사 (기본: 생년월일·실명 미포함, 캐릭터 별명 중심)
 export function buildCompatShareText(compat, { includeNickname = false } = {}) {
-  const pairTitle = includeNickname
-    ? `${compat.personA.name}(${compat.personA.profile.alias}) × ${compat.personB.name}(${compat.personB.profile.alias})`
-    : `${compat.personA.profile.alias} × ${compat.personB.profile.alias}`;
-  return [
-    `[${compat.todayDateStr}] 오늘 둘의 합: ${compat.score}점 (${compat.badge})`,
-    pairTitle,
-    `💬 "${compat.headline}"`,
-    `🤝 같이 해 볼 일: ${compat.togetherTip}`,
-  ].join('\n');
-}
-
-// 5. 내 오늘의 럭키 영수증 PNG 카드 (1080x1350, 기본 실명·생년월일 미노출)
-export function renderPersonalCardCanvas(fortune, { includeNickname = false } = {}) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1080;
-  canvas.height = 1350;
-  const ctx = canvas.getContext('2d');
-  const { daily, saju } = fortune;
-
-  ctx.fillStyle = '#FBF7F0';
-  ctx.fillRect(0, 0, 1080, 1350);
-
-  ctx.save();
-  ctx.shadowColor = 'rgba(34, 28, 22, 0.10)';
-  ctx.shadowBlur = 32;
-  ctx.shadowOffsetY = 12;
-  roundRect(ctx, 76, 76, 928, 1198, 40);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.restore();
-
-  roundRect(ctx, 76, 76, 928, 1198, 40);
-  ctx.strokeStyle = '#1E1B18';
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  ctx.fillStyle = '#1E1B18';
-  ctx.font = `700 32px ${FONT_STACK}`;
-  ctx.fillText('TODAY LUCKY RECEIPT', 132, 152);
-
-  ctx.fillStyle = '#574F46';
-  ctx.font = `600 28px ${FONT_STACK}`;
-  ctx.textAlign = 'right';
-  ctx.fillText(`${daily.dateStr} · ${daily.todayPillar.name}일`, 948, 152);
-  ctx.textAlign = 'left';
-
-  ctx.setLineDash([10, 10]);
-  ctx.beginPath();
-  ctx.moveTo(126, 184);
-  ctx.lineTo(954, 184);
-  ctx.strokeStyle = '#D8CFC3';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  const badgeColor = daily.tone === 'good' ? '#B83214' : daily.tone === 'neutral' ? '#2056C7' : '#5A4D41';
-  roundRect(ctx, 132, 220, 320, 66, 33);
-  ctx.fillStyle = badgeColor;
-  ctx.fill();
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 32px ${FONT_STACK}`;
-  ctx.fillText(`60유형 중 ${daily.rank}위`, 170, 265);
-
-  ctx.fillStyle = '#574F46';
-  ctx.font = `700 28px ${FONT_STACK}`;
-  ctx.fillText(`상위 ${daily.topPercent}% · ${saju.zodiacEmoji} ${saju.zodiacAnimal}띠`, 474, 264);
-
-  const ownerTitle =
-    includeNickname && saju.input.name ? `${saju.input.name} · ${daily.profile.alias}` : daily.profile.alias;
-  ctx.fillStyle = '#1E1B18';
-  drawFittedSingleLine(ctx, ownerTitle, 132, 355, 816, 44, 28, 800);
-
-  roundRect(ctx, 132, 396, 816, 260, 28);
-  ctx.fillStyle = '#FFF5E6';
-  ctx.fill();
-  ctx.strokeStyle = '#F0D5B2';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  ctx.fillStyle = '#1E1B18';
-  ctx.font = `800 42px ${FONT_STACK}`;
-  const quoteLines = wrapKoreanLines(ctx, `“${daily.headline}”`, 736, 4);
-  quoteLines.forEach((line, i) => {
-    ctx.fillText(line, 172, 472 + i * 56);
-  });
-
-  ctx.fillStyle = '#B83214';
-  ctx.font = `800 28px ${FONT_STACK}`;
-  ctx.fillText('⚠️ 조심할 점', 132, 728);
-  ctx.fillStyle = '#2B2622';
-  ctx.font = `600 30px ${FONT_STACK}`;
-  wrapKoreanLines(ctx, daily.caution.watch, 816, 2).forEach((l, i) => {
-    ctx.fillText(l, 132, 772 + i * 42);
-  });
-
-  ctx.fillStyle = '#1D6340';
-  ctx.font = `800 28px ${FONT_STACK}`;
-  ctx.fillText('✅ 바로 해 볼 대처법', 132, 872);
-  ctx.fillStyle = '#2B2622';
-  ctx.font = `600 30px ${FONT_STACK}`;
-  wrapKoreanLines(ctx, daily.caution.fix, 816, 2).forEach((l, i) => {
-    ctx.fillText(l, 132, 916 + i * 42);
-  });
-
-  const chips = [
-    { label: '행운 색깔', value: daily.color.name, dot: daily.color.hex },
-    { label: '행운 숫자', value: daily.numbers.join(' · '), dot: null },
-    { label: '행운 아이템', value: daily.item, dot: null },
-  ];
-  chips.forEach((chip, idx) => {
-    const cx = 132 + idx * 278;
-    roundRect(ctx, cx, 1004, 258, 136, 22);
-    ctx.fillStyle = '#F6F1E9';
-    ctx.fill();
-    ctx.fillStyle = '#574F46';
-    ctx.font = `700 24px ${FONT_STACK}`;
-    ctx.fillText(chip.label, cx + 22, 1046);
-    if (chip.dot) {
-      ctx.beginPath();
-      ctx.arc(cx + 34, 1094, 12, 0, Math.PI * 2);
-      ctx.fillStyle = chip.dot;
-      ctx.fill();
-      ctx.fillStyle = '#1E1B18';
-      drawFittedSingleLine(ctx, chip.value, cx + 56, 1104, 184, 28, 20, 800);
-    } else {
-      ctx.fillStyle = '#1E1B18';
-      ctx.font = `800 25px ${FONT_STACK}`;
-      wrapKoreanLines(ctx, chip.value, 214, 2).forEach((l, li) => {
-        ctx.fillText(l, cx + 22, 1092 + li * 32);
-      });
-    }
-  });
-
-  ctx.fillStyle = '#6B6258';
-  ctx.font = `600 24px ${FONT_STACK}`;
-  ctx.fillText('오늘의 럭키 · 같은 띠라도 태어난 날로 달라지는 데일리 사주', 132, 1220);
-
-  return canvas;
-}
-
-// 6. SNS 매일 발행용 12띠 순위표 PNG 카드 (1080x1350, shortLine으로 잘림 없음!)
-export function renderZodiacRankingCanvas(ranking) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1080;
-  canvas.height = 1350;
-  const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = '#FBF7F0';
-  ctx.fillRect(0, 0, 1080, 1350);
-
-  roundRect(ctx, 64, 56, 952, 1238, 36);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.strokeStyle = '#1E1B18';
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  ctx.fillStyle = '#B83214';
-  ctx.font = `800 28px ${FONT_STACK}`;
-  ctx.fillText(`${ranking.dateStr} · ${ranking.todayPillar.name}일`, 114, 126);
-
-  ctx.fillStyle = '#1E1B18';
-  ctx.font = `900 50px ${FONT_STACK}`;
-  ctx.fillText('오늘의 12띠 운세 순위', 114, 188);
-
-  ranking.list.forEach((z, idx) => {
-    const y = 240 + idx * 79;
-    const isTop = z.rank === 1;
-    const isBottom = z.rank === 12;
-
-    if (isTop || isBottom) {
-      roundRect(ctx, 106, y - 44, 868, 66, 18);
-      ctx.fillStyle = isTop ? '#FFF1EC' : '#F2EFEA';
-      ctx.fill();
-    }
-
-    ctx.fillStyle = isTop ? '#B83214' : isBottom ? '#574F46' : '#1E1B18';
-    ctx.font = `900 30px ${FONT_STACK}`;
-    ctx.fillText(`${String(z.rank).padStart(2, ' ')}위`, 124, y);
-
-    ctx.font = `800 29px ${FONT_STACK}`;
-    ctx.fillText(`${z.emoji} ${z.animal}띠`, 216, y);
-
-    ctx.fillStyle = '#3E3832';
-    drawFittedSingleLine(ctx, z.shortLine || z.oneLiner, 404, y, 506, 26, 21, 600);
-
-    ctx.beginPath();
-    ctx.arc(942, y - 9, 11, 0, Math.PI * 2);
-    ctx.fillStyle = z.color.hex;
-    ctx.fill();
-  });
-
-  ctx.fillStyle = '#574F46';
-  ctx.font = `700 25px ${FONT_STACK}`;
-  ctx.fillText('오늘의 럭키 · 내 생일로 60유형 중 진짜 순위 확인하기', 114, 1248);
-
-  return canvas;
-}
-
-// 7. 오늘 둘의 합 PNG 카드 (1080x1080, 기본 실명·생년월일 미노출)
-export function renderCompatCardCanvas(compat, { includeNickname = false } = {}) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1080;
-  canvas.height = 1080;
-  const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = '#FBF7F0';
-  ctx.fillRect(0, 0, 1080, 1080);
-
-  roundRect(ctx, 72, 72, 936, 936, 40);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.strokeStyle = '#1E1B18';
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  ctx.fillStyle = '#574F46';
-  ctx.font = `700 28px ${FONT_STACK}`;
-  ctx.fillText(`${compat.todayDateStr} · 오늘 둘의 합`, 128, 148);
-
-  roundRect(ctx, 128, 186, 300, 58, 29);
-  ctx.fillStyle = compat.tier === 'high' ? '#B83214' : compat.tier === 'mid' ? '#2056C7' : '#6A3FD8';
-  ctx.fill();
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 28px ${FONT_STACK}`;
-  ctx.fillText(compat.badge, 158, 224);
-
-  ctx.fillStyle = '#1E1B18';
-  ctx.font = `900 112px ${FONT_STACK}`;
-  ctx.fillText(`${compat.score}점`, 128, 368);
-
-  const pairLine = includeNickname
-    ? `${compat.personA.name}  ×  ${compat.personB.name}`
-    : `${compat.personA.profile.alias}  ×  ${compat.personB.profile.alias}`;
-  ctx.fillStyle = '#3E3832';
-  drawFittedSingleLine(ctx, pairLine, 128, 434, 824, 34, 22, 700);
-
-  roundRect(ctx, 128, 480, 824, 210, 26);
-  ctx.fillStyle = '#FFF5E6';
-  ctx.fill();
-  ctx.fillStyle = '#1E1B18';
-  ctx.font = `800 40px ${FONT_STACK}`;
-  wrapKoreanLines(ctx, `“${compat.headline}”`, 748, 3).forEach((l, i) => {
-    ctx.fillText(l, 166, 558 + i * 54);
-  });
-
-  ctx.fillStyle = '#1D6340';
-  ctx.font = `800 28px ${FONT_STACK}`;
-  ctx.fillText('🤝 같이 해 볼 일', 128, 764);
-  ctx.fillStyle = '#2B2622';
-  ctx.font = `600 30px ${FONT_STACK}`;
-  wrapKoreanLines(ctx, compat.togetherTip, 824, 2).forEach((l, i) => {
-    ctx.fillText(l, 128, 810 + i * 44);
-  });
-
-  ctx.fillStyle = '#6B6258';
-  ctx.font = `600 24px ${FONT_STACK}`;
-  ctx.fillText('오늘의 럭키 · 생년월일은 공유 이미지에 표시되지 않아요', 128, 944);
-
-  return canvas;
+  const { personA: a, personB: b } = compat;
+  const lines = [`${compat.todayDateStr.replaceAll('-', '.')} 오늘 둘의 합: ${compat.keyword}`];
+  if (includeNickname) lines.push(`${a.name} × ${b.name}`);
+  lines.push(`${a.profile.alias} × ${b.profile.alias}`, '', `“${compat.headline}”`, '', `오늘 같이 해 볼 일: ${compat.togetherTip}`);
+  return lines.join('\n').replaceAll('\u00a0', ' ');
 }
 
 export function canvasToDataUrl(canvas) {

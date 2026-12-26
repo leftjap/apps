@@ -5,7 +5,6 @@ export const STEMS_HANJA = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '�
 export const BRANCHES = ['자', '축', '인', '묘', '진', '사', '오', '미', '신', '유', '술', '해'];
 export const BRANCHES_HANJA = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
 export const ZODIAC_ANIMALS = ['쥐', '소', '호랑이', '토끼', '용', '뱀', '말', '양', '원숭이', '닭', '개', '돼지'];
-export const ZODIAC_EMOJI = ['🐭', '🐮', '🐯', '🐰', '🐲', '🐍', '🐴', '🐑', '🐵', '🐔', '🐶', '🐷'];
 
 export const ELEMENTS = ['목', '화', '토', '금', '수'];
 export const ELEMENT_LABELS = {
@@ -22,6 +21,29 @@ export const STEM_YANG = [true, false, true, false, true, false, true, false, tr
 
 // 지지 오행 (자=수, 축=토, 인=목, 묘=목, 진=토, 사=화, 오=화, 미=토, 신=금, 유=금, 술=토, 해=수)
 export const BRANCH_ELEMENT_IDX = [4, 2, 0, 0, 2, 1, 1, 2, 3, 3, 2, 4];
+
+// 10일간(타고난 기질)의 자연물 이름
+export const TEN_STEM_NATURES = [
+  { name: '큰 나무', element: '목', plain: '나무' },
+  { name: '풀꽃', element: '목', plain: '나무' },
+  { name: '태양', element: '화', plain: '불' },
+  { name: '촛불', element: '화', plain: '불' },
+  { name: '큰 산', element: '토', plain: '흙' },
+  { name: '정원 흙', element: '토', plain: '흙' },
+  { name: '원석', element: '금', plain: '쇠' },
+  { name: '보석', element: '금', plain: '쇠' },
+  { name: '바다', element: '수', plain: '물' },
+  { name: '빗물', element: '수', plain: '물' },
+];
+
+// 12지지의 자연물 이름 (계절과 마르고 젖은 정도를 반영)
+export const TWELVE_BRANCH_NATURES = [
+  '한겨울 물', '언 흙', '새벽 숲', '봄 들판', '젖은 흙', '초여름 볕',
+  '한낮 불길', '달궈진 흙', '가을 바위', '벼린 쇠', '마른 흙', '깊은 물',
+];
+
+// 지지 본기(각 지지가 품은 대표 천간): 지지의 십신은 이 천간으로 따진다
+export const BRANCH_MAIN_STEM = [9, 5, 0, 1, 4, 2, 3, 5, 6, 7, 4, 8];
 
 // 주요 도시 경도표 (진태양시 보정 및 도시 분위기 코멘트용)
 export const CITIES = [
@@ -287,6 +309,11 @@ export function hasJongseong(word) {
   return false;
 }
 
+// 받침에 맞춰 조사를 붙인다: josa('흙', '이', '가') -> '흙이'
+export function josa(word, withBatchim, withoutBatchim) {
+  return `${word}${hasJongseong(word) ? withBatchim : withoutBatchim}`;
+}
+
 export function withTopicParticle(word) {
   return `${word}${hasJongseong(word) ? '은' : '는'}`;
 }
@@ -451,7 +478,6 @@ export function calculateSaju({
     sajuYear,
     zodiacIdx: yearPillar.branchIdx,
     zodiacAnimal: ZODIAC_ANIMALS[yearPillar.branchIdx],
-    zodiacEmoji: ZODIAC_EMOJI[yearPillar.branchIdx],
     yearPillar,
     monthPillar,
     dayPillar,

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const here = (p) => new URL(p, import.meta.url);
-const ORDER = ['saju.js', 'content.js', 'fortune.js', 'card.js', 'app.js'];
+const ORDER = ['saju.js', 'content.js', 'fortune.js', 'symbols.js', 'card.js', 'app.js'];
 
 function stripEsm(source) {
   return source
@@ -17,6 +17,13 @@ const rawJs = ORDER.map((file) => {
   const src = readFileSync(here(`src/${file}`), 'utf8');
   return `// ---- ${file} ----\n${stripEsm(src)}`;
 }).join('\n');
+
+// 모든 파일이 한 범위로 합쳐지므로, 이름이 같은 최상위 함수가 있으면 뒤의 것이 앞의 것을 조용히 덮어쓴다
+const topLevelFns = [...rawJs.matchAll(/^(?:async )?function\s+([\w$]+)/gm)].map((m) => m[1]);
+const duplicated = topLevelFns.filter((name, i) => topLevelFns.indexOf(name) !== i);
+if (duplicated.length) {
+  throw new Error(`Duplicate top-level function names in bundle: ${duplicated.join(', ')}`);
+}
 
 const wrappedJs = `'use strict';\n(() => {\n${rawJs}\n})();\n`;
 

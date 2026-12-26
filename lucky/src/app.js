@@ -1,32 +1,31 @@
-// 오늘의 럭키 UI 컨트롤러 (XSS 안전 DOM 생성, 접근성 탭·모달, 손상 저장 복구, 자정 자동 갱신)
+// 오늘의 럭키 화면 컨트롤러 (XSS 안전 DOM 생성, 접근성 탭·모달, 손상된 저장값 복구, 자정 자동 갱신)
 
+import { CITIES, ELEMENTS, ELEMENT_LABELS, getTodayKstStr, parseDateStr, parseTimeStr } from './saju.js';
+import { getDailyStemFlow, getPersonalFortune, getPillarDailyCard, getTodayCompatibility } from './fortune.js';
 import {
-  CITIES,
-  ELEMENT_LABELS,
-  getTodayKstStr,
-  parseDateStr,
-  parseTimeStr,
-} from './saju.js';
+  FLOW_SYMBOLS,
+  ICONS,
+  MARK_SYMBOLS,
+  SCENE_VIEWBOX,
+  STEM_SYMBOLS,
+  getScenePrims,
+} from './symbols.js';
 import {
-  getDailyZodiacRanking,
-  getPersonalFortune,
-  getPillarDailyCard,
-  getTodayCompatibility,
-} from './fortune.js';
-import {
+  buildBoardShareText,
   buildCompatShareText,
   buildMyShareText,
   buildSafeShareUrl,
-  buildSnsRankingText,
   canvasToDataUrl,
   downloadCanvasPng,
+  ensureCardFonts,
   renderCompatCardCanvas,
   renderPersonalCardCanvas,
-  renderZodiacRankingCanvas,
+  renderStemBoardCanvas,
 } from './card.js';
 
 const STORAGE_PROFILE_KEY = 'lucky:profile';
-const DOMAIN_LABELS = { love: '연애', money: '돈', work: '일', condition: '컨디션' };
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
 const state = {
   view: 'home',
@@ -34,12 +33,15 @@ const state = {
   autoToday: true,
   profile: null,
   fortune: null,
-  ranking: null,
+  board: null,
   compat: null,
+  compatInput: null,
   activeDomain: 'love',
   toastTimer: null,
   pendingImage: null,
 };
+
+const $ = (id) => document.getElementById(id);
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -78,19 +80,67 @@ function shiftDateStr(dateStr, deltaDays) {
   return `${y}-${m}-${day}`;
 }
 
-function formatKoreanDate(dateStr) {
+/* ---------- SVG ---------- */
+
+function svgNode(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
+// 장식용 선화 심볼. 뜻은 항상 옆의 글자가 전달하므로 보조 기술에는 숨긴다
+function sym(d, grid, cls) {
+  const svg = svgNode('svg', { viewBox: `0 0 ${grid} ${grid}`, class: `sym ${cls}`, 'aria-hidden': 'true', focusable: 'false' });
+  svg.appendChild(svgNode('path', { d }));
+  return svg;
+}
+const stemSym = (stemIdx) => sym(STEM_SYMBOLS[stemIdx], 48, 'sym-stem');
+const flowSym = (flow) => sym(FLOW_SYMBOLS[flow], 24, 'sym-flow');
+const uiSym = (name) => sym(ICONS[name], 24, 'sym-ui');
+
+function flowTag(flow, label) {
+  return el('span', { class: `flow-tag is-${flow}` }, flowSym(flow), label);
+}
+
+function daySceneSvg(pillar) {
+  const { w, h } = SCENE_VIEWBOX;
+  const svg = svgNode('svg', { viewBox: `0 0 ${w} ${h}`, class: 'scene', focusable: 'false' });
+  const color = {
+    stem: `var(--${EL_VAR[pillar.stemElement]})`,
+    branch: `var(--${EL_VAR[pillar.branchElement]})`,
+    ink: 'var(--ink)',
+    paper: 'var(--paper)',
+  };
+  for (const p of getScenePrims(pillar.stemIdx, pillar.branchIdx)) {
+    const node = svgNode('path', { d: p.d });
+    node.style.fill = p.f ? color[p.f] : 'none';
+    if (p.s) {
+      node.style.stroke = color[p.s];
+      node.style.strokeWidth = String(p.w);
+      if (p.dash) node.style.strokeDasharray = p.dash.join(' ');
+    }
+    svg.appendChild(node);
+  }
+  return svg;
+}
+const EL_VAR = { 목: 'mok', 화: 'hwa', 토: 'to', 금: 'geum', 수: 'su' };
+
+/* ---------- 날짜 ---------- */
+
+function formatDate(dateStr) {
   const p = parseDateStr(dateStr);
   if (!p) return dateStr;
-  const wd = ['일', '월', '화', '수', '목', '금', '토'][new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()];
-  return `${p.year}.${String(p.month).padStart(2, '0')}.${String(p.day).padStart(2, '0')} (${wd})`;
+  const wd = WEEKDAYS[new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()];
+  return `${dateStr.replaceAll('-', '.')} ${wd}`;
 }
 
 function getDayLabel(dateStr) {
-  const today = getTodayKstStr();
-  if (dateStr === today) return '오늘';
+  if (dateStr === getTodayKstStr()) return '오늘';
   const p = parseDateStr(dateStr);
   return p ? `${p.month}월 ${p.day}일` : dateStr;
 }
+
+/* ---------- 저장과 검증 ---------- */
 
 function validateBirthDate(dateStr) {
   const parsed = parseDateStr(dateStr);
@@ -171,7 +221,7 @@ function showToast(msg) {
   }, 2400);
 }
 
-async function copyText(text, okMsg = '클립보드에 복사했어요!') {
+async function copyText(text, okMsg = '복사했어요.') {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
@@ -202,26 +252,27 @@ async function copyText(text, okMsg = '클립보드에 복사했어요!') {
   return false;
 }
 
-function openImageSaveDialog(canvas, filename, titleText) {
-  const dialog = document.getElementById('image-dialog');
-  const preview = document.getElementById('image-dialog-preview');
-  const titleEl = document.getElementById('image-dialog-title');
-  const shareBtn = document.getElementById('btn-image-share');
-  if (!dialog || !preview) return;
-
+// 카드에 쓸 글꼴을 먼저 받은 뒤 그려서 미리보기로 보여 준다
+async function openImageDialog(button, sample, draw, filename, title) {
+  const dialog = $('image-dialog');
+  if (button.getAttribute('aria-busy') === 'true') return;
+  button.setAttribute('aria-busy', 'true');
   try {
+    await ensureCardFonts(sample);
+    const canvas = draw();
     const dataUrl = canvasToDataUrl(canvas);
+    const preview = $('image-dialog-preview');
     preview.src = dataUrl;
-    preview.width = Math.round(canvas.width / 2);
-    preview.height = Math.round(canvas.height / 2);
-    titleEl.textContent = titleText;
+    preview.alt = title;
+    $('image-dialog-title').textContent = title;
+    $('btn-image-share').hidden = typeof navigator.share !== 'function';
     state.pendingImage = { canvas, filename, dataUrl };
-    if (shareBtn) {
-      shareBtn.hidden = !(typeof navigator !== 'undefined' && typeof navigator.share === 'function');
-    }
-    dialog.showModal();
-  } catch {
+    if (!dialog.open) dialog.showModal();
+  } catch (err) {
+    console.error(err);
     showToast('이미지를 만들지 못했어요. 다시 시도해 주세요.');
+  } finally {
+    button.removeAttribute('aria-busy');
   }
 }
 
@@ -256,523 +307,412 @@ function parseStrictNonNegInt(raw, maxVal) {
   return n;
 }
 
-// 공유 URL 미리보기 (?v=60&p=24&d=2026-12-26 또는 ?v=zodiac&z=4&d=2026-12-26)
+/* ---------- 공유 링크(?v=60&p=42&d=2026-12-26)로 들어온 카드 ---------- */
+
 function renderSharedPreviewFromUrl() {
-  const slot = document.getElementById('shared-preview-slot');
-  if (!slot) return;
+  const slot = $('shared-preview-slot');
   const params = new URLSearchParams(window.location.search);
-  const v = params.get('v');
-  const d = parseDateStr(params.get('d') || '') ? params.get('d') : state.dateStr;
-
+  const pIdx = params.get('v') === '60' ? parseStrictNonNegInt(params.get('p'), 59) : null;
   clearNode(slot);
-  if (v === '60') {
-    const pIdx = parseStrictNonNegInt(params.get('p'), 59);
-    if (pIdx === null) {
-      slot.hidden = true;
-      return;
-    }
-    const card = getPillarDailyCard(pIdx, d);
-    const box = el(
-      'article',
-      { class: 'shared-card' },
-      el(
-        'div',
-        { class: 'my-banner-top' },
-        el('span', { class: 'chip chip-accent', text: `친구가 보낸 ${d} 럭키 카드` }),
-        el('span', { class: `rank-pill tone-${card.tone}`, text: `60유형 중 ${card.rank}위` })
-      ),
-      el('strong', { text: `${card.profile.alias} (${card.pillar.name}일주)` }),
-      el('p', { class: 'shared-quote', text: `“${card.headline}”` }),
-      el('p', { class: 'muted', text: `대처법: ${card.caution.fix}` }),
-      el(
-        'div',
-        { class: 'btn-group' },
-        el('button', {
-          type: 'button',
-          class: 'btn btn-primary btn-sm',
-          id: 'btn-shared-try-mine',
-          text: '내 생일로 진짜 순위 보기',
-        }),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-ghost btn-sm',
-          id: 'btn-shared-dismiss',
-          text: '닫기',
-        })
-      )
-    );
-    slot.appendChild(box);
-    slot.hidden = false;
-  } else if (v === 'zodiac') {
-    const zIdx = parseStrictNonNegInt(params.get('z'), 11);
-    if (zIdx === null) {
-      slot.hidden = true;
-      return;
-    }
-    const ranking = getDailyZodiacRanking(d);
-    const item = ranking.list.find((x) => x.branchIdx === zIdx);
-    if (!item) return;
-    const box = el(
-      'article',
-      { class: 'shared-card' },
-      el(
-        'div',
-        { class: 'my-banner-top' },
-        el('span', { class: 'chip chip-accent', text: `공유된 ${d} 12띠 순위` }),
-        el('span', { class: `rank-pill tone-${item.tone}`, text: `${item.rank}위 · ${item.emoji} ${item.animal}띠` })
-      ),
-      el('p', { class: 'shared-quote', text: `“${item.oneLiner}”` }),
-      el('p', { class: 'muted', text: `행운: ${item.color.name} · 숫자 ${item.numbers.join(', ')} · ${item.item}` }),
-      el(
-        'div',
-        { class: 'btn-group' },
-        el('button', {
-          type: 'button',
-          class: 'btn btn-primary btn-sm',
-          id: 'btn-shared-try-mine',
-          text: '내 60유형 순위 보기',
-        }),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-ghost btn-sm',
-          id: 'btn-shared-dismiss',
-          text: '닫기',
-        })
-      )
-    );
-    slot.appendChild(box);
-    slot.hidden = false;
-  } else {
-    slot.hidden = true;
-    return;
-  }
+  slot.hidden = pIdx === null;
+  if (pIdx === null) return;
 
-  document.getElementById('btn-shared-try-mine')?.addEventListener('click', () => {
+  const d = parseDateStr(params.get('d') || '') ? params.get('d') : state.dateStr;
+  const card = getPillarDailyCard(pIdx, d);
+  const tryBtn = el('button', { type: 'button', class: 'btn btn-primary' }, state.profile ? '내 영수증 보기' : '내 기질도 찾아보기');
+  const closeBtn = el('button', { type: 'button', class: 'btn btn-line' }, '닫기');
+  slot.appendChild(
+    el(
+      'article',
+      { class: 'ticket shared', 'aria-label': '친구가 보낸 카드' },
+      el('p', { class: 'kicker', text: `친구가 보낸 ${getDayLabel(d)}의 카드` }),
+      whoBlock(card),
+      el('p', { class: 'punch', text: card.headline }),
+      el('div', { class: 'relation' }, flowTag(card.flow, card.flowLabel), el('p', { text: card.relationLine })),
+      el('div', { class: 'btn-row' }, tryBtn, closeBtn)
+    )
+  );
+  tryBtn.addEventListener('click', () => {
     slot.hidden = true;
-    switchView(state.profile ? 'me' : 'home', true);
-    if (!state.profile) document.getElementById('input-birth')?.focus();
+    goToMine();
   });
-  document.getElementById('btn-shared-dismiss')?.addEventListener('click', () => {
+  closeBtn.addEventListener('click', () => {
     slot.hidden = true;
+    $('home-heading').focus();
   });
 }
 
-function updateTitleForView() {
-  const map = {
-    home: '오늘의 12띠 순위 | 오늘의 럭키',
-    me: '내 운세 영수증 | 오늘의 럭키',
-    compat: '오늘 둘의 합 | 오늘의 럭키',
-  };
-  document.title = map[state.view] || '오늘의 럭키';
-}
+/* ---------- 화면 전환 ---------- */
 
 function switchView(nextView, moveFocus = false) {
   state.view = nextView;
-  for (const key of ['home', 'me', 'compat']) {
-    const sec = document.getElementById(`view-${key}`);
-    if (sec) sec.hidden = key !== nextView;
-  }
+  for (const key of ['home', 'me', 'compat']) $(`view-${key}`).hidden = key !== nextView;
   for (const btn of document.querySelectorAll('.nav-btn')) {
     if (btn.dataset.view === nextView) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   }
-  updateTitleForView();
+  if (nextView !== 'home') $('shared-preview-slot').hidden = true;
   if (nextView === 'me') renderMeView();
   if (nextView === 'compat') syncCompatFromProfile(false);
+  updateTitle();
   window.scrollTo({ top: 0, behavior: 'auto' });
+  if (moveFocus) $(`${nextView}-heading`).focus({ preventScroll: true });
+}
 
-  if (moveFocus) {
-    const headingMap = { home: 'home-heading', me: 'me-heading', compat: 'compat-heading' };
-    document.getElementById(headingMap[nextView])?.focus();
+function updateTitle() {
+  const titles = {
+    home: `${state.board.weather.title} | 오늘의 럭키`,
+    me: '오늘의 운세 영수증 | 오늘의 럭키',
+    compat: '오늘 둘의 합 | 오늘의 럭키',
+  };
+  document.title = titles[state.view];
+}
+
+// 내 결과로 가거나, 아직 생일이 없으면 입력칸으로 간다
+function goToMine() {
+  if (state.fortune) {
+    switchView('me', true);
+    return;
   }
+  switchView('home', false);
+  const input = $('input-birth');
+  input.scrollIntoView({ block: 'center' });
+  input.focus({ preventScroll: true });
 }
 
 function recomputeData() {
-  state.ranking = getDailyZodiacRanking(state.dateStr);
-  if (state.profile) {
-    try {
-      state.fortune = getPersonalFortune(state.profile, state.dateStr);
-      state.activeDomain = state.fortune.daily.focusDomain;
-    } catch {
-      // 손상된 프로필 자동 복구
-      state.profile = null;
-      state.fortune = null;
-      saveProfile(null);
-    }
-  } else {
-    state.fortune = null;
+  state.board = getDailyStemFlow(state.dateStr);
+  state.fortune = null;
+  if (!state.profile) return;
+  try {
+    state.fortune = getPersonalFortune(state.profile, state.dateStr);
+    state.activeDomain = state.fortune.daily.focusDomain;
+  } catch {
+    state.profile = null; // 손상된 저장값 자동 복구
+    saveProfile(null);
   }
 }
 
+/* ---------- 홈 ---------- */
+
 function renderHeader() {
-  const pill = document.getElementById('header-date-pill');
-  if (pill && state.ranking) {
-    pill.textContent = `${formatKoreanDate(state.dateStr)} · ${state.ranking.todayPillar.name}일`;
-  }
+  const { weather, todayPillar } = state.board;
+  const box = $('dateline');
+  clearNode(box);
+  box.append(
+    el('span', { class: 'mono', text: formatDate(state.dateStr) }),
+    el('span', { text: weather.title }),
+    el('span', { class: 'hanja', text: todayPillar.hanja })
+  );
 }
 
 function renderHomeView() {
-  const banner = document.getElementById('saved-profile-banner');
-  const startCard = document.getElementById('quick-start-card');
+  const { board } = state;
   const dayLabel = getDayLabel(state.dateStr);
+  const isToday = dayLabel === '오늘';
 
-  const eyebrow = document.getElementById('home-eyebrow');
-  if (eyebrow) {
-    eyebrow.textContent = `${dayLabel} · ${state.ranking.todayPillar.name}(${state.ranking.todayPillar.hanja})일 기준`;
-  }
+  $('home-kicker').textContent = `${dayLabel}의 기운`;
+  $('btn-today').setAttribute('aria-pressed', String(isToday));
+  const title = $('home-heading');
+  clearNode(title);
+  title.append(el('span', { text: `${board.weather.titleLines[0]} ` }), el('span', { text: board.weather.titleLines[1] }));
+  const scene = $('day-scene');
+  clearNode(scene);
+  scene.appendChild(daySceneSvg(board.todayPillar));
+  $('day-weather').textContent = board.weather.description;
+  $('board-title').textContent = `열 가지 기질의 ${dayLabel}`;
 
-  if (state.fortune) {
-    banner.hidden = false;
-    startCard.hidden = true;
-    clearNode(banner);
-    const { daily, saju } = state.fortune;
-    const owner = saju.input.name ? `${saju.input.name}님의` : '내';
-
-    banner.appendChild(
-      el(
-        'div',
-        { class: 'my-banner-top' },
-        el('strong', { text: `${owner} ${dayLabel} · ${daily.profile.alias}` }),
-        el('span', { class: `rank-pill tone-${daily.tone}`, text: `60유형 중 ${daily.rank}위` })
-      )
-    );
-    banner.appendChild(el('p', { class: 'my-banner-quote', text: `“${daily.headline}”` }));
-    banner.appendChild(
-      el(
-        'div',
-        { class: 'my-banner-actions' },
-        el('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'btn-banner-open-me', text: '내 운세 영수증 자세히 보기' }),
-        el('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: 'btn-banner-edit', text: '정보 바꾸기' })
-      )
-    );
-
-    document.getElementById('btn-banner-open-me')?.addEventListener('click', () => switchView('me', true));
-    document.getElementById('btn-banner-edit')?.addEventListener('click', openEditProfileDialog);
-  } else {
-    banner.hidden = true;
-    startCard.hidden = false;
-  }
-
-  const title = document.getElementById('ranking-title');
-  if (title) {
-    title.textContent = `${dayLabel}의 12띠 순위`;
-  }
-
-  const spot = document.getElementById('zodiac-spotlight');
-  clearNode(spot);
-  const { first, last } = state.ranking;
-  spot.appendChild(
-    el(
-      'div',
-      { class: 'spot-box spot-first' },
-      el('span', { class: 'spot-label', text: `👑 ${dayLabel}의 1위` }),
-      el('strong', { class: 'spot-title', text: `${first.emoji} ${first.animal}띠 (${first.score}점)` }),
-      el('p', { class: 'spot-line', text: first.oneLiner })
-    )
-  );
-  spot.appendChild(
-    el(
-      'div',
-      { class: 'spot-box spot-last' },
-      el('span', { class: 'spot-label', text: `🧯 ${dayLabel}의 12위 · 반등 대기` }),
-      el('strong', { class: 'spot-title', text: `${last.emoji} ${last.animal}띠 (${last.score}점)` }),
-      el('p', { class: 'spot-line', text: `${last.oneLiner} → ${last.caution.fix}` })
-    )
-  );
-
-  const listEl = document.getElementById('zodiac-ranking-list');
-  clearNode(listEl);
-  const myZodiacIdx = state.fortune ? state.fortune.saju.zodiacIdx : -1;
-
-  for (const item of state.ranking.list) {
-    const isMine = item.branchIdx === myZodiacIdx;
-    const rankClass = item.rank === 1 ? 'z-rank top' : item.rank === 12 ? 'z-rank bottom' : 'z-rank';
-    const rowBtn = el(
-      'button',
-      {
-        type: 'button',
-        class: `zodiac-row-btn${isMine ? ' is-mine' : ''}`,
-        'aria-label': `${item.rank}위 ${item.animal}띠, ${item.oneLiner}, 자세히 보기`,
-      },
-      el('span', { class: rankClass, text: `${item.rank}위` }),
-      el('span', { class: 'z-animal', text: `${item.emoji} ${item.animal}띠${isMine ? ' · 내 띠' : ''}` }),
-      el('span', { class: 'z-line', text: item.oneLiner }),
-      el('span', {
-        class: 'z-swatch',
-        style: { background: item.color.hex },
-        'aria-hidden': 'true',
-      })
-    );
-    rowBtn.addEventListener('click', () => openZodiacDialog(item));
-    listEl.appendChild(el('li', {}, rowBtn));
-  }
+  $('start-card').hidden = Boolean(state.fortune);
+  renderSummary();
+  renderBoard();
 }
 
-function openZodiacDialog(item) {
-  const dialog = document.getElementById('zodiac-dialog');
-  const title = document.getElementById('zodiac-dialog-title');
-  const body = document.getElementById('zodiac-dialog-body');
-  if (!dialog || !title || !body) return;
-
-  const dayLabel = getDayLabel(state.dateStr);
-  title.textContent = `${item.rank}위 · ${item.emoji} ${item.animal}띠 (${item.score}점)`;
-  clearNode(body);
-
-  body.appendChild(el('div', { class: 'quote-box', text: `“${item.oneLiner}”` }));
-  body.appendChild(
+function renderSummary() {
+  const box = $('my-summary');
+  clearNode(box);
+  box.hidden = !state.fortune;
+  if (!state.fortune) return;
+  const { daily, saju } = state.fortune;
+  const openBtn = el('button', { type: 'button', class: 'btn btn-primary' }, '내 영수증 보기');
+  const editBtn = el('button', { type: 'button', class: 'btn btn-line' }, '정보 수정');
+  box.append(
     el(
       'div',
-      { class: 'caution-box' },
-      el('div', { class: 'caution-item caution-watch' }, el('strong', { text: `⚠️ ${dayLabel} 조심할 점` }), el('p', { text: item.caution.watch })),
-      el('div', { class: 'caution-item caution-fix' }, el('strong', { text: '✅ 바로 해 볼 대처법' }), el('p', { text: item.caution.fix }))
-    )
-  );
-  body.appendChild(
-    el(
-      'div',
-      { class: 'lucky-grid' },
+      { class: `summary-top el-${daily.stem.element}` },
+      stemSym(daily.stem.stemIdx),
       el(
         'div',
-        { class: 'lucky-tile' },
-        el('span', { class: 'lucky-tile-label', text: '행운 색깔' }),
+        {},
+        el('h2', { class: 'summary-name', text: saju.input.name ? `${saju.input.name}, ${daily.profile.alias}` : daily.profile.alias }),
+        flowTag(daily.flow, `${getDayLabel(state.dateStr)} ${daily.flowLabel}`)
+      )
+    ),
+    el('p', { class: 'summary-quote', text: daily.headline }),
+    el('div', { class: 'btn-row' }, openBtn, editBtn)
+  );
+  openBtn.addEventListener('click', () => switchView('me', true));
+  editBtn.addEventListener('click', openEditProfileDialog);
+}
+
+function renderBoard() {
+  const root = $('stem-board');
+  clearNode(root);
+  const mine = state.fortune ? state.fortune.daily.stem.stemIdx : -1;
+
+  for (const g of state.board.groups) {
+    const list = el('ul', { class: `stem-list${g.flow === 'rise' ? ' is-feature' : ''}` });
+    for (const s of g.items) {
+      const btn = el(
+        'button',
+        { type: 'button', class: `stem-btn el-${s.element}`, 'aria-haspopup': 'dialog' },
+        stemSym(s.stemIdx),
         el(
           'span',
-          { class: 'lucky-tile-val' },
-          el('span', { class: 'z-swatch', style: { background: item.color.hex }, 'aria-hidden': 'true' }),
-          item.color.name
-        )
-      ),
+          { class: 'stem-text' },
+          el(
+            'span',
+            { class: 'stem-name' },
+            s.name,
+            el('small', {}, el('span', { class: 'hanja', text: s.hanja }), ` ${s.plainElement}`),
+            s.stemIdx === mine && el('span', { class: 'mine-tag', text: '나' })
+          ),
+          el('span', { class: 'stem-scene', text: s.scene })
+        ),
+        uiSym('arrow')
+      );
+      btn.addEventListener('click', () => openStemDialog(s));
+      list.appendChild(el('li', {}, btn));
+    }
+    root.appendChild(
       el(
-        'div',
-        { class: 'lucky-tile' },
-        el('span', { class: 'lucky-tile-label', text: '행운 숫자' }),
-        el('span', { class: 'lucky-tile-val', text: item.numbers.join(', ') })
-      ),
-      el(
-        'div',
-        { class: 'lucky-tile' },
-        el('span', { class: 'lucky-tile-label', text: '행운 아이템' }),
-        el('span', { class: 'lucky-tile-val', text: item.item })
+        'section',
+        { class: `flow-group is-${g.flow}`, 'aria-labelledby': `flow-${g.flow}` },
+        el('div', { class: 'flow-head' }, flowSym(g.flow), el('h3', { id: `flow-${g.flow}`, text: g.label }), el('p', { text: g.desc })),
+        list
       )
+    );
+  }
+}
+
+/* ---------- 여러 화면이 함께 쓰는 조각 ---------- */
+
+function whoBlock(daily, name = '') {
+  return el(
+    'div',
+    { class: `who el-${daily.stem.element}` },
+    stemSym(daily.stem.stemIdx),
+    el(
+      'div',
+      {},
+      el('p', { class: 'who-kind', text: `${daily.stem.name} · ${daily.stem.plainElement} 기질` }),
+      el('h2', { class: 'who-alias', text: daily.profile.alias }),
+      el('p', { class: 'who-meta' }, name && `${name}, `, `${daily.pillar.name} 일주 `, el('span', { class: 'hanja', text: daily.pillar.hanja }))
     )
   );
-
-  dialog.showModal();
 }
+
+function cautionPair(caution) {
+  return el(
+    'div',
+    { class: 'pair' },
+    el('div', {}, el('h3', { class: 'watch', text: '조심할 점' }), el('p', { text: caution.watch })),
+    el('div', {}, el('h3', { class: 'fix', text: '바로 해 볼 대처법' }), el('p', { text: caution.fix }))
+  );
+}
+
+function luckyGrid(x) {
+  return el(
+    'dl',
+    { class: 'lucky' },
+    el('div', {}, el('dt', { text: '행운 색' }), el('dd', {}, el('span', { class: 'swatch', style: { background: x.color.hex } }), x.color.name)),
+    el('div', {}, el('dt', { text: '행운 숫자' }), el('dd', { class: 'big' }, String(x.numbers[0]), el('span', { text: ',' }), ` ${x.numbers[1]}`)),
+    el('div', {}, el('dt', { text: '행운 아이템' }), el('dd', { text: x.item }))
+  );
+}
+
+function openStemDialog(s) {
+  const body = $('stem-dialog-body');
+  clearNode(body);
+  body.className = `el-${s.element}`;
+  body.append(
+    el(
+      'div',
+      { class: 'stem-hero' },
+      stemSym(s.stemIdx),
+      flowTag(s.flow, `${getDayLabel(state.dateStr)} ${s.flowLabel}`),
+      el('h2', { id: 'stem-dialog-title' }, s.name, el('small', {}, el('span', { class: 'hanja', text: s.hanja }), ` ${s.plainElement} 기질`)),
+      el('p', { text: s.profile })
+    ),
+    el('div', { class: 'stem-says' }, el('strong', { text: s.scene }), el('p', { text: s.relationLine.slice(s.scene.length + 2) }), el('p', { text: s.groundLine })),
+    cautionPair(s.caution),
+    luckyGrid(s)
+  );
+  const cta = $('btn-stem-to-me');
+  cta.textContent = state.fortune ? '내 영수증 보기' : '내 생일로 내 기질 찾기';
+  $('stem-dialog').showModal();
+  $('stem-dialog').scrollTop = 0;
+}
+
+/* ---------- 내 사주 ---------- */
 
 function renderMeView() {
-  const empty = document.getElementById('me-empty-state');
-  const content = document.getElementById('me-content');
-  const dayLabel = getDayLabel(state.dateStr);
+  const has = Boolean(state.fortune);
+  $('me-empty-state').hidden = has;
+  $('me-content').hidden = !has;
+  if (!has) return;
+  renderReceipt();
+  renderDomains();
+  renderCharacter();
+}
 
-  const meHeading = document.getElementById('me-heading');
-  if (meHeading) meHeading.textContent = `${dayLabel}의 내 운세 영수증`;
-
-  if (!state.fortune) {
-    empty.hidden = false;
-    content.hidden = true;
-    return;
-  }
-  empty.hidden = true;
-  content.hidden = false;
-
-  const { saju, daily, sameZodiacNote, samjae, sinsalCards, cityNote, nameNote } = state.fortune;
-
-  const receipt = document.getElementById('my-receipt-card');
-  clearNode(receipt);
-  const ownerTitle = saju.input.name ? `${saju.input.name} · ${daily.profile.alias}` : daily.profile.alias;
-
-  receipt.appendChild(
+function renderReceipt() {
+  const { saju, daily } = state.fortune;
+  const card = $('my-receipt-card');
+  const dayLabel = getDayLabel(daily.dateStr);
+  clearNode(card);
+  card.append(
     el(
       'div',
-      { class: 'receipt-meta' },
-      el('span', { text: 'TODAY LUCKY RECEIPT' }),
-      el('span', { text: `${formatKoreanDate(daily.dateStr)} · ${daily.todayPillar.name}일` })
-    )
-  );
-
-  receipt.appendChild(
-    el(
-      'div',
-      { class: 'receipt-rank-row' },
-      el('span', { class: `rank-pill tone-${daily.tone}`, text: `60유형 중 ${daily.rank}위` }),
-      el('span', { class: 'chip chip-soft', text: `상위 ${daily.topPercent}% · ${daily.score}점` }),
-      el('span', { class: 'chip chip-soft', text: `${saju.zodiacEmoji} ${saju.zodiacAnimal}띠` })
-    )
-  );
-
-  receipt.appendChild(el('h3', { class: 'receipt-owner', text: ownerTitle }));
-  receipt.appendChild(el('p', { class: 'same-zodiac-note', text: sameZodiacNote }));
-  receipt.appendChild(el('div', { class: 'quote-box', text: `“${daily.headline}”` }));
-
-  receipt.appendChild(
-    el(
-      'div',
-      { class: 'caution-box' },
-      el('div', { class: 'caution-item caution-watch' }, el('strong', { text: `⚠️ ${dayLabel} 조심할 점` }), el('p', { text: daily.caution.watch })),
-      el('div', { class: 'caution-item caution-fix' }, el('strong', { text: '✅ 바로 해 볼 대처법' }), el('p', { text: daily.caution.fix }))
-    )
-  );
-
-  receipt.appendChild(
-    el(
-      'div',
-      { class: 'lucky-grid' },
+      { class: 'ticket-meta' },
       el(
         'div',
-        { class: 'lucky-tile' },
-        el('span', { class: 'lucky-tile-label', text: '행운 색깔' }),
-        el(
-          'span',
-          { class: 'lucky-tile-val' },
-          el('span', { class: 'z-swatch', style: { background: daily.color.hex }, 'aria-hidden': 'true' }),
-          daily.color.name
-        )
+        {},
+        el('strong', { text: `${dayLabel}의 운세 영수증` }),
+        el('span', { class: 'mono', text: formatDate(daily.dateStr) }),
+        el('br'),
+        el('span', { class: 'mono', text: `No. ${daily.issueNo}` })
       ),
-      el(
-        'div',
-        { class: 'lucky-tile' },
-        el('span', { class: 'lucky-tile-label', text: '행운 숫자' }),
-        el('span', { class: 'lucky-tile-val', text: daily.numbers.join(' · ') })
-      ),
-      el(
-        'div',
-        { class: 'lucky-tile' },
-        el('span', { class: 'lucky-tile-label', text: '행운 아이템' }),
-        el('span', { class: 'lucky-tile-val', text: daily.item })
-      )
-    )
-  );
-
-  receipt.appendChild(
+      el('span', { class: 'day-stamp', 'aria-hidden': 'true', text: daily.todayPillar.hanja })
+    ),
+    whoBlock(daily, saju.input.name),
+    el('p', { class: 'punch', text: daily.headline }),
+    el('div', { class: 'relation' }, flowTag(daily.flow, daily.flowLabel), el('p', { text: daily.relationLine })),
+    el('div', { class: 'perforation', 'aria-hidden': 'true' }),
+    cautionPair(daily.caution),
+    luckyGrid(daily),
+    el('p', { class: 'lucky-why', text: `${daily.luckyReason}에서 골랐어요.` }),
     el(
-      'div',
-      { class: 'do-dont-row' },
-      el('div', { class: 'do-pill' }, el('strong', { text: `👍 ${dayLabel} 할 일: ` }), daily.doAction),
-      el('div', { class: 'dont-pill' }, el('strong', { text: '🙅 피할 일: ' }), daily.dontAction)
+      'dl',
+      { class: 'todo' },
+      el('div', {}, el('dt', { text: '할 일' }), el('dd', { text: daily.doAction })),
+      el('div', {}, el('dt', { text: '피할 일' }), el('dd', { text: daily.dontAction }))
     )
   );
+}
 
-  const focusBadge = document.getElementById('focus-domain-badge');
-  if (focusBadge) {
-    focusBadge.textContent = `${dayLabel}의 핵심: ${DOMAIN_LABELS[daily.focusDomain]}`;
-  }
+function printReceipt() {
+  const card = $('my-receipt-card');
+  card.classList.add('is-printing');
+  card.addEventListener('animationend', () => card.classList.remove('is-printing'), { once: true });
+}
+
+function renderDomains() {
+  const { daily } = state.fortune;
   for (const dom of daily.domains) {
-    const inner = document.getElementById(`panel-inner-${dom.key}`);
-    if (!inner) continue;
+    const tab = $(`tab-${dom.key}`);
+    tab.dataset.focus = String(dom.isFocus);
+    if (dom.isFocus) tab.setAttribute('aria-description', '오늘의 핵심 분야');
+    else tab.removeAttribute('aria-description');
+    const inner = $(`panel-inner-${dom.key}`);
     clearNode(inner);
-    inner.appendChild(
-      el(
-        'div',
-        { class: 'domain-score-row' },
-        el('span', { class: dom.isFocus ? 'chip chip-accent' : 'chip chip-soft', text: dom.isFocus ? `★ ${DOMAIN_LABELS[dom.key]} 핵심일` : DOMAIN_LABELS[dom.key] }),
-        el('strong', { text: `${dom.score}점` })
-      )
+    inner.append(
+      el('div', { class: 'tab-status' }, flowTag(dom.flow, dom.flowLabel), dom.isFocus && el('span', { class: 'focus-mark', text: '오늘의 핵심' })),
+      el('h3', { text: dom.title }),
+      el('p', { text: dom.body }),
+      el('p', { class: 'tip' }, el('strong', { text: '오늘 해 볼 일' }), dom.tip)
     );
-    inner.appendChild(el('h4', { class: 'domain-title', text: dom.title }));
-    inner.appendChild(el('p', { class: 'domain-body', text: dom.body }));
-    inner.appendChild(el('p', { class: 'domain-tip', text: `💡 팁: ${dom.tip}` }));
   }
   selectDomainTab(state.activeDomain, false);
-
-  const charCard = document.getElementById('my-character-card');
-  clearNode(charCard);
-
-  charCard.appendChild(
-    el(
-      'div',
-      { class: 'card-head' },
-      el('h3', { class: 'section-subhead', text: `내 캐릭터 · ${daily.profile.alias}` }),
-      el('span', { class: 'chip chip-cobalt', text: `${daily.pillar.name}(${daily.pillar.hanja}) 일주` })
-    )
-  );
-  charCard.appendChild(el('p', { class: 'domain-title', text: daily.profile.analogy }));
-  charCard.appendChild(el('p', { class: 'muted', text: daily.profile.trait }));
-
-  const pillarList = [
-    { label: '태어난 해', p: saju.yearPillar },
-    { label: '태어난 달', p: saju.monthPillar },
-    { label: '태어난 날(나)', p: saju.dayPillar },
-    ...(saju.hourPillar ? [{ label: '태어난 시', p: saju.hourPillar }] : []),
-  ];
-  charCard.appendChild(
-    el(
-      'div',
-      { class: `pillar-chips${saju.hourPillar ? ' has-hour' : ''}` },
-      pillarList.map((item) =>
-        el(
-          'div',
-          { class: 'pillar-box' },
-          el('small', { text: item.label }),
-          el('strong', { text: `${item.p.name} (${item.p.hanja})` }),
-          el('span', { text: `${item.p.stemElement} · ${item.p.branchElement}` })
-        )
-      )
-    )
-  );
-
-  const strongText = saju.strongestElements.map((e) => ELEMENT_LABELS[e]).join('·');
-  const weakText = (saju.missingElements.length ? saju.missingElements : saju.weakestElements)
-    .map((e) => ELEMENT_LABELS[e])
-    .join('·');
-  const weakLabel = saju.missingElements.length ? '없는 기운' : '가장 적은 기운';
-  const elSummary = `내 사주에서 제일 강한 기운은 ${strongText}, ${weakLabel}은 ${weakText}예요.${saju.hourPillar ? '' : ' (시간 모름 기준 6글자)'}`;
-  charCard.appendChild(el('p', { class: 'muted', text: elSummary }));
-
-  charCard.appendChild(
-    el(
-      'div',
-      { class: 'sinsal-grid' },
-      sinsalCards.map((sc) =>
-        el(
-          'div',
-          { class: `sinsal-box${sc.status === 'present' ? ' active' : ''}` },
-          el('h4', { text: `${sc.name} · ${sc.badge}` }),
-          el('p', { text: sc.summary })
-        )
-      )
-    )
-  );
-
-  if (samjae && samjae.active) {
-    charCard.appendChild(
-      el(
-        'div',
-        { class: 'extra-note' },
-        el('strong', { text: `${samjae.targetYear}년 삼재 체크 · ${samjae.phase}` }),
-        el('span', { text: `${saju.zodiacAnimal}띠는 ${samjae.targetYear}년 ${samjae.phase} 구간이에요. 겁먹을 필요는 없고, 큰 계약·무리한 일정만 한 번 더 챙기면 무난히 넘어갑니다.` })
-      )
-    );
-  }
-
-  if (nameNote) {
-    charCard.appendChild(
-      el(
-        'div',
-        { class: 'extra-note' },
-        el('strong', { text: `이름 소리 풀이 (${nameNote.standard})` }),
-        el('span', { text: nameNote.summary })
-      )
-    );
-  }
-
-  if (cityNote) {
-    charCard.appendChild(
-      el(
-        'div',
-        { class: 'extra-note' },
-        el('strong', { text: '지금 사는 곳 리듬 한 줄' }),
-        el('span', { text: cityNote })
-      )
-    );
-  }
-
-  if (saju.correctionNotes.length > 0) {
-    charCard.appendChild(
-      el('p', { class: 'correction-note', text: `계산 참고: ${saju.correctionNotes.join(' · ')}` })
-    );
-  }
 }
+
+const plainEl = (e) => ELEMENT_LABELS[e].split('(')[0];
+
+function pillarTable(saju) {
+  const cols = [
+    { label: '태어난 해', p: saju.yearPillar },
+    { label: '달', p: saju.monthPillar },
+    { label: '날(나)', p: saju.dayPillar, me: true },
+    { label: '시', p: saju.hourPillar },
+  ];
+  const cell = (p, key) =>
+    p
+      ? el(
+          'td',
+          { class: `el-${p[`${key}Element`]}` },
+          el('span', { class: 'glyph', text: p[`${key}Hanja`] }),
+          el('span', { class: 'sound', text: `${p[key]} · ${plainEl(p[`${key}Element`])}` })
+        )
+      : null;
+  const row = (key) =>
+    el('tr', {}, cols.map((c) => cell(c.p, key)), !saju.hourPillar && key === 'stem' && el('td', { class: 'is-blank', rowspan: 2 }, '시각 모름'));
+  return el(
+    'table',
+    { class: 'pillars' },
+    el('caption', { class: 'sr-only', text: '내 사주 기둥' }),
+    el('thead', {}, el('tr', {}, cols.map((c) => el('th', { scope: 'col', class: c.me ? 'is-me' : null, text: c.label })))),
+    el('tbody', {}, row('stem'), row('branch'))
+  );
+}
+
+function elementChart(saju) {
+  const strong = saju.strongestElements.map(plainEl).join('·');
+  const none = saju.missingElements.length > 0;
+  const weak = (none ? saju.missingElements : saju.weakestElements).map(plainEl).join('·');
+  return el(
+    'div',
+    { class: 'ohaeng' },
+    el(
+      'div',
+      { class: 'ohaeng-bar', 'aria-hidden': 'true' },
+      ELEMENTS.filter((e) => saju.elementCounts[e] > 0).map((e) => el('span', { class: `el-${e}`, style: { flex: String(saju.elementCounts[e]) } }))
+    ),
+    el(
+      'ul',
+      { class: 'ohaeng-list' },
+      ELEMENTS.map((e) => el('li', { class: `el-${e}${saju.elementCounts[e] ? '' : ' is-zero'}`, text: `${plainEl(e)} ${saju.elementCounts[e]}` }))
+    ),
+    el('p', {
+      class: 'ohaeng-note',
+      text: `${saju.hourPillar ? '여덟' : '시각을 뺀 여섯'} 글자 중 ${strong} 기운이 가장 많고, ${weak} 기운은 ${none ? '없어요' : '가장 적어요'}.`,
+    })
+  );
+}
+
+function renderCharacter() {
+  const { saju, daily, samjae, sinsalCards, cityNote, nameNote } = state.fortune;
+  const box = $('my-character');
+  clearNode(box);
+
+  const note = (icon, title, sub, body, present = false) =>
+    el(
+      'li',
+      { class: present ? 'is-present' : null },
+      sym(MARK_SYMBOLS[icon], 24, 'sym-mark'),
+      el('div', {}, el('h3', {}, title, sub && el('span', { text: sub })), el('p', { text: body }))
+    );
+
+  box.append(
+    el('h2', { class: 'section-title', id: 'character-title', text: '타고난 사주' }),
+    el('p', { class: 'char-line', text: `${daily.profile.analogy}.`.replace('..', '.') }),
+    el('p', { class: 'char-trait', text: daily.profile.trait }),
+    pillarTable(saju),
+    elementChart(saju),
+    el(
+      'ul',
+      { class: 'notes' },
+      note('meet', '오늘과 내 태어난 날', '', daily.branchLine),
+      sinsalCards.map((sc) => note(sc.key, sc.name, sc.badge.replace(`${sc.name} `, ''), sc.summary, sc.status === 'present')),
+      samjae &&
+        samjae.active &&
+        note('samjae', `${samjae.targetYear}년 삼재`, samjae.phase, `${saju.zodiacAnimal}띠는 올해 삼재에 들어요. 큰 계약과 무리한 일정만 한 번 더 살피면 됩니다.`),
+      nameNote && note('name', '이름 소리', nameNote.standard, nameNote.summary),
+      cityNote && note('city', '지금 사는 곳', '', cityNote)
+    ),
+    saju.correctionNotes.length > 0 && el('p', { class: 'fine calc-note', text: `계산 참고: ${saju.correctionNotes.join(', ')}` }) || ''
+  );
+}
+
+/* ---------- 탭과 모달 ---------- */
 
 function selectDomainTab(domainKey, focusTab = false) {
   state.activeDomain = domainKey;
@@ -853,147 +793,173 @@ function setupDialogFallbacks() {
   }
 }
 
-function readProfileFromForm(prefix) {
-  const birthEl = document.getElementById(`${prefix}-birth`);
-  const nameEl = document.getElementById(`${prefix}-name`);
-  const timeEl = document.getElementById(`${prefix}-time`);
-  const birthCityEl = document.getElementById(`${prefix}-birth-city`);
-  const currentCityEl = document.getElementById(`${prefix}-current-city`);
+/* ---------- 폼 ---------- */
 
-  const dateStr = (birthEl?.value || '').trim();
-  const birthErrMsg = validateBirthDate(dateStr);
-  if (birthErrMsg) {
-    return { error: birthErrMsg, field: birthEl };
+function setFieldError(input, errorEl, message) {
+  if (message) {
+    input.setAttribute('aria-invalid', 'true');
+    errorEl.textContent = message;
+    errorEl.hidden = false;
+  } else {
+    input.removeAttribute('aria-invalid');
+    errorEl.hidden = true;
   }
+}
 
-  const rawTime = (timeEl?.value || '').trim();
-  if (rawTime && !parseTimeStr(rawTime)) {
-    return { error: '태어난 시각을 올바른 시:분 형식으로 입력해 주세요.', field: timeEl };
+const TIME_ERROR = '태어난 시각을 시:분 형식으로 넣어 주세요.';
+
+// 칸을 벗어나거나 제출할 때 검사하고, 다시 입력하면 바로 오류를 지운다
+function bindFieldCheck(inputId, errorId, check) {
+  const input = $(inputId);
+  const errorEl = $(errorId);
+  input.addEventListener('blur', () => {
+    if (input.value) setFieldError(input, errorEl, check(input.value));
+  });
+  input.addEventListener('input', () => setFieldError(input, errorEl, null));
+}
+
+function checkOnSubmit(inputId, errorId, check) {
+  const input = $(inputId);
+  const message = check(input.value.trim());
+  setFieldError(input, $(errorId), message);
+  return message ? input : null;
+}
+
+const checkTime = (v) => (v && !parseTimeStr(v) ? TIME_ERROR : null);
+
+// 한글 조합 중에 누른 Enter 로 폼이 제출되지 않게 한다
+function guardComposition(form) {
+  form.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault();
+  });
+}
+
+function readProfile(prefix, birthErrorId, timeErrorId) {
+  const badTime = checkOnSubmit(`${prefix}-time`, timeErrorId, checkTime);
+  const badBirth = checkOnSubmit(`${prefix}-birth`, birthErrorId, validateBirthDate);
+  const bad = badBirth || badTime;
+  if (bad) {
+    const details = bad.closest('details');
+    if (details) details.open = true;
+    bad.focus();
+    return null;
   }
-
   return {
-    profile: {
-      dateStr,
-      name: (nameEl?.value || '').trim(),
-      timeStr: rawTime,
-      birthCityId: birthCityEl?.value || 'seoul',
-      currentCityId: currentCityEl?.value || '',
-    },
+    dateStr: $(`${prefix}-birth`).value.trim(),
+    name: $(`${prefix}-name`).value.trim(),
+    timeStr: $(`${prefix}-time`).value.trim(),
+    birthCityId: $(`${prefix}-birth-city`).value || 'seoul',
+    currentCityId: $(`${prefix}-current-city`).value || '',
   };
 }
 
+function applyProfile(profile) {
+  state.profile = profile;
+  saveProfile(profile);
+  syncCompatFromProfile(true);
+  clearCompatResult();
+  refreshAll();
+}
+
 function openEditProfileDialog() {
-  const dialog = document.getElementById('profile-dialog');
-  if (!dialog) return;
   const p = state.profile;
   if (p) {
-    document.getElementById('edit-birth').value = p.dateStr || '';
-    document.getElementById('edit-name').value = p.name || '';
-    document.getElementById('edit-time').value = p.timeStr || '';
-    document.getElementById('edit-birth-city').value = p.birthCityId || 'seoul';
-    document.getElementById('edit-current-city').value = p.currentCityId || '';
+    $('edit-birth').value = p.dateStr;
+    $('edit-name').value = p.name || '';
+    $('edit-time').value = p.timeStr || '';
+    $('edit-birth-city').value = p.birthCityId || 'seoul';
+    $('edit-current-city').value = p.currentCityId || '';
   }
-  const err = document.getElementById('edit-error');
-  if (err) err.hidden = true;
-  dialog.showModal();
+  setFieldError($('edit-birth'), $('edit-error'), null);
+  setFieldError($('edit-time'), $('edit-time-error'), null);
+  $('profile-dialog').showModal();
 }
 
 function syncCompatFromProfile(forceOverwrite) {
-  const birthA = document.getElementById('compat-birth-a');
-  const nameA = document.getElementById('compat-name-a');
-  if (!birthA || !nameA) return;
-  if (state.profile) {
-    if (forceOverwrite || !birthA.value) birthA.value = state.profile.dateStr;
-    if (forceOverwrite || !nameA.value) nameA.value = state.profile.name || '';
-  }
+  if (!state.profile) return;
+  const birthA = $('compat-birth-a');
+  const nameA = $('compat-name-a');
+  if (forceOverwrite || !birthA.value) birthA.value = state.profile.dateStr;
+  if (forceOverwrite || !nameA.value) nameA.value = state.profile.name || '';
 }
 
 function resetAllUserState() {
   state.profile = null;
-  state.fortune = null;
-  state.compat = null;
   saveProfile(null);
+  for (const id of ['profile-form', 'edit-profile-form', 'compat-form']) $(id).reset();
+  for (const input of document.querySelectorAll('[aria-invalid]')) input.removeAttribute('aria-invalid');
+  for (const err of document.querySelectorAll('.field-error')) err.hidden = true;
+  $('chk-share-nickname').checked = false;
+  clearCompatResult();
+}
 
-  document.getElementById('profile-form')?.reset();
-  document.getElementById('edit-profile-form')?.reset();
-  document.getElementById('compat-form')?.reset();
+/* ---------- 둘의 합 ---------- */
 
-  const compatCard = document.getElementById('compat-result-card');
-  if (compatCard) {
-    clearNode(compatCard);
-    compatCard.hidden = true;
-  }
-  const compatErr = document.getElementById('compat-error');
-  if (compatErr) compatErr.hidden = true;
-  const birthErr = document.getElementById('birth-error');
-  if (birthErr) birthErr.hidden = true;
-  const shareChk = document.getElementById('chk-share-nickname');
-  if (shareChk) shareChk.checked = false;
+function clearCompatResult() {
+  state.compat = null;
+  state.compatInput = null;
+  clearNode($('compat-result-card'));
+  $('compat-result').hidden = true;
+  $('compat-idle').hidden = false;
+  $('chk-compat-nickname').checked = false;
+}
+
+function renderCompatIdle() {
+  const ring = (idx, e) => el('span', { class: `duo-ring el-${e}` }, stemSym(idx));
+  $('compat-idle').appendChild(el('div', { class: 'duo' }, ring(2, '화'), ring(9, '수')));
+}
+
+function readCompatInput() {
+  return {
+    dateStrA: $('compat-birth-a').value,
+    nameA: $('compat-name-a').value,
+    dateStrB: $('compat-birth-b').value,
+    nameB: $('compat-name-b').value,
+  };
+}
+
+function computeCompat(input) {
+  // 저장된 내 생일과 같으면 어느 칸이든 시각·도시까지 반영한 내 일주를 쓴다
+  const mine = (v) => (state.fortune && state.profile.dateStr === v ? state.fortune.saju.dayPillar.idx : null);
+  return getTodayCompatibility({
+    ...input,
+    pillarIdxA: mine(input.dateStrA),
+    pillarIdxB: mine(input.dateStrB),
+    todayDateStr: state.dateStr,
+  });
 }
 
 function renderCompatResult(compat) {
   state.compat = compat;
-  const card = document.getElementById('compat-result-card');
+  const { personA: a, personB: b } = compat;
+  const card = $('compat-result-card');
+  const ring = (p) => el('span', { class: `duo-ring el-${p.stem.element}` }, stemSym(p.stem.stemIdx));
+  const reason = (dt, dd) => el('div', {}, el('dt', { text: dt }), el('dd', { text: dd }));
   clearNode(card);
-  card.hidden = false;
-
-  const dayLabel = getDayLabel(compat.todayDateStr);
-  card.appendChild(
+  card.append(
     el(
       'div',
-      { class: 'receipt-meta' },
-      el('span', { text: `${formatKoreanDate(compat.todayDateStr)} · ${dayLabel} 둘의 합` }),
-      el('span', { text: compat.relationLabel })
-    )
+      { class: 'ticket-meta' },
+      el('div', {}, el('strong', { text: `${getDayLabel(compat.todayDateStr)} 둘의 합` }), el('span', { class: 'mono', text: formatDate(compat.todayDateStr) })),
+      el('span', { class: 'mono', text: `${a.stem.name} × ${b.stem.name}` })
+    ),
+    el('div', { class: 'duo', 'aria-hidden': 'true' }, ring(a), ring(b)),
+    el('h2', { class: 'keyword', text: compat.keyword }),
+    el('p', { class: 'pair-names' }, `${a.profile.alias} × ${b.profile.alias}`, el('span', { class: 'nick', text: `${a.name}, ${b.name}` })),
+    el('div', { class: 'perforation', 'aria-hidden': 'true' }),
+    el('p', { class: 'compat-head', text: compat.headline }),
+    el('p', { class: 'compat-detail', text: compat.detail }),
+    el('dl', { class: 'reasons' }, reason('타고난 기질', compat.elementNote), reason('태어난 날의 바탕', compat.branchNote), reason('오늘의 변수', compat.todayNote)),
+    el('div', { class: 'together' }, el('strong', { text: '오늘 같이 해 볼 일' }), el('p', { text: compat.togetherTip }))
   );
-  card.appendChild(
-    el(
-      'div',
-      { class: 'receipt-rank-row' },
-      el('span', { class: 'chip chip-accent', text: compat.badge }),
-      el('span', { class: 'chip chip-soft', text: `${compat.personA.name} × ${compat.personB.name}` })
-    )
-  );
-  card.appendChild(el('div', { class: 'compat-score-big', text: `${compat.score}점` }));
-  card.appendChild(
-    el('p', {
-      class: 'muted',
-      text: `${compat.personA.name}(${compat.personA.profile.alias}) × ${compat.personB.name}(${compat.personB.profile.alias})`,
-    })
-  );
-  card.appendChild(el('div', { class: 'quote-box', text: `“${compat.headline}”` }));
-  card.appendChild(el('p', { class: 'domain-body', text: compat.detail }));
-  card.appendChild(el('p', { class: 'domain-tip', text: `🤝 같이 해 볼 일: ${compat.togetherTip}` }));
-
-  const optRow = el(
-    'div',
-    { class: 'share-privacy-row', style: { 'margin-block-start': '0.8rem' } },
-    el('input', { type: 'checkbox', id: 'chk-compat-share-nick' }),
-    el('label', { for: 'chk-compat-share-nick', text: '공유 이미지·텍스트에 입력한 별명 포함' })
-  );
-  card.appendChild(optRow);
-
-  const actions = el(
-    'div',
-    { class: 'btn-group', style: { 'margin-block-start': '0.45rem' } },
-    el('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'btn-download-compat', text: '궁합 카드 이미지 저장' }),
-    el('button', { type: 'button', class: 'btn btn-outline btn-sm', id: 'btn-copy-compat', text: '결과 텍스트 복사' })
-  );
-  card.appendChild(actions);
-
-  document.getElementById('btn-download-compat')?.addEventListener('click', () => {
-    const includeNickname = Boolean(document.getElementById('chk-compat-share-nick')?.checked);
-    const canvas = renderCompatCardCanvas(compat, { includeNickname });
-    openImageSaveDialog(canvas, `lucky-compat-${compat.todayDateStr}.png`, '오늘 둘의 합 카드');
-  });
-  document.getElementById('btn-copy-compat')?.addEventListener('click', () => {
-    const includeNickname = Boolean(document.getElementById('chk-compat-share-nick')?.checked);
-    copyText(buildCompatShareText(compat, { includeNickname }), '오늘 둘의 합 결과를 복사했어요!');
-  });
+  $('compat-result').hidden = false;
+  $('compat-idle').hidden = true;
 }
 
-function getIncludeNicknameFlag() {
-  return Boolean(document.getElementById('chk-share-nickname')?.checked);
+/* ---------- 자정 갱신 ---------- */
+
+function updateBirthMaxDate(todayStr) {
+  for (const id of ['input-birth', 'edit-birth', 'compat-birth-a', 'compat-birth-b']) $(id).max = todayStr;
 }
 
 function syncTodayIfMidnightPassed() {
@@ -1005,244 +971,136 @@ function syncTodayIfMidnightPassed() {
   }
 }
 
-function updateBirthMaxDate(todayStr) {
-  for (const id of ['input-birth', 'edit-birth', 'compat-birth-a', 'compat-birth-b']) {
-    const inp = document.getElementById(id);
-    if (inp) inp.max = todayStr;
-  }
+function moveDay(delta) {
+  state.dateStr = delta === 0 ? getTodayKstStr() : shiftDateStr(state.dateStr, delta);
+  state.autoToday = state.dateStr === getTodayKstStr();
+  refreshAll();
 }
 
 function bindEvents() {
   for (const btn of document.querySelectorAll('[data-view]')) {
-    btn.addEventListener('click', () => {
-      switchView(btn.dataset.view, true);
-    });
+    btn.addEventListener('click', () => switchView(btn.dataset.view, true));
   }
+  $('btn-prev-day').addEventListener('click', () => moveDay(-1));
+  $('btn-today').addEventListener('click', () => moveDay(0));
+  $('btn-next-day').addEventListener('click', () => moveDay(1));
 
-  document.getElementById('btn-prev-day')?.addEventListener('click', () => {
-    state.dateStr = shiftDateStr(state.dateStr, -1);
-    state.autoToday = state.dateStr === getTodayKstStr();
-    refreshAll();
-  });
-  document.getElementById('btn-today')?.addEventListener('click', () => {
-    state.autoToday = true;
-    state.dateStr = getTodayKstStr();
-    refreshAll();
-  });
-  document.getElementById('btn-next-day')?.addEventListener('click', () => {
-    state.dateStr = shiftDateStr(state.dateStr, 1);
-    state.autoToday = state.dateStr === getTodayKstStr();
-    refreshAll();
-  });
-
-  // 홈 화면 추가 후 자정 경과 시 자동 날짜 갱신
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') syncTodayIfMidnightPassed();
   });
-  window.addEventListener('pageshow', () => {
-    syncTodayIfMidnightPassed();
-  });
+  window.addEventListener('pageshow', syncTodayIfMidnightPassed);
 
-  // 홈 입력 폼
-  const profileForm = document.getElementById('profile-form');
-  const birthInput = document.getElementById('input-birth');
-  const birthErr = document.getElementById('birth-error');
+  for (const form of document.querySelectorAll('.form')) guardComposition(form);
+  bindFieldCheck('input-birth', 'birth-error', validateBirthDate);
+  bindFieldCheck('input-time', 'time-error', checkTime);
+  bindFieldCheck('edit-birth', 'edit-error', validateBirthDate);
+  bindFieldCheck('edit-time', 'edit-time-error', checkTime);
+  bindFieldCheck('compat-birth-a', 'compat-error-a', validateBirthDate);
+  bindFieldCheck('compat-birth-b', 'compat-error-b', validateBirthDate);
 
-  birthInput?.addEventListener('input', () => {
-    birthInput.removeAttribute('aria-invalid');
-    if (birthErr) birthErr.hidden = true;
-  });
-
-  profileForm?.addEventListener('submit', (e) => {
+  $('profile-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const res = readProfileFromForm('input');
-    if (res.error) {
-      if (birthErr) {
-        birthErr.textContent = res.error;
-        birthErr.hidden = false;
-      }
-      res.field?.setAttribute('aria-invalid', 'true');
-      res.field?.focus();
-      return;
-    }
-    state.profile = res.profile;
-    saveProfile(state.profile);
-    syncCompatFromProfile(true);
-    state.compat = null;
-    const oldCompatCard = document.getElementById('compat-result-card');
-    if (oldCompatCard) {
-      clearNode(oldCompatCard);
-      oldCompatCard.hidden = true;
-    }
-    recomputeData();
-    renderHomeView();
+    const profile = readProfile('input', 'birth-error', 'time-error');
+    if (!profile) return;
+    applyProfile(profile);
     switchView('me', true);
-    showToast('내 오늘의 럭키 영수증이 나왔어요!');
+    printReceipt();
   });
 
-  document.getElementById('btn-zodiac-to-me')?.addEventListener('click', () => {
-    document.getElementById('zodiac-dialog')?.close();
-    if (state.profile) {
-      switchView('me', true);
-    } else {
-      switchView('home', false);
-      document.getElementById('input-birth')?.focus();
-    }
-  });
-
-  document.getElementById('btn-copy-sns-ranking')?.addEventListener('click', () => {
-    copyText(buildSnsRankingText(state.ranking), 'SNS용 12띠 순위 텍스트를 복사했어요!');
-  });
-  document.getElementById('btn-download-sns-ranking')?.addEventListener('click', () => {
-    const canvas = renderZodiacRankingCanvas(state.ranking);
-    openImageSaveDialog(canvas, `lucky-ranking-${state.dateStr}.png`, 'SNS 12띠 순위 카드');
-  });
-
-  document.getElementById('btn-go-input')?.addEventListener('click', () => {
-    switchView('home', false);
-    document.getElementById('input-birth')?.focus();
-  });
-
-  document.getElementById('btn-download-my-card')?.addEventListener('click', () => {
-    if (!state.fortune) return;
-    const canvas = renderPersonalCardCanvas(state.fortune, { includeNickname: getIncludeNicknameFlag() });
-    openImageSaveDialog(canvas, `lucky-receipt-${state.dateStr}.png`, '오늘의 럭키 영수증 카드');
-  });
-  document.getElementById('btn-copy-my-text')?.addEventListener('click', () => {
-    if (!state.fortune) return;
-    const url = buildSafeShareUrl({ mode: 'pillar', pillarIdx: state.fortune.daily.pillarIdx, dateStr: state.dateStr });
-    copyText(
-      buildMyShareText(state.fortune, url, { includeNickname: getIncludeNicknameFlag() }),
-      '내 운세 텍스트를 복사했어요!'
-    );
-  });
-  document.getElementById('btn-copy-my-link')?.addEventListener('click', () => {
-    if (!state.fortune) return;
-    const url = buildSafeShareUrl({ mode: 'pillar', pillarIdx: state.fortune.daily.pillarIdx, dateStr: state.dateStr });
-    if (/^file:/i.test(url)) {
-      copyText(
-        buildMyShareText(state.fortune, '', { includeNickname: getIncludeNicknameFlag() }),
-        '로컬 미리보기 상태라 결과 텍스트로 복사했어요!'
-      );
-    } else {
-      copyText(url, '생년월일·실명이 빠진 공유 링크를 복사했어요!');
-    }
-  });
-  document.getElementById('btn-open-profile-edit')?.addEventListener('click', openEditProfileDialog);
-
-  // 이미지 미리보기 모달 저장 & 공유 버튼
-  document.getElementById('btn-image-download')?.addEventListener('click', () => {
-    if (!state.pendingImage) return;
-    const res = downloadCanvasPng(state.pendingImage.canvas, state.pendingImage.filename);
-    if (res.ok) showToast('PNG 파일 다운로드를 시작했어요!');
-    else showToast('자동 저장이 막혀 있어요. 위 이미지를 길게 눌러 저장해 주세요.');
-  });
-
-  document.getElementById('btn-image-share')?.addEventListener('click', async () => {
-    if (!state.pendingImage || !navigator.share) return;
-    try {
-      const resp = await fetch(state.pendingImage.dataUrl);
-      const blob = await resp.blob();
-      const file = new File([blob], state.pendingImage.filename, { type: 'image/png' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: '오늘의 럭키 카드' });
-        return;
-      }
-      await navigator.share({ title: '오늘의 럭키', text: '오늘의 럭키 운세 카드' });
-    } catch {
-      showToast('공유가 취소됐거나 지원하지 않는 브라우저예요. 이미지를 길게 눌러 저장해 주세요.');
-    }
-  });
-
-  // 프로필 수정 모달 폼
-  const editBirthInput = document.getElementById('edit-birth');
-  editBirthInput?.addEventListener('input', () => {
-    editBirthInput.removeAttribute('aria-invalid');
-    const err = document.getElementById('edit-error');
-    if (err) err.hidden = true;
-  });
-
-  document.getElementById('edit-profile-form')?.addEventListener('submit', (e) => {
+  $('edit-profile-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const res = readProfileFromForm('edit');
-    const err = document.getElementById('edit-error');
-    if (res.error) {
-      if (err) {
-        err.textContent = res.error;
-        err.hidden = false;
-      }
-      res.field?.setAttribute('aria-invalid', 'true');
-      res.field?.focus();
-      return;
-    }
-    editBirthInput?.removeAttribute('aria-invalid');
-    if (err) err.hidden = true;
-    state.profile = res.profile;
-    saveProfile(state.profile);
-    syncCompatFromProfile(true);
-    // 프로필 변경 시 이전 궁합 결과 무효화
-    state.compat = null;
-    const compatCard = document.getElementById('compat-result-card');
-    if (compatCard) {
-      clearNode(compatCard);
-      compatCard.hidden = true;
-    }
-    document.getElementById('profile-dialog')?.close();
-    refreshAll();
-    showToast('정보를 저장했어요!');
+    const profile = readProfile('edit', 'edit-error', 'edit-time-error');
+    if (!profile) return;
+    $('profile-dialog').close();
+    applyProfile(profile);
+    showToast('정보를 저장했어요.');
   });
 
-  document.getElementById('btn-reset-profile')?.addEventListener('click', () => {
+  $('btn-reset-profile').addEventListener('click', () => {
     resetAllUserState();
-    document.getElementById('profile-dialog')?.close();
+    $('profile-dialog').close();
     refreshAll();
     switchView('home', true);
-    showToast('저장된 내 정보를 모두 지웠어요.');
+    showToast('저장된 정보를 모두 지웠어요.');
   });
 
-  // 오늘 둘의 합 폼
-  document.getElementById('compat-form')?.addEventListener('submit', (e) => {
+  $('compat-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const errEl = document.getElementById('compat-error');
-    const bA = document.getElementById('compat-birth-a');
-    const bB = document.getElementById('compat-birth-b');
-    const nA = document.getElementById('compat-name-a');
-    const nB = document.getElementById('compat-name-b');
-
-    const errA = validateBirthDate(bA.value);
-    if (errA) {
-      errEl.textContent = `첫 번째 사람: ${errA}`;
-      errEl.hidden = false;
-      bA.setAttribute('aria-invalid', 'true');
-      bA.focus();
+    const badA = checkOnSubmit('compat-birth-a', 'compat-error-a', validateBirthDate);
+    const badB = checkOnSubmit('compat-birth-b', 'compat-error-b', validateBirthDate);
+    if (badA || badB) {
+      (badA || badB).focus();
       return;
     }
-    bA.removeAttribute('aria-invalid');
-    const errB = validateBirthDate(bB.value);
-    if (errB) {
-      errEl.textContent = `두 번째 사람: ${errB}`;
-      errEl.hidden = false;
-      bB.setAttribute('aria-invalid', 'true');
-      bB.focus();
-      return;
-    }
-    bB.removeAttribute('aria-invalid');
-    errEl.hidden = true;
+    state.compatInput = readCompatInput();
+    renderCompatResult(computeCompat(state.compatInput));
+    const card = $('compat-result-card');
+    card.focus({ preventScroll: true });
+    // 결과가 화면 아래쪽에 있을 때만(좁은 화면) 제호 바로 밑까지 올린다
+    const { top } = card.getBoundingClientRect();
+    if (top > window.innerHeight * 0.4 || top < 0) window.scrollTo({ top: top + window.scrollY - 72 });
+  });
 
-    // 생일이 저장된 내 프로필과 같으면 어느 칸에 넣든 시간·도시 보정이 반영된 내 일주를 사용해 일관성 유지
-    const useMyPillarA = state.fortune && state.profile && state.profile.dateStr === bA.value;
-    const useMyPillarB = state.fortune && state.profile && state.profile.dateStr === bB.value;
-    const compat = getTodayCompatibility({
-      dateStrA: bA.value,
-      pillarIdxA: useMyPillarA ? state.fortune.saju.dayPillar.idx : null,
-      nameA: nA.value || '나',
-      dateStrB: bB.value,
-      pillarIdxB: useMyPillarB ? state.fortune.saju.dayPillar.idx : null,
-      nameB: nB.value || '상대',
-      todayDateStr: state.dateStr,
-    });
-    renderCompatResult(compat);
-    showToast(`오늘 둘의 합은 ${compat.score}점!`);
+  $('btn-stem-to-me').addEventListener('click', () => {
+    $('stem-dialog').close();
+    goToMine();
+  });
+  $('btn-go-input').addEventListener('click', goToMine);
+  $('btn-open-profile-edit').addEventListener('click', openEditProfileDialog);
+
+  $('btn-copy-board').addEventListener('click', () => {
+    copyText(buildBoardShareText(state.board, buildSafeShareUrl({})), '열 가지 기질 텍스트를 복사했어요.');
+  });
+  $('btn-save-board').addEventListener('click', (e) => {
+    const { board } = state;
+    const sample = buildBoardShareText(board) + board.byStem.map((s) => s.hanja).join('') + board.todayPillar.hanja;
+    openImageDialog(e.currentTarget, sample, () => renderStemBoardCanvas(board), `lucky-10-${board.dateStr}.png`, '열 가지 기질 포스터 카드');
+  });
+
+  const myUrl = () => buildSafeShareUrl({ pillarIdx: state.fortune.daily.pillarIdx, dateStr: state.dateStr });
+  const myOpts = () => ({ includeNickname: $('chk-share-nickname').checked });
+  $('btn-save-my-card').addEventListener('click', (e) => {
+    const { fortune } = state;
+    if (!fortune) return;
+    const opts = myOpts();
+    openImageDialog(e.currentTarget, buildMyShareText(fortune, '', opts) + fortune.daily.weather.title, () => renderPersonalCardCanvas(fortune, opts), `lucky-${fortune.daily.dateStr}.png`, '오늘의 운세 카드');
+  });
+  $('btn-copy-my-text').addEventListener('click', () => {
+    if (state.fortune) copyText(buildMyShareText(state.fortune, myUrl(), myOpts()), '영수증 내용을 복사했어요.');
+  });
+  $('btn-copy-my-link').addEventListener('click', () => {
+    if (!state.fortune) return;
+    const url = myUrl();
+    if (/^https?:/i.test(url)) copyText(url, '생년월일과 이름이 빠진 링크를 복사했어요.');
+    else copyText(buildMyShareText(state.fortune, '', myOpts()), '미리보기에서는 링크 대신 내용을 복사했어요.');
+  });
+
+  const compatOpts = () => ({ includeNickname: $('chk-compat-nickname').checked });
+  $('btn-save-compat').addEventListener('click', (e) => {
+    const { compat } = state;
+    if (!compat) return;
+    const opts = compatOpts();
+    openImageDialog(e.currentTarget, buildCompatShareText(compat, opts) + compat.weather.title + compat.todayPillar.hanja, () => renderCompatCardCanvas(compat, opts), `lucky-duo-${compat.todayDateStr}.png`, '오늘 둘의 합 카드');
+  });
+  $('btn-copy-compat').addEventListener('click', () => {
+    if (state.compat) copyText(buildCompatShareText(state.compat, compatOpts()), '둘의 합 결과를 복사했어요.');
+  });
+
+  $('btn-image-download').addEventListener('click', () => {
+    if (!state.pendingImage) return;
+    const res = downloadCanvasPng(state.pendingImage.canvas, state.pendingImage.filename);
+    showToast(res.ok ? '이미지를 저장했어요.' : '자동 저장이 막혀 있어요. 이미지를 길게 눌러 저장해 주세요.');
+  });
+  $('btn-image-share').addEventListener('click', async () => {
+    if (!state.pendingImage || !navigator.share) return;
+    try {
+      const blob = await (await fetch(state.pendingImage.dataUrl)).blob();
+      const file = new File([blob], state.pendingImage.filename, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: '오늘의 럭키' });
+      else showToast('이 브라우저는 이미지 공유를 지원하지 않아요. 저장한 뒤 올려 주세요.');
+    } catch (err) {
+      if (!err || err.name !== 'AbortError') showToast('공유하지 못했어요. 이미지를 길게 눌러 저장해 주세요.');
+    }
   });
 }
 
@@ -1251,13 +1109,17 @@ function refreshAll() {
   renderHeader();
   renderHomeView();
   if (state.view === 'me') renderMeView();
+  if (state.compat) renderCompatResult(computeCompat(state.compatInput));
+  updateTitle();
 }
 
 function init() {
+  for (const slot of document.querySelectorAll('[data-icon]')) slot.appendChild(uiSym(slot.dataset.icon));
   updateBirthMaxDate(getTodayKstStr());
   populateCitySelects();
   setupDomainTabs();
   setupDialogFallbacks();
+  renderCompatIdle();
   bindEvents();
 
   state.profile = loadProfile();
@@ -1266,9 +1128,6 @@ function init() {
 }
 
 if (typeof document !== 'undefined') {
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 }

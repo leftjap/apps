@@ -1,13 +1,17 @@
-// 결정적(deterministic) 매일 12띠 순위 · 60일주 순위 · 개인 오늘 운세 · 오늘 둘의 합(궁합) 엔진
-// 실시간 AI API 호출 0원: 같은 생일·같은 날짜면 어느 기기·공유 링크에서든 100% 동일한 결과가 계산됩니다.
+// 결정적(deterministic) 오늘 운세 엔진: 10일간 기질 흐름 · 60일주 오늘 카드 · 개인 운세 · 오늘 둘의 합
+// 실시간 AI 호출이 없고, 같은 생일·같은 날짜면 어느 기기와 공유 링크에서든 같은 결과가 나온다.
+// 내부 가중치(weight)는 흐름 3단계를 나누는 데만 쓰고 화면에는 숫자로 보여 주지 않는다.
 
 import {
-  BRANCHES,
   BRANCH_ELEMENT_IDX,
+  BRANCH_MAIN_STEM,
+  ELEMENTS,
   ELEMENT_LABELS,
+  STEMS,
+  STEMS_HANJA,
   STEM_ELEMENT_IDX,
-  ZODIAC_ANIMALS,
-  ZODIAC_EMOJI,
+  TEN_STEM_NATURES,
+  TWELVE_BRANCH_NATURES,
   calculateSaju,
   checkSamjae,
   formatPillar,
@@ -15,22 +19,34 @@ import {
   getDayPillarIdx,
   getPairBranchCompat,
   getTenGod,
-  hasJongseong,
+  josa,
   mod,
   parseDateStr,
   toJdn,
 } from './saju.js';
 import {
+  BRANCH_RELATION_COPY,
   CAUTION_PAIRS,
-  COMPAT_TEMPLATES,
+  COMPAT_BRANCH_NOTES,
+  COMPAT_KEYWORDS,
+  COMPAT_TODAY_NOTES,
   DAILY_QUOTES,
   DOMAIN_COPY,
+  ELEMENT_DIGITS,
+  ELEMENT_PAIR_NOTES,
+  FLOW_META,
+  GROUND_LINES,
+  GROUND_WEATHER,
   LUCKY_ACTIONS,
   LUCKY_COLORS,
   LUCKY_ITEMS,
+  LUCKY_REASON,
   PILLAR_PROFILES,
   SINSAL_COPY,
-  ZODIAC_DAILY_LINES,
+  SKY_WEATHER,
+  STEM_EFFECTS,
+  STEM_PROFILES,
+  STEM_SCENES,
 } from './content.js';
 
 export function hashStr(str) {
@@ -39,303 +55,275 @@ export function hashStr(str) {
     h ^= str.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
+  // 끝부분이 비슷한 입력도 고르게 흩어지도록 한 번 더 섞는다
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822507);
+  h ^= h >>> 13;
   return h >>> 0;
 }
 
-export function getTodayPillar(dateStr) {
+function requireDate(dateStr) {
   const parsed = parseDateStr(dateStr);
   if (!parsed) throw new Error(`Invalid dateStr: ${dateStr}`);
-  const idx = getDayPillarIdx(parsed.year, parsed.month, parsed.day);
-  return formatPillar(idx);
+  return parsed;
 }
 
-function rankToTone(rank, total) {
-  const ratio = rank / total;
-  if (ratio <= 0.34) return 'good';
-  if (ratio <= 0.68) return 'neutral';
-  return 'caution';
+export function getTodayPillar(dateStr) {
+  const p = requireDate(dateStr);
+  return formatPillar(getDayPillarIdx(p.year, p.month, p.day));
 }
 
-function getLuckyExtras(seedKey, tone) {
-  const h = hashStr(seedKey);
-  const color = LUCKY_COLORS[h % LUCKY_COLORS.length];
-  const item = LUCKY_ITEMS[(h >>> 5) % LUCKY_ITEMS.length];
-  const action = LUCKY_ACTIONS[(h >>> 10) % LUCKY_ACTIONS.length];
-  const n1 = (h % 45) + 1;
-  let n2 = ((h >>> 16) % 45) + 1;
-  if (n2 === n1) n2 = (n2 % 45) + 1;
-  const numbers = [n1, n2].sort((a, b) => a - b);
-
-  const cautionPool = CAUTION_PAIRS[tone] || CAUTION_PAIRS.neutral;
-  const caution = cautionPool[(h >>> 8) % cautionPool.length];
-
+// 오늘 일진을 자연 언어로 번역: '큰 나무와 마른 흙의 날'
+export function getDayWeather(dateStr) {
+  const pillar = getTodayPillar(dateStr);
+  const sky = TEN_STEM_NATURES[pillar.stemIdx].name;
+  const ground = TWELVE_BRANCH_NATURES[pillar.branchIdx];
+  const skyWithParticle = josa(sky, '과', '와');
   return {
-    color,
-    item,
+    pillar,
+    sky,
+    ground,
+    titleLines: [skyWithParticle, `${ground}의 날`],
+    title: `${skyWithParticle} ${ground}의 날`,
+    groundDescription: GROUND_WEATHER[pillar.branchIdx],
+    description: `${SKY_WEATHER[pillar.stemIdx]} ${GROUND_WEATHER[pillar.branchIdx]}`,
+  };
+}
+
+// 십신별 가중치 [비견, 겁재, 식신, 상관, 편재, 정재, 편관, 정관, 편인, 정인]
+// 인성(나를 채움) > 비겁(내 편) > 식상·재성(내가 쓰고 거둠) > 관성(나를 누름) 순서를 지키면서,
+// 60일진 어느 날에도 세 그룹이 2~6개로 나뉘도록 맞춘 값이다 (test/fortune.test.mjs 가 60일진을 모두 검사).
+const SKY_WEIGHT = [5, 4, 1, -1, -1, -1, -4, -1, 6, 6];
+const GROUND_WEIGHT = [4, 2, 3, 0, 0, 1, -8, -5, 4, 5];
+const RISE_MIN = 6;
+const REST_MAX = -1;
+
+export function getStemFlow(stemIdx, todayPillar) {
+  const skyGod = getTenGod(stemIdx, todayPillar.stemIdx);
+  const groundGod = getTenGod(stemIdx, BRANCH_MAIN_STEM[todayPillar.branchIdx]);
+  const weight = SKY_WEIGHT[skyGod.idx] + GROUND_WEIGHT[groundGod.idx];
+  const flow = weight >= RISE_MIN ? 'rise' : weight <= REST_MAX ? 'rest' : 'steady';
+  return { flow, weight, skyGod, groundGod };
+}
+
+function getGroundLine(stemIdx, branchIdx) {
+  const x = TWELVE_BRANCH_NATURES[branchIdx];
+  return GROUND_LINES[STEM_ELEMENT_IDX[stemIdx]][BRANCH_ELEMENT_IDX[branchIdx]]
+    .replace('{X이}', josa(x, '이', '가'))
+    .replace('{X은}', josa(x, '은', '는'))
+    .replace('{X을}', josa(x, '을', '를'))
+    .replace('{X}', x);
+}
+
+// 행운 요소: 힘 받는 날은 식상, 균형 잡힌 날은 재성, 숨 고를 날은 인성에 해당하는 오행에서 고른다
+const LUCKY_ELEMENT_STEP = { rise: 1, steady: 2, rest: 4 };
+
+function getLuckyExtras(seedKey, stemIdx, flow, cautionIdx = null) {
+  const h = hashStr(seedKey);
+  const h2 = hashStr(`${seedKey}:b`);
+  const element = ELEMENTS[mod(STEM_ELEMENT_IDX[stemIdx] + LUCKY_ELEMENT_STEP[flow], 5)];
+  const digits = ELEMENT_DIGITS[element];
+  const numberPool = [];
+  for (let n = 1; n <= 45; n++) if (digits.includes(n % 10)) numberPool.push(n);
+  const first = h % numberPool.length;
+  const second = (first + 1 + (h2 % (numberPool.length - 1))) % numberPool.length;
+  const colors = LUCKY_COLORS[element];
+  const items = LUCKY_ITEMS[element];
+  const action = LUCKY_ACTIONS[(h2 >>> 8) % LUCKY_ACTIONS.length];
+  const cautions = CAUTION_PAIRS[flow];
+  return {
+    luckyElement: element,
+    luckyReason: `${LUCKY_REASON[flow]} ${ELEMENT_LABELS[element].split('(')[0]} 기운`,
+    color: colors[(h >>> 6) % colors.length],
+    item: items[(h >>> 12) % items.length],
+    numbers: [numberPool[first], numberPool[second]].sort((a, b) => a - b),
     doAction: action.do,
     dontAction: action.dont,
-    numbers,
-    caution,
+    caution: cautions[cautionIdx === null ? (h2 >>> 16) % cautions.length : cautionIdx % cautions.length],
   };
 }
 
-// 1. 오늘의 12띠 순위 (1위~12위, 날짜 고정)
-// 지지 관계 + 오늘 천간 오행 공명 + 날짜별 변동폭을 함께 반영해 12일 고정 패턴을 깨면서도 공정성 유지
-export function getDailyZodiacRanking(dateStr) {
-  const todayPillar = getTodayPillar(dateStr);
-  const todayStemEl = STEM_ELEMENT_IDX[todayPillar.stemIdx];
-  const items = [];
+// 1. 오늘의 10기질 흐름 (생일을 넣지 않아도 보이는 홈 화면의 본문)
+export function getDailyStemFlow(dateStr) {
+  const p = requireDate(dateStr);
+  const jdn = toJdn(p.year, p.month, p.day);
+  const weather = getDayWeather(dateStr);
+  const todayPillar = weather.pillar;
 
-  for (let branchIdx = 0; branchIdx < 12; branchIdx++) {
-    const rel = getBranchRelation(branchIdx, todayPillar.branchIdx);
-    const zodiacEl = BRANCH_ELEMENT_IDX[branchIdx];
-    const elDiff = mod(todayStemEl - zodiacEl, 5);
-    // 천간 오행이 띠 오행을 생하면 +7, 같으면 +4, 설기 +2, 재성 +5, 극하면 -5
-    const stemBonus = [4, 2, 5, -5, 7][elDiff];
-    const dailySwing = ((hashStr(`zswing:${dateStr}:${branchIdx}`) % 2000) / 1000) * 14; // 0..28 변동
-    const rawScore = 58 + rel.score * 0.9 + stemBonus + dailySwing;
-    items.push({
-      branchIdx,
-      animal: ZODIAC_ANIMALS[branchIdx],
-      emoji: ZODIAC_EMOJI[branchIdx],
-      branch: BRANCHES[branchIdx],
-      relation: rel,
-      rawScore,
-    });
-  }
-
-  items.sort((a, b) => b.rawScore - a.rawScore);
-
-  const usedInTone = { good: new Set(), neutral: new Set(), caution: new Set() };
-
-  const ranked = items.map((item, idx) => {
-    const rank = idx + 1;
-    const tone = rankToTone(rank, 12);
-    const seedKey = `zodiac:${dateStr}:${item.branchIdx}`;
-    const extras = getLuckyExtras(seedKey, tone);
-    const h = hashStr(seedKey);
-
-    let lineObj;
-    if (rank === 12) {
-      const lastPool = ZODIAC_DAILY_LINES.lastPlace;
-      lineObj = lastPool[(h + item.branchIdx) % lastPool.length];
-    } else {
-      const linePool = ZODIAC_DAILY_LINES[tone];
-      const start = (h + idx * 3) % linePool.length;
-      let chosenIdx = start;
-      for (let off = 0; off < linePool.length; off++) {
-        const cand = (start + off) % linePool.length;
-        if (!usedInTone[tone].has(cand)) {
-          chosenIdx = cand;
-          break;
-        }
-      }
-      usedInTone[tone].add(chosenIdx);
-      lineObj = linePool[chosenIdx];
-    }
-    const displayScore = Math.max(42, Math.min(98, Math.round(97 - idx * 4.5)));
-
+  const all = TEN_STEM_NATURES.map((nature, stemIdx) => {
+    const { flow, weight, skyGod, groundGod } = getStemFlow(stemIdx, todayPillar);
+    const scene = STEM_SCENES[stemIdx][todayPillar.stemIdx];
     return {
-      ...item,
-      rank,
-      tone,
-      score: displayScore,
-      oneLiner: lineObj.full,
-      shortLine: lineObj.short,
-      ...extras,
+      stemIdx,
+      stem: STEMS[stemIdx],
+      hanja: STEMS_HANJA[stemIdx],
+      name: nature.name,
+      element: nature.element,
+      plainElement: nature.plain,
+      profile: STEM_PROFILES[stemIdx],
+      flow,
+      flowLabel: FLOW_META[flow].label,
+      weight,
+      skyGod,
+      groundGod,
+      scene,
+      relationLine: `${scene}이라 ${STEM_EFFECTS[skyGod.groupIdx][flow]}`,
+      groundLine: getGroundLine(stemIdx, todayPillar.branchIdx),
     };
   });
 
-  return {
-    dateStr,
-    todayPillar,
-    list: ranked,
-    first: ranked[0],
-    last: ranked[ranked.length - 1],
-  };
+  const groups = ['rise', 'steady', 'rest'].map((flow) => ({
+    flow,
+    ...FLOW_META[flow],
+    items: all
+      .filter((x) => x.flow === flow)
+      .map((x, i) => ({ ...x, ...getLuckyExtras(`stem:${dateStr}:${x.stemIdx}`, x.stemIdx, flow, jdn + i) })),
+  }));
+
+  const byStem = new Array(10);
+  for (const g of groups) for (const item of g.items) byStem[item.stemIdx] = item;
+
+  return { dateStr, todayPillar, weather, groups, byStem };
 }
 
-const TEN_GOD_BASE_SCORE = [6, 2, 11, 4, 12, 13, -6, 9, 5, 10];
-const TEN_GOD_FOCUS_DOMAIN = ['condition', 'money', 'work', 'love', 'money', 'money', 'work', 'work', 'condition', 'love'];
+// 분야별 가중치: [비겁, 식상, 재성, 관성, 인성]
+const DOMAIN_KEYS = ['love', 'money', 'work', 'condition'];
+const DOMAIN_WEIGHT = {
+  love: [-1, 2, 1, -1, 1],
+  money: [-2, 1, 3, -1, 0],
+  work: [0, 1, 1, 1, 2],
+  condition: [2, -1, -1, -3, 2],
+};
+const DOMAIN_FLOWS_ALLOWED = {
+  rise: ['rise', 'steady'],
+  steady: ['rise', 'steady', 'rest'],
+  rest: ['steady', 'rest'],
+};
 
-// 2. 오늘의 60갑자(일주) 순위 (1위~60위, 날짜 고정)
-export function getDailyPillarRanking(dateStr) {
-  const todayPillar = getTodayPillar(dateStr);
-  const rows = [];
-
-  for (let pillarIdx = 0; pillarIdx < 60; pillarIdx++) {
-    const p = formatPillar(pillarIdx);
-    const tenGod = getTenGod(p.stemIdx, todayPillar.stemIdx);
-    const branchRel = getBranchRelation(p.branchIdx, todayPillar.branchIdx);
-    const tie = (hashStr(`p60:${dateStr}:${pillarIdx}`) % 1000) / 1000;
-    const rawScore = 62 + TEN_GOD_BASE_SCORE[tenGod.idx] * 1.1 + branchRel.score * 1.2 + tie * 5;
-    rows.push({
-      pillarIdx,
-      pillar: p,
-      tenGod,
-      branchRel,
-      rawScore,
-    });
-  }
-
-  rows.sort((a, b) => b.rawScore - a.rawScore);
-
-  const byPillarIdx = new Array(60);
-  const list = rows.map((row, idx) => {
-    const rank = idx + 1;
-    const tone = rankToTone(rank, 60);
-    const score = Math.max(40, Math.min(99, Math.round(99 - idx * 0.96)));
-    const entry = {
-      ...row,
-      rank,
-      topPercent: Math.max(1, Math.round((rank / 60) * 100)),
-      tone,
-      score,
-      focusDomain: TEN_GOD_FOCUS_DOMAIN[row.tenGod.idx],
-    };
-    byPillarIdx[row.pillarIdx] = entry;
-    return entry;
+function getDomainFlows(stemFlow, branchRel) {
+  const rows = DOMAIN_KEYS.map((key) => {
+    const w = DOMAIN_WEIGHT[key];
+    let score = w[stemFlow.skyGod.groupIdx] * 2 + w[stemFlow.groundGod.groupIdx];
+    if (key === 'love' && (branchRel.type === 'yukhap' || branchRel.type === 'samhap')) score += 2;
+    if (key === 'love' && (branchRel.type === 'chung' || branchRel.type === 'hae')) score -= 2;
+    if (key === 'condition' && branchRel.type === 'chung') score -= 2;
+    return { key, score };
   });
 
-  return { dateStr, todayPillar, list, byPillarIdx };
+  const { flow } = stemFlow;
+  const strength = (r) => (flow === 'rise' ? r.score : flow === 'rest' ? -r.score : Math.abs(r.score));
+  const focus = rows.reduce((best, r) => (strength(r) > strength(best) ? r : best), rows[0]);
+
+  return rows.map((r) => {
+    const isFocus = r === focus;
+    let label = r.score >= 3 ? 'rise' : r.score <= -2 ? 'rest' : 'steady';
+    if (isFocus) label = flow === 'steady' ? (r.score >= 0 ? 'rise' : 'rest') : flow;
+    if (!DOMAIN_FLOWS_ALLOWED[flow].includes(label)) label = 'steady';
+    return { key: r.key, isFocus, flow: label };
+  });
 }
 
-// 3. 특정 60갑자 유형의 오늘 카드
-// 결정적 순환((jdn + 유형 오프셋) % pool.length)을 사용해 스토리지 없이도 20일 비반복 + 모든 기기·공유 링크 100% 일치 보장
+// 2. 60일주 유형의 오늘 카드. 흐름은 홈의 10기질 흐름과 항상 같고, 일지는 해설·분야별 흐름에 반영한다.
+// 문구는 (율리우스일 + 유형 오프셋) % 20 으로 골라, 저장소 없이도 20일 동안 겹치지 않고 모든 기기에서 같다.
 export function getPillarDailyCard(pillarIdx, dateStr) {
   const pIdx = mod(Number(pillarIdx) || 0, 60);
-  const parsed = parseDateStr(dateStr);
-  if (!parsed) throw new Error(`Invalid dateStr: ${dateStr}`);
-  const jdn = toJdn(parsed.year, parsed.month, parsed.day);
+  const p = requireDate(dateStr);
+  const jdn = toJdn(p.year, p.month, p.day);
+  const pillar = formatPillar(pIdx);
+  const board = getDailyStemFlow(dateStr);
+  const stem = board.byStem[pillar.stemIdx];
+  const branchRel = getBranchRelation(pillar.branchIdx, board.todayPillar.branchIdx);
 
-  const ranking60 = getDailyPillarRanking(dateStr);
-  const entry = ranking60.byPillarIdx[pIdx];
-  const profile = PILLAR_PROFILES[pIdx];
-  const seedKey = `pcard:${dateStr}:${pIdx}`;
-  const extras = getLuckyExtras(seedKey, entry.tone);
+  const quotes = DAILY_QUOTES[stem.flow];
+  const quoteIdx = mod(jdn + hashStr(`qoff:${pIdx}`), quotes.length);
 
-  const quotePool = DAILY_QUOTES[entry.tone];
-  const pillarOffset = hashStr(`qoff:${entry.tone}:${pIdx}`) % quotePool.length;
-  const pickedIdx = mod(jdn + pillarOffset, quotePool.length);
-  const quoteId = `${entry.tone}:${pickedIdx}`;
-  const headline = quotePool[pickedIdx];
-
-  // 4개 분야별 오늘의 운세 (핵심 분야가 항상 최고점이 되도록 보장)
-  const rawDomains = ['love', 'money', 'work', 'condition'].map((domainKey, dIdx) => {
-    const pool = DOMAIN_COPY[domainKey][entry.tone];
-    const h = hashStr(`dom:${dateStr}:${pIdx}:${domainKey}`);
-    const copy = pool[(h + dIdx) % pool.length];
-    const baseScore = Math.max(38, Math.min(94, entry.score + ((h % 9) - 4)));
-    return {
-      key: domainKey,
-      isFocus: entry.focusDomain === domainKey,
-      score: baseScore,
-      title: copy.title,
-      body: copy.body,
-      tip: copy.tip,
-    };
+  const domains = getDomainFlows(stem, branchRel).map((d) => {
+    const pool = DOMAIN_COPY[d.key][d.flow];
+    const copy = pool[mod(jdn + hashStr(`dom:${pIdx}:${d.key}`), pool.length)];
+    return { ...d, flowLabel: FLOW_META[d.flow].short, ...copy };
   });
-
-  const nonFocusMax = Math.max(...rawDomains.filter((d) => !d.isFocus).map((d) => d.score));
-  const domains = rawDomains.map((d) =>
-    d.isFocus ? { ...d, score: Math.min(99, Math.max(d.score + 4, nonFocusMax + 2)) } : d
-  );
 
   return {
     dateStr,
-    todayPillar: ranking60.todayPillar,
+    todayPillar: board.todayPillar,
+    weather: board.weather,
     pillarIdx: pIdx,
-    pillar: entry.pillar,
-    profile,
-    rank: entry.rank,
-    topPercent: entry.topPercent,
-    score: entry.score,
-    tone: entry.tone,
-    tenGod: entry.tenGod,
-    branchRel: entry.branchRel,
-    focusDomain: entry.focusDomain,
-    quoteId,
-    headline,
-    ...extras,
+    pillar,
+    profile: PILLAR_PROFILES[pIdx],
+    stem,
+    flow: stem.flow,
+    flowLabel: stem.flowLabel,
+    relationLine: stem.relationLine,
+    groundLine: stem.groundLine,
+    branchRel,
+    branchLine: BRANCH_RELATION_COPY[branchRel.type],
+    quoteId: `${stem.flow}:${quoteIdx}`,
+    headline: quotes[quoteIdx],
+    issueNo: `${dateStr.slice(5, 7)}${dateStr.slice(8, 10)}-${String(pIdx + 1).padStart(2, '0')}`,
     domains,
+    focusDomain: domains.find((d) => d.isFocus).key,
+    ...getLuckyExtras(`pcard:${dateStr}:${pIdx}`, pillar.stemIdx, stem.flow),
   };
 }
 
-// 4. 개인 맞춤 전체 오늘의 운세
+function buildNameNote(saju) {
+  const ns = saju.nameSound;
+  if (!ns) return null;
+  const plain = (e) => ELEMENT_LABELS[e].split('(')[0];
+  const seq = ns.elements.map(plain).join(', ');
+  const quoted = `‘${ns.name}’`;
+  let summary;
+  if (ns.matchedNeeds.length > 0) {
+    summary = `${quoted}의 첫소리는 ${seq} 순서로 이어져요. 사주에 적은 ${ns.matchedNeeds.map(plain).join('·')} 기운을 소리로 채워 주는 이름이에요.`;
+  } else if (ns.flowType === 'sangsaeng' || ns.flowType === 'smooth') {
+    summary = `${quoted}의 첫소리는 ${seq} 순서로 이어져요. 앞 글자가 뒤 글자를 돕는 흐름이라 부를수록 편안해요.`;
+  } else if (ns.flowType === 'same') {
+    summary = `${quoted}의 첫소리는 ${seq}, 같은 기운이 거듭 울려요. 인상이 또렷하고 단단한 이름이에요.`;
+  } else {
+    const topic = `${quoted}${josa(ns.name, '은', '는').slice(ns.name.length)}`;
+    summary = `${topic} 첫소리가 ${seq} 순서로 바뀌는 이름이에요. 글자마다 색이 달라 한 번 들으면 잘 잊히지 않아요.`;
+  }
+  return { ...ns, summary };
+}
+
+function buildCityNote(saju, daily) {
+  const c = saju.input.currentCity;
+  if (!c) return null;
+  const birth = saju.input.birthCity;
+  const moved = birth && birth.id !== c.id && c.id !== 'overseas';
+  const lead = moved ? `${birth.name}에서 태어나 지금은 ${c.name}에서 지내고 있어요. ` : '';
+  const head = `${lead}${josa(c.name, '은', '는')} ${c.vibe}을 가진 곳이에요.`;
+  return `${head} 주변 속도에 맞추기 전에 ‘${daily.doAction}’부터 해 보세요.`;
+}
+
+// 3. 개인 맞춤 오늘의 운세
 export function getPersonalFortune(profileInput, dateStr) {
   const saju = calculateSaju(profileInput);
   const daily = getPillarDailyCard(saju.dayPillar.idx, dateStr);
-  const zodiacRanking = getDailyZodiacRanking(dateStr);
-  const myZodiacRank = zodiacRanking.list.find((z) => z.branchIdx === saju.zodiacIdx);
-  const samjae = checkSamjae(saju.zodiacIdx, dateStr);
-
-  let sameZodiacNote = '';
-  if (daily.rank <= 18 && myZodiacRank.rank >= 7) {
-    sameZodiacNote = `${saju.zodiacAnimal}띠 전체는 ${myZodiacRank.rank}위지만, 태어난 날 기운 덕분에 개인 순위는 상위권(${daily.rank}위)으로 치고 올라왔어요.`;
-  } else if (daily.rank >= 43 && myZodiacRank.rank <= 5) {
-    sameZodiacNote = `${saju.zodiacAnimal}띠 전체는 ${myZodiacRank.rank}위로 좋은 편이지만, 내 일주 기준으론 속도를 조금 줄여야 하는 날(${daily.rank}위)이에요.`;
-  } else {
-    sameZodiacNote = `${saju.zodiacAnimal}띠(${myZodiacRank.rank}위) 안에서도 태어난 날의 ${daily.pillar.stemElement} 기운이 더해져 60유형 중 ${daily.rank}위예요.`;
-  }
-
-  const sinsalCards = [
-    { key: 'dohwa', name: '도화살', status: saju.sinsal.dohwa, ...SINSAL_COPY.dohwa[saju.sinsal.dohwa] },
-    { key: 'yeokma', name: '역마살', status: saju.sinsal.yeokma, ...SINSAL_COPY.yeokma[saju.sinsal.yeokma] },
-    { key: 'hwagae', name: '화개살', status: saju.sinsal.hwagae, ...SINSAL_COPY.hwagae[saju.sinsal.hwagae] },
-  ];
-
-  let cityNote = null;
-  if (saju.input.currentCity) {
-    const c = saju.input.currentCity;
-    if (saju.input.birthCity && saju.input.birthCity.id !== c.id && c.id !== 'overseas') {
-      cityNote = `${saju.input.birthCity.name}에서 출발해 지금 ${c.name}(${c.vibe})에서 지내는 중이라면, 주변 속도에 휘말리지 말고 내 페이스를 먼저 챙겨 보세요.`;
-    } else {
-      cityNote = `지금 지내는 ${c.name}의 ${c.vibe} 속에서, ${daily.doAction} 쪽이 특히 잘 맞아요.`;
-    }
-  }
-
-  let nameNote = null;
-  if (saju.nameSound) {
-    const ns = saju.nameSound;
-    const elemSeq = ns.elements.map((e) => ELEMENT_LABELS[e]).join(' → ');
-    const nameWithParticle = `'${ns.name}'${hasJongseong(ns.name) ? '은' : '는'}`;
-    if (ns.matchedNeeds.length > 0) {
-      const filled = ns.matchedNeeds.map((e) => ELEMENT_LABELS[e]).join(', ');
-      nameNote = {
-        ...ns,
-        summary: `'${ns.name}'의 소리 흐름(${elemSeq})이 사주에 적은 ${filled} 기운을 자연스럽게 채워 주는 편이에요.`,
-      };
-    } else if (ns.flowType === 'sangsaeng' || ns.flowType === 'smooth') {
-      nameNote = {
-        ...ns,
-        summary: `'${ns.name}'의 소리 흐름(${elemSeq})이 서로 부드럽게 이어지는 상생 흐름이라 부를수록 안정감이 쌓여요.`,
-      };
-    } else if (ns.flowType === 'same') {
-      nameNote = {
-        ...ns,
-        summary: `'${ns.name}'의 소리 흐름(${elemSeq})은 같은 기운이 거듭 울리는 구조라 인상이 또렷하고 단단해요.`,
-      };
-    } else {
-      nameNote = {
-        ...ns,
-        summary: `${nameWithParticle} ${ns.vowelBalance}이 또렷한 이름(${elemSeq})이에요. 사주의 ${ELEMENT_LABELS[saju.strongestElement]} 기질에 개성을 더해 줍니다.`,
-      };
-    }
-  }
-
   return {
     saju,
     daily,
-    myZodiacRank,
-    sameZodiacNote,
-    samjae,
-    sinsalCards,
-    cityNote,
-    nameNote,
+    samjae: checkSamjae(saju.zodiacIdx, dateStr),
+    sinsalCards: [
+      ['dohwa', '도화살'],
+      ['yeokma', '역마살'],
+      ['hwagae', '화개살'],
+    ].map(([key, name]) => ({ key, name, status: saju.sinsal[key], ...SINSAL_COPY[key][saju.sinsal[key]] })),
+    cityNote: buildCityNote(saju, daily),
+    nameNote: buildNameNote(saju),
   };
 }
 
-// 5. 오늘 둘의 합 (친구·연인·최애 비교 — 완전 대칭, 시간 보정된 일주 전달 가능)
+// 두 사람의 관계 키워드. 강한 관계(충 > 합 > 같은 글자)부터 보고, 없으면 오행 관계로 정한다
+function getCompatKeyword(branchType, stemDiff, isStemHap) {
+  if (branchType === 'chung') return 'spark';
+  if (branchType === 'yukhap' || branchType === 'samhap' || isStemHap) return 'synergy';
+  if (stemDiff === 0) return { same: 'mirror', same_el: 'mirror', sangsaeng: 'calm' }[branchType] || 'tension';
+  if (stemDiff === 1 || stemDiff === 4) return branchType === 'hae' || branchType === 'tension' ? 'calm' : 'nourish';
+  return branchType === 'sangsaeng' ? 'calm' : 'tension';
+}
+
+// 4. 오늘 둘의 합 (A와 B를 바꿔도 키워드·문구·라벨이 같다. 시간 보정된 일주를 넘길 수 있다)
 export function getTodayCompatibility({
   dateStrA,
   pillarIdxA = null,
@@ -349,52 +337,43 @@ export function getTodayCompatibility({
   const pB = parseDateStr(dateStrB);
   if (!pA || !pB) throw new Error('두 사람의 생년월일을 모두 올바르게 입력해 주세요.');
 
-  const dayIdxA = Number.isInteger(pillarIdxA) ? mod(pillarIdxA, 60) : getDayPillarIdx(pA.year, pA.month, pA.day);
-  const dayIdxB = Number.isInteger(pillarIdxB) ? mod(pillarIdxB, 60) : getDayPillarIdx(pB.year, pB.month, pB.day);
-  const pillarA = formatPillar(dayIdxA);
-  const pillarB = formatPillar(dayIdxB);
-  const todayPillar = getTodayPillar(todayDateStr);
+  const idxA = Number.isInteger(pillarIdxA) ? mod(pillarIdxA, 60) : getDayPillarIdx(pA.year, pA.month, pA.day);
+  const idxB = Number.isInteger(pillarIdxB) ? mod(pillarIdxB, 60) : getDayPillarIdx(pB.year, pB.month, pB.day);
 
-  const [lowIdx, highIdx] = dayIdxA <= dayIdxB ? [dayIdxA, dayIdxB] : [dayIdxB, dayIdxA];
-  const pLow = formatPillar(lowIdx);
-  const pHigh = formatPillar(highIdx);
+  const low = formatPillar(Math.min(idxA, idxB));
+  const high = formatPillar(Math.max(idxA, idxB));
+  const today = requireDate(todayDateStr);
+  const jdn = toJdn(today.year, today.month, today.day);
+  const board = getDailyStemFlow(todayDateStr);
 
-  // 완전 대칭 지지 관계 (순서·번호 무관하게 지지쌍마다 항상 동일한 라벨·점수)
-  const pairBranchRel = getPairBranchCompat(pLow.branchIdx, pHigh.branchIdx);
-  const elLow = STEM_ELEMENT_IDX[pLow.stemIdx];
-  const elHigh = STEM_ELEMENT_IDX[pHigh.stemIdx];
-  const elDiff = mod(elHigh - elLow, 5);
-  let stemCompat = 5;
-  if (elDiff === 0) stemCompat = 9;
-  else if (elDiff === 1 || elDiff === 4) stemCompat = 14;
-  else stemCompat = 1;
+  const branchRel = getPairBranchCompat(low.branchIdx, high.branchIdx);
+  const elements = [STEM_ELEMENT_IDX[low.stemIdx], STEM_ELEMENT_IDX[high.stemIdx]].sort((a, b) => a - b);
+  const stemDiff = mod(elements[1] - elements[0], 5);
+  const isStemHap = Math.abs(low.stemIdx - high.stemIdx) === 5;
+  const keywordKey = getCompatKeyword(branchRel.type, stemDiff, isStemHap);
+  const keyword = COMPAT_KEYWORDS[keywordKey];
+  const line = keyword.lines[mod(jdn + hashStr(`compat:${low.idx}:${high.idx}`), keyword.lines.length)];
+  const todayKey = [board.byStem[low.stemIdx].flow, board.byStem[high.stemIdx].flow].sort().join('-');
 
-  const todayRelSum =
-    getBranchRelation(pLow.branchIdx, todayPillar.branchIdx).score +
-    getBranchRelation(pHigh.branchIdx, todayPillar.branchIdx).score;
-
-  const symSeed = hashStr(`compat:${todayDateStr}:${lowIdx}:${highIdx}`);
-  const jitter = (symSeed % 9) - 4;
-  const score = Math.max(
-    45,
-    Math.min(99, Math.round(64 + pairBranchRel.score * 0.9 + stemCompat + todayRelSum * 0.35 + jitter))
-  );
-
-  const tier = score >= 82 ? 'high' : score >= 66 ? 'mid' : 'spicy';
-  const pool = COMPAT_TEMPLATES[tier];
-  const tpl = pool[symSeed % pool.length];
+  const person = (name, fallback, idx) => {
+    const pillar = formatPillar(idx);
+    return { name: (name || fallback).trim() || fallback, pillar, profile: PILLAR_PROFILES[idx], stem: board.byStem[pillar.stemIdx] };
+  };
 
   return {
     todayDateStr,
-    todayPillar,
-    personA: { name: (nameA || '나').trim(), pillar: pillarA, profile: PILLAR_PROFILES[dayIdxA] },
-    personB: { name: (nameB || '상대').trim(), pillar: pillarB, profile: PILLAR_PROFILES[dayIdxB] },
-    score,
-    tier,
-    badge: tpl.badge,
-    headline: tpl.headline,
-    detail: tpl.detail,
-    togetherTip: tpl.togetherTip,
-    relationLabel: pairBranchRel.label,
+    todayPillar: board.todayPillar,
+    weather: board.weather,
+    personA: person(nameA, '나', idxA),
+    personB: person(nameB, '상대', idxB),
+    keywordKey,
+    keyword: keyword.label,
+    headline: line.headline,
+    detail: line.detail,
+    togetherTip: line.tip,
+    relationLabel: branchRel.label,
+    elementNote: ELEMENT_PAIR_NOTES[`${ELEMENTS[elements[0]]}${ELEMENTS[elements[1]]}`],
+    branchNote: COMPAT_BRANCH_NOTES[branchRel.type],
+    todayNote: COMPAT_TODAY_NOTES[todayKey],
   };
 }
