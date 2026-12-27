@@ -30,12 +30,12 @@ const SAMPLE_RUBRIC_EN = {
   target_score: 90,
   rules_note: '',
   criteria: [
-    { key: 'pronunciation', label: '01. Pronunciation', max_score: 20, scores: [20, 18, 16, 14], grades: { S: { score: 20, desc: 'S' }, A: { score: 18, desc: 'A' }, B: { score: 16, desc: 'B' }, C: { score: 14, desc: 'C' } } },
-    { key: 'intonation', label: '02. Intonation', max_score: 20, scores: [20, 18, 16, 14], grades: { S: { score: 20, desc: 'S' }, A: { score: 18, desc: 'A' }, B: { score: 16, desc: 'B' }, C: { score: 14, desc: 'C' } } },
-    { key: 'stress', label: '03. Stress/Accent', max_score: 20, scores: [20, 18, 16, 14], grades: { S: { score: 20, desc: 'S' }, A: { score: 18, desc: 'A' }, B: { score: 16, desc: 'B' }, C: { score: 14, desc: 'C' } } },
-    { key: 'pause', label: '04. Pause', max_score: 20, scores: [20, 18, 16, 14], grades: { S: { score: 20, desc: 'S' }, A: { score: 18, desc: 'A' }, B: { score: 16, desc: 'B' }, C: { score: 14, desc: 'C' } } },
-    { key: 'tone', label: '05. Tone', max_score: 10, scores: [10, 9, 8, 7], grades: { S: { score: 10, desc: 'S' }, A: { score: 9, desc: 'A' }, B: { score: 8, desc: 'B' }, C: { score: 7, desc: 'C' } } },
-    { key: 'speed', label: '06. Speed', max_score: 10, scores: [10, 9, 8, 7], grades: { S: { score: 10, desc: 'S' }, A: { score: 9, desc: 'A' }, B: { score: 8, desc: 'B' }, C: { score: 7, desc: 'C' } } },
+    { key: 'pronunciation', label: 'Pronunciation', max_score: 30, scores: [30, 27, 24, 21], grades: { S: { score: 30, desc: 'S' }, A: { score: 27, desc: 'A' }, B: { score: 24, desc: 'B' }, C: { score: 21, desc: 'C' } } },
+    { key: 'intonation', label: 'Intonation', max_score: 15, scores: [15, 13, 11, 9], grades: { S: { score: 15, desc: 'S' }, A: { score: 13, desc: 'A' }, B: { score: 11, desc: 'B' }, C: { score: 9, desc: 'C' } } },
+    { key: 'stress', label: 'Stress', max_score: 15, scores: [15, 13, 11, 9], grades: { S: { score: 15, desc: 'S' }, A: { score: 13, desc: 'A' }, B: { score: 11, desc: 'B' }, C: { score: 9, desc: 'C' } } },
+    { key: 'pause', label: 'Pause', max_score: 15, scores: [15, 13, 11, 9], grades: { S: { score: 15, desc: 'S' }, A: { score: 13, desc: 'A' }, B: { score: 11, desc: 'B' }, C: { score: 9, desc: 'C' } } },
+    { key: 'tone', label: 'Tone', max_score: 13, scores: [13, 11, 9, 7], grades: { S: { score: 13, desc: 'S' }, A: { score: 11, desc: 'A' }, B: { score: 9, desc: 'B' }, C: { score: 7, desc: 'C' } } },
+    { key: 'speed', label: 'Speed', max_score: 12, scores: [12, 10, 8, 6], grades: { S: { score: 12, desc: 'S' }, A: { score: 10, desc: 'A' }, B: { score: 8, desc: 'B' }, C: { score: 6, desc: 'C' } } },
   ],
 };
 
@@ -81,8 +81,8 @@ function createMemoryStore(modelWavSize = 200) {
         title: 'Sample Script',
         lang: 'en',
         category: 'Boarding',
-        script_text: 'Ladies and gentlemen, / welcome aboard.',
-        segments: [{ index: 0, text: 'Ladies and gentlemen, / welcome aboard.', start_sec: 0, end_sec: 3.2 }],
+        script_text: 'Good evening everyone, / welcome to the hall.',
+        segments: [{ index: 0, text: 'Good evening everyone, / welcome to the hall.', start_sec: 0, end_sec: 3.2 }],
         model_audio_path: 'models/sample.m4a',
         model_audio_mime: 'audio/mp4',
         model_wav_path: 'models/sample.wav',
@@ -360,20 +360,20 @@ Deno.test('loudness: same speech at any mic level reaches the same scoring level
 
 Deno.test('gemini: semi-global DP alignment catches fine thank you on seg 0, wrong script, omissions, and JUNK filter', () => {
   const segs = [
-    { index: 0, text: 'Ladies and gentlemen, / welcome aboard.', start_sec: 1.5, end_sec: 4.5 },
-    { index: 1, text: "It's our pleasure to have you on board with us today.", start_sec: 4.5, end_sec: 8.5 },
+    { index: 0, text: 'Good evening everyone, / welcome to the hall.', start_sec: 1.5, end_sec: 4.5 },
+    { index: 1, text: "It's a great joy to share this quiet garden with you today.", start_sec: 4.5, end_sec: 8.5 },
     { index: 2, text: 'Thank you.', start_sec: 50, end_sec: 51 },
   ];
 
-  // C: "Ladies and gentlemen, fine thank you." -> must stay on seg 0, NOT jump to seg 2 ("Thank you.")!
-  const fineTy = alignTranscriptToScript(segs, 'Ladies and gentlemen, fine thank you.', 'en', 'en', true);
+  // C: "Good evening everyone, fine thank you." -> must stay on seg 0, NOT jump to seg 2 ("Thank you.")!
+  const fineTy = alignTranscriptToScript(segs, 'Good evening everyone, fine thank you.', 'en', 'en', true);
   assertEquals(fineTy.verdict, 'ok');
   assertEquals(fineTy.spokenIndices, [0]);
   assertEquals(fineTy.acc <= 0.55, true);
   assertEquals(fineTy.misreadItems.some((m) => m.segment_index === 0 && m.expected.toLowerCase().includes('welcome')), true);
 
   // D: completely unrelated text -> script_mismatch
-  const wrong = alignTranscriptToScript(segs, 'Hello everyone today the weather in Seoul is very sunny and warm', 'en', 'en', true);
+  const wrong = alignTranscriptToScript(segs, 'Hello friends today the weather in Busan is very sunny and warm', 'en', 'en', true);
   assertEquals(wrong.verdict, 'script_mismatch');
   assertEquals(wrong.spokenIndices, []);
 
@@ -381,12 +381,12 @@ Deno.test('gemini: semi-global DP alignment catches fine thank you on seg 0, wro
   const segs3 = [
     segs[0],
     segs[1],
-    { index: 2, text: 'During the flight, / our cabin crew will be happy to assist you / in any way we can.', start_sec: 8.5, end_sec: 15.5 },
+    { index: 2, text: 'During the show, / our local staff will be glad to guide you / around the main room.', start_sec: 8.5, end_sec: 15.5 },
     segs[2],
   ];
   const fastOmit = alignTranscriptToScript(
     segs3,
-    'Ladies, gentlemen, welcome board. Pleasure have you with us today. During flight crew happy assist in any we can.',
+    'Good evening everyone, welcome hall. Great joy share quiet garden today. During show staff glad guide around main room.',
     'en',
     'en',
     true,
@@ -396,23 +396,23 @@ Deno.test('gemini: semi-global DP alignment catches fine thank you on seg 0, wro
   assertEquals(fastOmit.misreadItems.length >= 6, true);
   assertEquals(fastOmit.misreadItems.some((m) => m.expected.includes("It's is")), false);
 
-  // Near-word Korean accent typo ("gentlmen", "plasure") should NOT trigger misreads
-  const accent = alignTranscriptToScript(segs, 'Ladies and gentlmen welcome aboard. It is our plasure to have you on board with us today.', 'en', 'en', true);
+  // Near-word accent typo ("evning", "gardn") should NOT trigger misreads
+  const accent = alignTranscriptToScript(segs, 'Good evning everyone welcome to the hall. It is a great joy to share this quiet gardn with you today.', 'en', 'en', true);
   assertEquals(accent.verdict, 'ok');
   assertEquals(accent.spokenIndices, [0, 1]);
   assertEquals(accent.misreadItems.length, 0);
 
   // Junk misread strings filtered
   assertEquals(JUNK_MISREAD_RE.test('segment 4 이후 미녹음'), true);
-  assertEquals(JUNK_MISREAD_RE.test('welcome aboard → fine thank you'), false);
+  assertEquals(JUNK_MISREAD_RE.test('welcome to the hall → fine thank you'), false);
 });
 
 Deno.test('gemini: payload enforces transcript-first propertyOrdering and labels AUDIO A / AUDIO B', () => {
   const payload = buildGeminiPayload({
     modelWav: makeSpeechWav(1.0),
     userWav: makeSpeechWav(1.0),
-    scriptText: 'Welcome aboard.',
-    segments: [{ index: 0, text: 'Welcome aboard.', start_sec: 0, end_sec: 2 }],
+    scriptText: 'Good morning everyone.',
+    segments: [{ index: 0, text: 'Good morning everyone.', start_sec: 0, end_sec: 2 }],
     lang: 'en',
     rubricSpec: SAMPLE_RUBRIC_EN,
     modelMetrics: { trimmedDurationSec: 2.0 },
@@ -479,12 +479,12 @@ Deno.test('gemini: 400 error is NOT retried; thought parts are skipped', async (
                 {
                   text: JSON.stringify({
                     rubric: [
-                      { key: 'pronunciation', grade: 'S', score: '20', summary: 's' },
-                      { key: 'intonation', grade: 'S', score: '20', summary: 's' },
-                      { key: 'stress', grade: 'S', score: '20', summary: 's' },
-                      { key: 'pause', grade: 'S', score: '20', summary: 's' },
-                      { key: 'tone', grade: 'S', score: '10', summary: 's' },
-                      { key: 'speed', grade: 'S', score: '10', summary: 's' },
+                      { key: 'pronunciation', grade: 'S', score: '30', summary: 's' },
+                      { key: 'intonation', grade: 'S', score: '15', summary: 's' },
+                      { key: 'stress', grade: 'S', score: '15', summary: 's' },
+                      { key: 'pause', grade: 'S', score: '15', summary: 's' },
+                      { key: 'tone', grade: 'S', score: '13', summary: 's' },
+                      { key: 'speed', grade: 'S', score: '12', summary: 's' },
                     ],
                     overall_comment: 'ok',
                     top_priorities: [],
@@ -730,7 +730,7 @@ Deno.test('speed v4: Files API caches model audio URI, strips _gemini_file from 
                 {
                   text: JSON.stringify({
                     speech_present: true,
-                    heard_transcript: 'Ladies and gentlemen, welcome aboard.',
+                    heard_transcript: 'Good evening everyone, welcome to the hall.',
                     heard_lang: 'en',
                     spoken_segments: [{ segment_index: 0, quality: 'good', user_start_sec: 0, user_end_sec: 3.1 }],
                     misreads: [],
@@ -1178,10 +1178,10 @@ Deno.test('fine_pron: merge caps (2/seg, 6 added, 12 total), Gemini dedup, integ
   assertEquals(issues.length, 8);
   // 'folder' was NOT duplicated
   assertEquals(issues.filter((x) => x.phrase === 'folder').length, 0);
-  // Fine cap capped at 30 penalty -> pron_sim = 70, score = 14 (was 20), totalScore drops by 6 (from 100-ish delivery sum: 14+20+20+20+10+10 = 94)
+  // Fine cap capped at 30 penalty -> pron_sim = 70, score = 21 (was 30), totalScore drops by 9 (21+15+15+15+15+10 = 91)
   assertEquals(merged.rubric[0].similarity_pct, 70);
   assertEquals(merged.rubric[0].grade, 'B');
-  assertEquals(merged.totalScore, 94);
+  assertEquals(merged.totalScore, 91);
 
   // Zero provider name or raw IPA in any user-facing string!
   const forbiddenRe = /azure|[ɹðθʃʒŋəʌɪʊɝɚ]/i;
