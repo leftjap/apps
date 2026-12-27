@@ -85,9 +85,20 @@ const MAX_FAILS = 5;
 const LOCK_MINUTES = 10;
 const STALE_PENDING_MS = 150_000; // 2.5 minutes (shorter than client 3m poll timeout)
 
-function corsHeaders(req: Request): Record<string, string> {
+function parseExtraOrigins(raw?: string): Set<string> {
+  const out = new Set<string>();
+  if (!raw) return out;
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().replace(/\/+$/, '');
+    if (/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(trimmed)) out.add(trimmed);
+  }
+  return out;
+}
+
+function buildCorsHeaders(req: Request, extraOrigins?: Set<string>): Record<string, string> {
   const origin = req.headers.get('origin') ?? '';
-  const allow = ALLOWED_ORIGIN_RE.test(origin) ? origin : 'https://leftjap.github.io';
+  const matched = ALLOWED_ORIGIN_RE.test(origin) || Boolean(extraOrigins?.has(origin));
+  const allow = matched ? origin : 'https://leftjap.github.io';
   return {
     'Access-Control-Allow-Origin': allow,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
@@ -96,10 +107,10 @@ function corsHeaders(req: Request): Record<string, string> {
   };
 }
 
-function jsonRes(req: Request, status: number, body: unknown): Response {
+function buildJsonRes(req: Request, status: number, body: unknown, extraOrigins?: Set<string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders(req), 'Content-Type': 'application/json; charset=utf-8' },
+    headers: { ...buildCorsHeaders(req, extraOrigins), 'Content-Type': 'application/json; charset=utf-8' },
   });
 }
 
@@ -400,6 +411,9 @@ export function createHandler(deps: {
   syncWaitMs?: number;
 }) {
   const { store, env } = deps;
+  const extraOrigins = parseExtraOrigins(env.PA_EXTRA_ORIGINS);
+  const corsHeaders = (req: Request) => buildCorsHeaders(req, extraOrigins);
+  const jsonRes = (req: Request, status: number, body: unknown) => buildJsonRes(req, status, body, extraOrigins);
   const fetchFn = deps.fetchFn ?? fetch;
   const syncWaitMs = deps.syncWaitMs ?? 25_000;
   const waitUntil = deps.waitUntil ?? ((p: Promise<unknown>) => {

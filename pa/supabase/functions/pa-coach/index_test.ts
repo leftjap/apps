@@ -279,6 +279,42 @@ Deno.test('auth guard: atomic pre-check blocks 5th failure with 429 and blocks 6
   assertEquals(sixth.status, 429);
 });
 
+Deno.test('cors: allows exact PA_EXTRA_ORIGINS match alongside default origin and rejects others', async () => {
+  const { store } = createMemoryStore();
+  const handler = createHandler({
+    store,
+    env: {
+      PA_ACCESS_PIN: 'AlphaBravo99',
+      PA_TOKEN_SECRET: 'hmac-secret-key-1234567890',
+      PA_EXTRA_ORIGINS: 'https://example.pages.dev/',
+    },
+  });
+
+  const extra = await handler(
+    new Request('https://fn.test/verify', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://example.pages.dev' },
+    }),
+  );
+  assertEquals(extra.headers.get('Access-Control-Allow-Origin'), 'https://example.pages.dev');
+
+  const legacy = await handler(
+    new Request('https://fn.test/verify', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://leftjap.github.io' },
+    }),
+  );
+  assertEquals(legacy.headers.get('Access-Control-Allow-Origin'), 'https://leftjap.github.io');
+
+  const evil = await handler(
+    new Request('https://fn.test/verify', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.pages.dev' },
+    }),
+  );
+  assertEquals(evil.headers.get('Access-Control-Allow-Origin'), 'https://leftjap.github.io');
+});
+
 Deno.test('gemini: size guard rejects >6MB single or >12MB combined', () => {
   assertEquals(validateAudioSizes(3_500_000, 3_500_000).ok, true);
   assertEquals(validateAudioSizes(MAX_SINGLE_AUDIO_BYTES + 1, 1000).ok, false);

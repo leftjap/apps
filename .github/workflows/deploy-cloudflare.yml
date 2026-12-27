@@ -1,0 +1,125 @@
+name: Deploy to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            gym/pnpm-lock.yaml
+            today/pnpm-lock.yaml
+            best/pnpm-lock.yaml
+
+      - name: Check signOut scope (all apps)
+        run: |
+          node scripts/check-signout-scope.mjs --self-test
+          node scripts/check-signout-scope.mjs
+
+      - name: Test today (vitest)
+        env:
+          TZ: Asia/Seoul
+        run: |
+          cd today
+          pnpm install --frozen-lockfile
+          pnpm vitest run
+
+      - name: Test best (vitest)
+        env:
+          TZ: Asia/Seoul
+        run: |
+          cd best
+          pnpm install --frozen-lockfile
+          pnpm vitest run
+
+      - name: Build gym
+        env:
+          GH_PAGES: '1'
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          cd gym
+          pnpm install --frozen-lockfile
+          pnpm build
+          cp dist/index.html dist/404.html
+
+      - name: Build today
+        env:
+          GH_PAGES: '1'
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          cd today
+          pnpm install --frozen-lockfile
+          pnpm build
+          cp dist/index.html dist/404.html
+
+      - name: Build best
+        env:
+          GH_PAGES: '1'
+          VITE_SUPABASE_URL: ${{ secrets.BEST_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.BEST_SUPABASE_ANON_KEY }}
+        run: |
+          cd best
+          pnpm install --frozen-lockfile
+          pnpm build
+          cp dist/index.html dist/404.html
+
+      - name: Build pa
+        run: |
+          cd pa
+          node build.mjs
+          node --test test/*.test.mjs
+
+      - name: Combine into _site (keep /apps/ prefix & strip sourcemaps)
+        run: |
+          mkdir -p _site/apps
+          cp -r gym/dist _site/apps/gym
+          cp -r today/dist _site/apps/today
+          cp -r best/dist _site/apps/best
+          cp -r pa/dist _site/apps/pa
+          cp -r notes _site/apps/notes
+          # 원본 소스 노출 차단: 빌드 산출물에서 .map 파일 일괄 제거
+          find _site -name '*.map' -delete
+          cat > _site/apps/index.html <<'HTML'
+          <!doctype html>
+          <html lang="ko"><head><meta charset="utf-8"><title>Apps</title>
+          <style>body{font:16px system-ui;max-width:560px;margin:80px auto;padding:0 20px}a{display:block;padding:14px;border:1px solid #ddd;border-radius:8px;margin:8px 0;text-decoration:none;color:#111}a:hover{background:#f6f6f6}</style>
+          </head><body><h1>Apps</h1>
+          <a href="gym/">💪 Gym</a>
+          <a href="today/">📝 Today</a>
+          <a href="best/">🔥 best (커뮤 인기글)</a>
+          </body></html>
+          HTML
+          cat > _site/404.html <<'HTML'
+          <!doctype html>
+          <html lang="ko"><head><meta charset="utf-8"><title>404 Not Found</title></head>
+          <body><h1>404 Not Found</h1></body></html>
+          HTML
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy _site --project-name=${{ secrets.CLOUDFLARE_PAGES_PROJECT }} --branch=main

@@ -17,6 +17,7 @@ const handler = createHandler({
     AZURE_SPEECH_KEY: Deno.env.get('AZURE_SPEECH_KEY'),
     AZURE_SPEECH_REGION: Deno.env.get('AZURE_SPEECH_REGION'),
     PA_FINE_PRON_MED_THRESHOLD: Deno.env.get('PA_FINE_PRON_MED_THRESHOLD'),
+    PA_EXTRA_ORIGINS: Deno.env.get('PA_EXTRA_ORIGINS'),
   },
 });
 
