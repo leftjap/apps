@@ -11,8 +11,8 @@ export function renderScriptHtml(text) {
   const escaped = escapeHtml(text);
   return escaped.replace(/\*\*([^*]+)\*\*|(?<=^|\s)\/\/(?=\s|$)|(?<=^|\s)\/(?=\s|$)/g, (match, bold) => {
     if (bold !== undefined) return `<strong>${bold}</strong>`;
-    if (match === '//') return '<span class="pa-pause-long" role="img" aria-label="긴 휴지">//</span>';
-    return '<span class="pa-pause-short" role="img" aria-label="짧은 휴지">/</span>';
+    if (match === '//') return '<span class="pa-pause-long" role="img" aria-label="길게 끊어읽기">//</span>';
+    return '<span class="pa-pause-short" role="img" aria-label="짧게 끊어읽기">/</span>';
   });
 }
 

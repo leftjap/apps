@@ -2467,16 +2467,6 @@ html {
   font-weight: 500;
 }
 
-.hero-meta-line .meta-up {
-  color: var(--good);
-  font-weight: 600;
-}
-
-.hero-meta-line .meta-down {
-  color: var(--accent-text);
-  font-weight: 600;
-}
-
 .hero-meta-line .meta-sep {
   color: var(--line-strong);
 }

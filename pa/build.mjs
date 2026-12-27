@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const here = (p) => new URL(p, import.meta.url);
-const ORDER = ['audio.js', 'markup.js', 'api.js', 'recorder.js', 'main.js'];
+const ORDER = ['audio.js', 'markup.js', 'feedback.js', 'api.js', 'recorder.js', 'main.js'];
 
 const js = ORDER.map((f) => {
   const src = readFileSync(here(`src/${f}`), 'utf8')

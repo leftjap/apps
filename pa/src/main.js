@@ -10,6 +10,15 @@ import {
   sliceWaveBarsFromMetrics,
 } from './audio.js';
 import { escapeHtml, renderScriptHtml } from './markup.js';
+import {
+  cleanMisreads,
+  isMajorMisread,
+  isOldScoring,
+  markPhraseOnce,
+  plainFeedbackText,
+  scoreVersionOf,
+  withSentenceNote,
+} from './feedback.js';
 import { createApiClient, getSavedToken, saveToken } from './api.js';
 import { createVoiceRecorder, decodeBlobToWavAndMetrics, MAX_RECORD_SEC } from './recorder.js';
 
@@ -1365,9 +1374,9 @@ function renderHistory() {
   const scoredAttempts = state.attempts.filter(
     (a) => a.status === 'done' && a.total_score !== null && Number.isFinite(Number(a.total_score)),
   );
-  const scoreVersion = Number(scoredAttempts[0]?.feedback?.score_version || 1);
+  const scoreVersion = scoreVersionOf(scoredAttempts[0]);
   const doneScores = scoredAttempts
-    .filter((a) => Number(a.feedback?.score_version || 1) === scoreVersion)
+    .filter((a) => scoreVersionOf(a) === scoreVersion)
     .map((a) => Number(a.total_score));
   const bestScore = doneScores.length ? Math.max(...doneScores) : null;
   const recentScore = doneScores.length ? doneScores[0] : null;
@@ -1445,11 +1454,12 @@ function renderHistorySheet() {
             .map((a) => {
               const scopeTag = getAttemptScopeTag(a);
               const scopeHtml = scopeTag ? `<span class="history-scope">${escapeHtml(scopeTag)}</span>` : '';
+              const oldHtml = isOldScoring(a, state.attempts) ? '<span class="history-scope">이전 채점</span>' : '';
               return `
                 <div class="history-row">
                   <button type="button" class="history-main" data-sheet-open="${escapeHtml(a.id)}">
                     <div class="history-meta-top"><strong>${escapeHtml(formatDate(a.created_at))}</strong><span>${formatTime(a.duration_sec)}</span></div>
-                    <div class="history-meta-sub">${formatAttemptScoreBadge(a)}${scopeHtml}</div>
+                    <div class="history-meta-sub">${formatAttemptScoreBadge(a)}${oldHtml}${scopeHtml}</div>
                   </button>
                   <button type="button" class="btn btn-ghost btn-sm btn-danger-text" data-sheet-del="${escapeHtml(a.id)}">삭제</button>
                 </div>
@@ -1837,22 +1847,7 @@ function highlightMisreadsInScriptHtml(rawText, segMisreads) {
     ),
   ).sort((a, b) => b.length - a.length);
   if (!targets.length) return html;
-  for (const phrase of targets) {
-    const escaped = phrase
-      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      .replace(/\s+/g, '(?:\\s|<[^>]+>)+');
-    const re = new RegExp(`(${escaped})`, 'i');
-    // Match only within non-tag text segments first; fallback safely if phrase spans slash tag
-    const parts = html.split(/(<[^>]+>)/g);
-    let matched = false;
-    for (let i = 0; i < parts.length; i += 2) {
-      if (!matched && re.test(parts[i])) {
-        parts[i] = parts[i].replace(re, '<mark class="mis-mark">$1</mark>');
-        matched = true;
-      }
-    }
-    if (matched) html = parts.join('');
-  }
+  for (const phrase of targets) html = markPhraseOnce(html, phrase);
   return html;
 }
 
@@ -2127,11 +2122,10 @@ function renderCompletedResult(attempt, script) {
     alignments,
   );
 
-  // Total score & same-scope + same-version previous comparison
+  // Total score
   const verdict = String(fb.verdict || 'ok');
   const heardTranscript = String(fb.content?.heard_transcript || '').trim();
   const warnings = Array.isArray(fb.warnings) ? fb.warnings.filter(Boolean) : [];
-  const myScoreVersion = Number(fb.score_version || 1);
   const totalNum = isAcousticOnly ? null : Number(attempt.total_score || 0);
   const displayScore = isAcousticOnly ? volInfo.similarityPct : Math.max(0, Math.min(100, totalNum));
   const scopeText =
@@ -2141,7 +2135,7 @@ function renderCompletedResult(attempt, script) {
         ? '음성 없음'
         : formatRangeBadgeText(spokenIndices, segments.length, isPartial);
 
-  const misreadItems = normalizeMisreads(fb, spokenCards);
+  const misreadItems = cleanMisreads(normalizeMisreads(fb, spokenCards), script.lang);
   const misreadsBySeg = new Map();
   for (const m of misreadItems) {
     if (Number.isInteger(m.seg)) {
@@ -2149,11 +2143,7 @@ function renderCompletedResult(attempt, script) {
       misreadsBySeg.get(m.seg).push(m);
     }
   }
-  const hasMajorMismatch =
-    verdict === 'script_mismatch' ||
-    verdict === 'no_speech' ||
-    misreadItems.length >= 3 ||
-    misreadItems.some((m) => m.kind === 'sub' && m.heard.split(/\s+/).filter(Boolean).length >= 2);
+  const hasMajorMismatch = isMajorMisread(verdict, fb.content?.acc, misreadItems.length);
 
   let heroTone = 'mid';
   let heroVerdict = '조금만 다듬으면 돼요';
@@ -2178,35 +2168,20 @@ function renderCompletedResult(attempt, script) {
     heroVerdict = '방송 기준에 가까워요';
   } else if (totalNum < 72) {
     heroTone = 'low';
-    heroVerdict = '기본기를 다시 맞춰 봐요';
+    heroVerdict = '약한 항목부터 하나씩 맞춰 봐요';
   }
 
-  const myScopeKey = isPartial ? `partial:${spokenIndices.join(',')}` : 'full';
-  const sameScopeDone = state.attempts.filter((a) => {
-    if (a.status !== 'done' || a.total_score === null) return false;
-    if (Number(a.feedback?.score_version || 1) !== myScoreVersion) return false;
-    const al = Array.isArray(a.feedback?.sentence_alignments) ? a.feedback.sentence_alignments.filter((x) => x.spoken) : [];
-    const k = a.feedback?.is_partial_recording && al.length ? `partial:${al.map((x) => x.segment_index).join(',')}` : 'full';
-    return k === myScopeKey;
-  });
-  const curIdx = sameScopeDone.findIndex((a) => a.id === attempt.id);
-  const prev = curIdx >= 0 && sameScopeDone[curIdx + 1] ? sameScopeDone[curIdx + 1] : null;
-  let deltaTextHtml = '<span>첫 평가</span>';
-  if (isAcousticOnly) {
-    deltaTextHtml = '<span>음향 비교</span>';
-  } else if (verdict === 'script_mismatch' || verdict === 'no_speech') {
-    deltaTextHtml = '';
-  } else if (prev) {
-    const d = totalNum - Number(prev.total_score);
-    if (d > 0) deltaTextHtml = `<span class="meta-up">직전 대비 ▲${d}</span>`;
-    else if (d < 0) deltaTextHtml = `<span class="meta-down">직전 대비 ▼${Math.abs(d)}</span>`;
-    else deltaTextHtml = '<span>직전과 동일</span>';
-  }
+  // No score delta here: the same recording can score several points apart, so ▲▼ would read as progress or decline.
+  const scoringNoteHtml = isAcousticOnly
+    ? '<span>음향 비교</span>'
+    : isOldScoring(attempt, state.attempts)
+      ? '<span>이전 채점 방식</span>'
+      : '';
   const todayCount = state.attempts.filter((a) => isSameLocalDay(a.created_at, attempt.created_at || new Date().toISOString())).length || 1;
   const goalBtnHtml = !isAcousticOnly
     ? `<button id="btn-edit-target" type="button" class="inline-link-btn">목표 ${targetScore}점</button>`
     : '';
-  const metaParts = [deltaTextHtml, goalBtnHtml, `<span>오늘 ${todayCount}회차</span>`].filter(Boolean);
+  const metaParts = [scoringNoteHtml, goalBtnHtml, `<span>오늘 ${todayCount}회차</span>`].filter(Boolean);
 
   // ① 상단 대본 불일치·오독 카드 (오독이나 대본 불일치가 있을 때만 히어로 위에 배치)
   let cardOrder = 0;
@@ -2256,7 +2231,7 @@ function renderCompletedResult(attempt, script) {
       const sim = Number.isFinite(Number(item.similarity_pct))
         ? Math.max(0, Math.min(100, Math.round(Number(item.similarity_pct))))
         : Math.round((Number(item.score) / Math.max(1, Number(item.max_score))) * 100);
-      let why = item.summary || '';
+      let why = withSentenceNote(item.summary, key, issues.filter((i) => spokenIndices.includes(Number(i.segment_index))));
       if (key === 'speed' && rangeSpeedRatioPct !== null && verdict === 'ok') {
         why = `${rangeSpeedText} (${formatSecLabel(rangeUDur)} / 기준 ${formatSecLabel(rangeMDur)})${why ? ` · ${why}` : ''}`;
       }
@@ -2424,7 +2399,7 @@ function renderCompletedResult(attempt, script) {
         </div>
         <div class="hero-info">
           <p class="hero-verdict">${escapeHtml(heroVerdict)}</p>
-          <p class="hero-summary">${escapeHtml(fb.overall_comment || '녹음 분석이 완료되었습니다.')}</p>
+          <p class="hero-summary">${escapeHtml(plainFeedbackText(fb.overall_comment) || '녹음 분석이 완료되었습니다.')}</p>
           <div class="hero-meta-line">${metaParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div>
         </div>
       </div>
@@ -2508,7 +2483,7 @@ function renderCompletedResult(attempt, script) {
                           (iss) => `
                       <p class="seg-tip">
                         <strong>${escapeHtml(CATEGORY_META[iss.category]?.name || iss.category)} · "${escapeHtml(iss.phrase)}"</strong>
-                        <span>${escapeHtml(iss.issue)}${iss.tip ? ` → ${escapeHtml(iss.tip)}` : ''}</span>
+                        <span>${escapeHtml(plainFeedbackText(iss.issue))}${iss.tip ? ` → ${escapeHtml(plainFeedbackText(iss.tip))}` : ''}</span>
                       </p>
                     `,
                         )
