@@ -116,6 +116,7 @@ jobs:
           <html lang="ko"><head><meta charset="utf-8"><title>404 Not Found</title></head>
           <body><h1>404 Not Found</h1></body></html>
           HTML
+          printf '/*\n  X-Robots-Tag: noindex, nofollow\n' > _site/_headers
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
