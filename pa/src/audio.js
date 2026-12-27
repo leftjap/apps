@@ -585,6 +585,69 @@ export function encodeMono16kWav(samples, inputSampleRate) {
   return out;
 }
 
+function toSegments(clean, splits, duration) {
+  return clean.map((text, idx) => {
+    const s = Number(Math.max(0, splits[idx] - 0.15).toFixed(2));
+    const e = Number(Math.min(duration, Math.max(s + 0.1, splits[idx + 1] + 0.15)).toFixed(2));
+    return { index: idx, text, start_sec: s, end_sec: e };
+  });
+}
+
+// Picks one pause per sentence boundary for all sentences at once. Compares speech time without pauses to text length
+// and prefers long pauses, so a slow or paused sentence cannot shift the boundaries after it.
+function splitByPausesDp(clean, rawPauses, start, end) {
+  const pauses = (Array.isArray(rawPauses) ? rawPauses : [])
+    .map((p) => ({ s: Number(p.startSec), e: Number(p.endSec) }))
+    .filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e) && p.e > p.s && p.s > start && p.e < end)
+    .sort((a, b) => a.s - b.s);
+  const n = clean.length;
+  if (pauses.length < n - 1) return null;
+
+  const chars = clean.map((s) => Math.max(1, s.replace(/[/\s*]+/g, '').length));
+  const totalChars = chars.reduce((a, b) => a + b, 0);
+  const nodes = [
+    { at: start, silence: 0, before: 0 },
+    ...pauses.map((p) => ({ at: (p.s + p.e) / 2, silence: p.e - p.s, before: 0 })),
+    { at: end, silence: 0, before: 0 },
+  ];
+  // before = seconds of speech up to the node
+  let silent = 0;
+  for (const node of nodes) {
+    node.before = node.at - start - silent - node.silence / 2;
+    silent += node.silence;
+  }
+  const last = nodes.length - 1;
+  const totalSpeech = nodes[last].before;
+  if (!(totalSpeech > 0)) return null;
+
+  const cost = Array.from({ length: n + 1 }, () => new Array(nodes.length).fill(Infinity));
+  const back = Array.from({ length: n + 1 }, () => new Array(nodes.length).fill(-1));
+  cost[0][0] = 0;
+  for (let k = 1; k <= n; k++) {
+    const expected = (totalSpeech * chars[k - 1]) / totalChars;
+    const maxJ = k === n ? last : last - (n - k);
+    for (let j = k === n ? last : k; j <= maxJ; j++) {
+      const reward = 1.2 * Math.min(nodes[j].silence, 1.2);
+      for (let i = k - 1; i < j; i++) {
+        const c = cost[k - 1][i] + Math.abs(nodes[j].before - nodes[i].before - expected) - reward;
+        if (c < cost[k][j]) {
+          cost[k][j] = c;
+          back[k][j] = i;
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(cost[n][last])) return null;
+
+  const splits = new Array(n + 1);
+  let j = last;
+  for (let k = n; k >= 0; k--) {
+    splits[k] = nodes[j].at;
+    j = back[k][j];
+  }
+  return splits;
+}
+
 export function buildSegmentsFromPauses(sentences, metrics) {
   const clean = sentences.map((s) => String(s).trim()).filter(Boolean);
   if (!clean.length) return [];
@@ -599,6 +662,9 @@ export function buildSegmentsFromPauses(sentences, metrics) {
   if (clean.length === 1) {
     return [{ index: 0, text: clean[0], start_sec: Number(start.toFixed(2)), end_sec: Number(end.toFixed(2)) }];
   }
+
+  const bySpeech = splitByPausesDp(clean, metrics?.pauses, start, end);
+  if (bySpeech) return toSegments(clean, bySpeech, duration);
 
   const minStep = Math.min(0.3, (end - start) / (clean.length * 2));
   const totalChars = clean.reduce((a, s) => a + s.replace(/[/\s*]+/g, '').length, 0) || 1;
@@ -640,11 +706,7 @@ export function buildSegmentsFromPauses(sentences, metrics) {
   }
   splits.push(end);
 
-  return clean.map((text, idx) => {
-    const s = Number(Math.max(0, splits[idx] - 0.15).toFixed(2));
-    const e = Number(Math.min(duration, Math.max(s + 0.1, splits[idx + 1] + 0.15)).toFixed(2));
-    return { index: idx, text, start_sec: s, end_sec: e };
-  });
+  return toSegments(clean, splits, duration);
 }
 
 // ---------- V5 Onset Alignment DSP & Mirrored Area Waveform ----------
@@ -1066,6 +1128,7 @@ export function alignSentenceBounds(modelEnv, userEnv, segInputs) {
     entry.userDur = Number(userDur.toFixed(3));
     entry.userPauses = extractInternalPauses(userEnv, onset, offset, 0.25);
     entry.confidence = lowConf ? 'low' : 'high';
+    entry.measured = Boolean(dpAssigned); // bounds come from the sound itself, not from the AI's rough times
     entry.maxDur = Number(Math.max(entry.refDur, userDur).toFixed(3));
     entry.deltaSec = Number((userDur - entry.refDur).toFixed(2));
     prevUserOffset = offset;
@@ -1159,4 +1222,34 @@ export function computeSegmentRmsAndPeakFromSamples(samples, sampleRate, startSe
     if (av > peak) peak = av;
   }
   return { rms: Math.sqrt(sumSq / Math.max(1, i1 - i0)), peak };
+}
+
+// Loudness of the spoken parts only: a sentence with long pauses must not measure as quiet.
+export function computeSpeechLevel(samples, sampleRate, startSec, endSec) {
+  const { rms, peak } = computeSegmentRmsAndPeakFromSamples(samples, sampleRate, startSec, endSec);
+  if (!rms) return { rms, peak };
+  const hop = Math.max(1, Math.round(sampleRate * 0.02));
+  const i1 = Math.min(samples.length, Math.ceil(endSec * sampleRate));
+  const frames = [];
+  for (let i = Math.max(0, Math.floor(startSec * sampleRate)); i + hop <= i1; i += hop) {
+    let sum = 0;
+    for (let k = i; k < i + hop; k++) sum += samples[k] * samples[k];
+    frames.push(sum / hop);
+  }
+  if (!frames.length) return { rms, peak };
+  const loud = frames.slice().sort((a, b) => a - b)[Math.floor(frames.length * 0.9)];
+  const active = frames.filter((f) => f >= loud * 0.01); // within 20dB of the loud parts
+  return { rms: Math.sqrt(active.reduce((a, b) => a + b, 0) / Math.max(1, active.length)), peak };
+}
+
+// Makes the reference and my voice equally loud when played one after the other. Raises mine first (up to 18dB,
+// below clipping), then lowers the reference (up to 10dB) for what is left.
+export function matchPairGains(model, mine) {
+  const cap = (level) => (level.peak > 1e-4 ? 0.89 / level.peak : 1);
+  const modelBase = Math.min(1, cap(model));
+  if (!(model.rms > 1e-4) || !(mine.rms > 1e-4)) return { model: modelBase, mine: Math.min(1, cap(mine)) };
+  const target = model.rms * modelBase;
+  const mineGain = Math.min(target / mine.rms, 8, cap(mine));
+  const left = target / (mine.rms * mineGain);
+  return { model: left > 1 ? modelBase * Math.max(1 / left, 0.316) : modelBase, mine: mineGain };
 }

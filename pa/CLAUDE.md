@@ -27,11 +27,11 @@
    - `pa/supabase/migrations/`의 SQL은 원격 `supabase_migrations` 이력 테이블에 등록되어 있지 않으므로 `supabase db push`나 `supabase migration repair`를 실행하지 않는다.
 4. **확정된 제품·UI·성능 결정 임의 변경 금지 (변경 시 사용자 승인 필수)**
    - **모델·생성 설정:** `gemini-3.5-flash`, `temperature: 1.0`, 운영 `GEMINI_THINKING_LEVEL=low` (2026-12-16 엄격 채점 도입 시 설정; `LEVEL`이 설정되면 `GEMINI_THINKING_BUDGET=0`은 무시됨)을 임의로 바꾸지 않는다.
-   - **비교 재생:** **동시 비교(L 기준 / R 나)** 만 유지한다(순차 비교 토글 추가 금지). 문장별 1:1 비교에서는 시작점을 자동 정렬하며 `동시 비교` 버튼을 전면에 배치한다.
+   - **비교 재생:** 문장별 1:1 비교는 **동시 비교(L 기준 / R 나)** 만 유지한다(순차 비교 토글 추가 금지, 시작점 자동 정렬, `동시 비교` 버튼 전면 배치). 이어 듣기(기준 → 나)는 결과 화면의 **`여기를 비교해 보세요` 카드 하나에만** 허용한다(2026-12-27 사용자 승인). 이 카드에 점수·`차이가 들려요` 같은 응답 버튼·다시 녹음 버튼을 넣지 않는다.
    - **UI 용어·레이아웃:**
      - 앱 제목은 `방송문 AI 어시스턴트`, 잠금 버튼 없음, 배속 설정 없음, 상단 불필요 안내문구 없음.
      - 일상 한국어만 사용: `휴지` 대신 `끊어읽기`, `순수 발화 속도` 대신 `속도`, `에너지` 대신 `성량`. 사용자 화면·피드백 문구에 외부 API명(Azure/Gemini)이나 음성학 기호(IPA/Hz/dBFS) 노출 금지.
-     - 결과 화면: 오독이 있을 때 최상단 `대본과 다르게 읽은 곳` 카드 → 총점 → 7요소 컴팩트 레이더(공식 6항목 + 성량) → 얇은 내 녹음 `전체 듣기` 바(유지 필수, `ui.test.mjs` 검사 대상) → 녹음한 문장만 표시하는 문장별 1:1 비교(상향 2단 파형 + 동시 비교). 구버전 대형 듣고 비교하기 카드(`listen-compare-card`)·코치 리본·핵심 개선 Top3·대본 인라인 이슈 마커·순차 비교 토글을 다시 넣지 않는다. **점수 증감 표시(`직전 대비 ▲▼`)도 다시 넣지 않는다**(같은 녹음도 다시 채점하면 점수가 달라지므로 실력 변화로 오해하게 됨, 2026-12-27 제거). 하단 CTA는 왼쪽 `다시 녹음하기` + 오른쪽 테두리 `다른 방송문`.
+     - 결과 화면: 오독이 있을 때 최상단 `대본과 다르게 읽은 곳` 카드 → 총점 → `여기를 비교해 보세요` 카드(비교할 문장이 있을 때만) → 7요소 컴팩트 레이더(공식 6항목 + 성량) → 얇은 내 녹음 `전체 듣기` 바(유지 필수, `ui.test.mjs` 검사 대상) → 녹음한 문장만 표시하는 문장별 1:1 비교(상향 2단 파형 + 동시 비교). 구버전 대형 듣고 비교하기 카드(`listen-compare-card`)·코치 리본·핵심 개선 Top3·대본 인라인 이슈 마커·순차 비교 토글을 다시 넣지 않는다. **점수 증감 표시(`직전 대비 ▲▼`)도 다시 넣지 않는다**(같은 녹음도 다시 채점하면 점수가 달라지므로 실력 변화로 오해하게 됨, 2026-12-27 제거). 하단 CTA는 왼쪽 `다시 녹음하기` + 오른쪽 테두리 `다른 방송문`.
      - 로딩 화면: 보정된 고양이 실사 이미지(`src/loading-cat.webp`) + 가벼운 틸트/스피너 애니메이션 유지(일러스트로 교체 금지).
      - 폐기된 기능: **문장별 실시간 억양 따라 말하기(`dialog-shadow`)** 는 2026-12-23 실사용 검증 후 사용자 결정으로 완전 제거됨(재도입 금지).
    - **성능 아키텍처:** `gemini.ts`의 정적 프리픽스 우선 배치와 `handler.ts`의 DB/Storage 저장 ↔ AI 평가 병렬 실행 구조를 순차 실행으로 되돌리지 않는다. 부분 녹음을 위해 모델 WAV를 자동 절단하거나 Gemini 호출을 2회로 분리하지 않는다.
@@ -83,25 +83,27 @@
   - 연습 화면 요약은 최근 50건 중 최신 기록과 같은 `score_version`끼리 **'최고'**와 **'최근'** 점수를 집계한다.
   - 더 새로운 `score_version` 기록이 있으면 이전 버전 점수에 **'이전 채점'** 표시를 붙인다(전체 기록 시트·결과 화면). 버전이 다른 점수는 서로 비교하지 않는다.
 - **결과 화면 표시 규칙 (`feedback.js`):** 오독 목록에서 설명 문구·띄어쓰기 차이·중복을 빼고, `대본과 다르게 읽은 곳이 있어요` 총평은 서버가 오독으로 총점 상한을 건 경우(`acc < 0.96`)에만 띄운다. 항목 요약 옆에는 같은 항목의 지적이 있는 문장 번호를 함께 적는다.
+- **`여기를 비교해 보세요` 카드:** `pickCompareIssue`가 AI 지적(억양·강세·끊어읽기·속도만) 중 최근 10회에 자주 지적된 문장을 고르고, 직전에 보여 준 문장은 다른 후보가 있으면 피한다. 오독이 있는 문장, 소리로 구간을 확인하지 못한 문장(`measured`·`confidence`), 길이 비가 0.65~1.5를 벗어난 문장은 제외하며, 후보가 없으면 카드를 만들지 않는다. AI가 짚는 위치는 반복되지만 이유 분류는 자주 바뀌므로 항목명 없이 `AI 의견 · …`으로만 적는다. 재생은 `playAlignedSentence`의 `pair` 모드(기준 → 0.45초 → 나, `matchPairGains`로 음량 맞춤)다. 디자인은 Claude Design 시안(`.pair-*`)이다.
+- **기준 문장 시각:** `buildSegmentsFromPauses`가 쉼을 뺀 말한 시간과 쉰 길이로 모든 문장 경계를 한꺼번에 정한다(쉼이 문장 수보다 적으면 글자 수 비율로 추정). 문장 앞뒤가 잘리면 비교 재생과 채점 프롬프트가 함께 틀어지므로, 새 방송문을 등록하면 문장별 `기준` 버튼으로 경계를 확인한다.
 
 ---
 
 ## 파일 구성
 
 ### 프론트엔드 (`~/apps/pa/`)
-- `build.mjs`: 의존성 없는 단일 파일 번들러 (`src/*` → `dist/index.html`, `dist/404.html`, `dist/manifest.webmanifest`, `dist/loading-cat.webp`). 결합 후 `vm.Script` 구문 검사 및 `</script` 주입 검사 포함. 현재 `dist/index.html` 약 285KB (`< 500KB`).
+- `build.mjs`: 의존성 없는 단일 파일 번들러 (`src/*` → `dist/index.html`, `dist/404.html`, `dist/manifest.webmanifest`, `dist/loading-cat.webp`). 결합 후 `vm.Script` 구문 검사 및 `</script` 주입 검사 포함. 현재 `dist/index.html` 약 304KB (`< 500KB`).
 - `src/page.html`, `src/style.css`: Claude Duet 톤 미니멀 라이트/다크 모바일 퍼스트 UI.
   - 연습 화면: 기준 모델 플레이어 → 대본(넘버링 없이 좌측 28px 플레이 슬롯, 정수 30px 첫 줄 정렬) → 압축 연습 기록 요약 + 전체 기록 시트, 하단 고정 플로팅 캡슐 녹음 도크(`#rec-dock`, 스크롤 독립 · `.result-actions`와 동일 위치/질감).
   - 로딩 화면: 보정된 고양이 사진(`src/loading-cat.webp`) + 틸트/스피너.
-  - 결과 화면: 오독 카드(오독 시) · 총점 · 7요소 컴팩트 레이더 · 얇은 내 녹음 `전체 듣기` 바 · 녹음한 문장별 1:1 시작점 정렬 비교(상향 2단 파형 + `동시 비교` 우선 3버튼) · 하단 고정 CTA(`다시 녹음하기` / `다른 방송문`).
+  - 결과 화면: 오독 카드(오독 시) · 총점 · `여기를 비교해 보세요` 카드 · 7요소 컴팩트 레이더 · 얇은 내 녹음 `전체 듣기` 바 · 녹음한 문장별 1:1 시작점 정렬 비교(상향 2단 파형 + `동시 비교` 우선 3버튼) · 하단 고정 CTA(`다시 녹음하기` / `다른 방송문`).
 - `src/audio.js`: 브라우저 PCM 분석(`trimSilence`, `analyzePcm` 상대 문턱값), 16kHz 안티앨리어싱 WAV 인코더, 글로벌 DP 시작점 정렬(`alignSentenceBounds`), Fritsch-Butland 상향 2단 파형 SVG(`buildMirrorLaneData`), L/R 동시 비교 재생 지원.
 - `src/recorder.js`: 브라우저 마이크 녹음(iOS Safari `audio/mp4` / Chromium `audio/webm` 우선, `webm` 전용 `timeslice`, iOS 녹음 전후 `audioSession` 전환 및 화면 숨김 시 재생 정지, 180초 자동 정지, `stop()` finally 정리, 8MB 압축/25MB WAV 업로드 상한).
 - `src/api.js`: `pa-coach` Edge Function REST 클라이언트(`pa:token` Bearer 인증).
 - `src/markup.js`: 대본 마크업(`/`, `//`, `**강세**`, 날짜 `12/16` 보존) 안전 렌더링 및 XSS 이스케이프.
-- `src/feedback.js`: 오독 목록 정리, 이전 채점 판별, 항목 요약과 문장 지적 연결 등 결과 표시용 순수 함수.
+- `src/feedback.js`: 오독 목록 정리, 이전 채점 판별, 항목 요약과 문장 지적 연결, 비교할 문장 고르기 등 결과 표시용 순수 함수.
 - `src/main.js`: 화면 라우팅·인증 게이트(숫자 키패드 `inputmode="numeric"`)·플레이어·녹음·로딩·결과 렌더링·버전별 최고/최근 집계·히스토리 시트·대본 CRUD 제어.
 - `src/loading-cat.webp`, `src/manifest.webmanifest`: 정적 자산.
-- `test/audio.test.mjs`, `test/feedback.test.mjs`, `test/ui.test.mjs`: Node 내장 `node --test` 스위트(현재 25개).
+- `test/audio.test.mjs`, `test/feedback.test.mjs`, `test/ui.test.mjs`: Node 내장 `node --test` 스위트(현재 35개).
 
 ### 백엔드 (`~/apps/pa/supabase/`)
 - `config.toml`: `[functions.pa-coach] verify_jwt = false`.
@@ -111,7 +113,7 @@
 - `functions/pa-coach/gemini.ts`: `analyzeSpeechPresence`, Gemini Files API 업로드, 정적 프리픽스 우선 페이로드, semi-global DP 대본 정렬, `validateAndSumRubric` / `sumRubricTotal`, `score_version: 3`.
 - `functions/pa-coach/fine_pron.ts`: 영어 미세 발음(자음 혼동·모음 앞 `the`·단어 뭉개짐) Azure 음소 검증 및 `applyFinePron` 통합 병합, `_pron_ref` 생성/캐시, 26초 초과 무음 스냅 분할, 완전 fail-open.
 - `functions/pa-coach/auth.ts`: HMAC-SHA256 30일 토큰 발급/검증 및 상수 시간 비교.
-- `functions/pa-coach/index_test.ts`: Deno 단위/통합 테스트(현재 21개, 더미 배점·더미 문장 사용).
+- `functions/pa-coach/index_test.ts`: Deno 단위/통합 테스트(현재 22개, 더미 배점·더미 문장 사용).
 - `migrations/`: `202612160001_pa_coach.sql`, `202612160002_pa_coach_rpcs.sql` — RLS 잠금 테이블 4개(`pa_rubrics`, `pa_scripts`, `pa_attempts`, `pa_auth_guard`), RPC 3개(`pa_begin_auth_attempt`, `pa_reset_auth_guard`, `pa_script_attempt_stats`), Private Storage 버킷 `pa-coach`.
 - 한국어 방송문 확장은 DB `pa_rubrics`와 `+ 방송문 추가` 흐름에 `ko` 지원이 준비되어 있으며, UI 언어 필터는 필요 시 활성화한다.
 
@@ -133,12 +135,12 @@
 ## 검증 및 배포
 
 ```bash
-# 1. 프론트 빌드 + 테스트 (전부 통과해야 함 — 현재 25/25)
+# 1. 프론트 빌드 + 테스트 (전부 통과해야 함 — 현재 35/35)
 cd ~/apps/pa
 node build.mjs
 node --test test/*.test.mjs
 
-# 2. 백엔드 테스트 (전부 통과해야 함 — 현재 21/21)
+# 2. 백엔드 테스트 (전부 통과해야 함 — 현재 22/22)
 deno test --allow-env supabase/functions/pa-coach/index_test.ts
 
 # 3. 동일 origin 세션 격리 검사 (today/gym/best 3개 검사; pa/는 위 ui.test.mjs + 수동 확인)

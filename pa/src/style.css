@@ -4134,3 +4134,148 @@ html {
   0%, 30% { background: var(--low-tint); }
   100% { background: transparent; }
 }
+
+/* ---------- 여기를 비교해 보세요 카드 (Claude Design 시안) ---------- */
+.pair-card {
+  box-sizing: border-box;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+}
+.pair-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.5;
+  color: var(--accent-text);
+}
+.pair-sentence {
+  margin: 8px 0 0;
+  font-size: 15.5px;
+  line-height: 1.62;
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+.pair-reason {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.result-stack > .pair-card {
+  gap: 0;
+}
+
+/* 평소 모습과 재생 모습을 한 칸에 겹쳐 두어, 상태가 바뀌어도 높이가 같다 */
+.pair-btn {
+  --pair-wave: var(--ink-3);
+  box-sizing: border-box;
+  display: grid;
+  align-items: center;
+  width: 100%;
+  min-height: 48px;
+  margin: 16px 0 0;
+  padding: 8px 14px;
+  border: 2px solid var(--accent-strong);
+  border-radius: var(--radius-sm);
+  background: var(--accent-strong);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
+}
+.pair-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+.pair-idle,
+.pair-now { grid-area: 1 / 1; }
+.pair-idle { text-align: center; word-break: keep-all; }
+.pair-now {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  visibility: hidden;
+  color: var(--ink);
+}
+.pair-names { flex: 1; display: grid; text-align: left; word-break: keep-all; }
+.pair-name { grid-area: 1 / 1; visibility: hidden; }
+.pair-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.pair-stop::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.pair-bars { flex: none; display: flex; align-items: center; gap: 3px; height: 20px; }
+.pair-bar {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--pair-wave);
+  transform: scaleY(0.2);
+}
+
+/* 준비 중 · 기준 · 내 목소리 */
+.pair-card[data-state="loading"] .pair-btn,
+.pair-card[data-state="model"] .pair-btn,
+.pair-card[data-state="mine"] .pair-btn { background: var(--surface); }
+.pair-card[data-state="loading"] .pair-btn { border-color: var(--line-strong); }
+.pair-card[data-state="model"] .pair-btn { --pair-wave: var(--wave-model); }
+.pair-card[data-state="mine"] .pair-btn { --pair-wave: var(--wave-mine); }
+.pair-card[data-state="model"] .pair-btn,
+.pair-card[data-state="mine"] .pair-btn {
+  border-color: var(--pair-wave);
+  background: color-mix(in srgb, var(--pair-wave) 6%, var(--surface));
+}
+.pair-card:not([data-state="idle"]) .pair-idle { visibility: hidden; }
+.pair-card:not([data-state="idle"]) .pair-now { visibility: visible; }
+.pair-card[data-state="loading"] .pair-name--loading,
+.pair-card[data-state="model"] .pair-name--model,
+.pair-card[data-state="mine"] .pair-name--mine { visibility: visible; }
+.pair-card[data-state="loading"] .pair-name--loading { color: var(--ink-2); }
+
+.pair-card[data-state="loading"] .pair-bar { animation: pair-wait 1.4s ease-in-out infinite; }
+.pair-card[data-state="model"] .pair-bar,
+.pair-card[data-state="mine"] .pair-bar {
+  transform: scaleY(0.55);
+  animation: pair-sound 0.9s ease-in-out infinite alternate;
+}
+.pair-card .pair-bar:nth-child(2) { animation-delay: -0.55s; }
+.pair-card .pair-bar:nth-child(3) { animation-delay: -0.2s; }
+.pair-card .pair-bar:nth-child(4) { animation-delay: -0.75s; }
+.pair-card[data-state="model"] .pair-bar:nth-child(2),
+.pair-card[data-state="mine"] .pair-bar:nth-child(2) { transform: scaleY(1); }
+.pair-card[data-state="model"] .pair-bar:nth-child(3),
+.pair-card[data-state="mine"] .pair-bar:nth-child(3) { transform: scaleY(0.75); }
+@keyframes pair-sound { from { transform: scaleY(0.3); } to { transform: scaleY(1); } }
+@keyframes pair-wait { 50% { opacity: 0.4; } }
+
+@media (hover: hover) {
+  .pair-card[data-state="idle"] .pair-btn:hover {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pair-btn { transition: none; }
+  .pair-card[data-state] .pair-bar { animation: none; }
+}

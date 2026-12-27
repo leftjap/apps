@@ -89,6 +89,8 @@ describe('build output & public repo zero-leak guard', () => {
     assert.equal(content.includes('mirror-svg'), true);
     assert.equal(content.includes('pbtn--both'), true);
     assert.equal(content.includes('연속 비교'), false);
+    assert.equal(content.includes('여기를 비교해 보세요'), true);
+    assert.equal(content.includes('차이가 들려요'), false);
     assert.equal(content.includes('listen-compare-card'), false);
     assert.equal(content.includes('seg-solo-group'), false);
     assert.equal(content.includes('v3-wave'), true);

@@ -87,3 +87,68 @@ export function markPhraseOnce(html, phrase) {
   }
   return parts.join('');
 }
+
+// ---------- "Compare here" card ----------
+// Pronunciation is excluded (hard to hear in one pass), tone too (mostly loudness remarks, and playback evens loudness out).
+const COMPARE_CATEGORIES = new Set(['intonation', 'stress', 'pause', 'speed']);
+const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
+const COMPARE_RECENT = 10;
+
+export function isScoredOk(attempt) {
+  return attempt?.status === 'done' && attempt.feedback?.verdict === 'ok';
+}
+
+// One remark per sentence (the most severe). Sentences with misread words are skipped: the words would differ, not the delivery.
+function compareIssuesBySentence(fb) {
+  const misread = new Set((fb?.misread_items || []).map((m) => m?.segment_index).filter(Number.isInteger));
+  const out = new Map();
+  for (const iss of fb?.phrase_issues || []) {
+    const seg = Number(iss?.segment_index);
+    if (!Number.isInteger(seg) || seg < 0 || misread.has(seg)) continue;
+    if (!COMPARE_CATEGORIES.has(iss.category) || !plainFeedbackText(iss.issue)) continue;
+    const prev = out.get(seg);
+    if (!prev || (SEVERITY_ORDER[iss.severity] ?? 3) < (SEVERITY_ORDER[prev.severity] ?? 3)) out.set(seg, iss);
+  }
+  return out;
+}
+
+// Repeatedly noted sentences first: one remark can be chance, the same place noted across recordings rarely is.
+function rankCompareSentences(bySentence, earlier) {
+  const counts = new Map();
+  for (const a of earlier.slice(-COMPARE_RECENT)) {
+    for (const seg of compareIssuesBySentence(a.feedback).keys()) counts.set(seg, (counts.get(seg) || 0) + 1);
+  }
+  return Array.from(bySentence.keys()).sort((a, b) =>
+    (counts.get(b) || 0) - (counts.get(a) || 0) ||
+    (SEVERITY_ORDER[bySentence.get(a).severity] ?? 3) - (SEVERITY_ORDER[bySentence.get(b).severity] ?? 3) ||
+    a - b);
+}
+
+// Picks the sentence to compare, or null. canPlay(seg) tells whether both sides of the sentence are cut out reliably.
+// Earlier recordings are replayed in order so that the same sentence is not shown twice in a row when there is another one.
+export function pickCompareIssue(attempt, attempts, canPlay, segmentCount) {
+  if (!isScoredOk(attempt)) return null;
+  const at = Date.parse(attempt.created_at);
+  const earlier = (attempts || [])
+    .filter((a) => a.id !== attempt.id && isScoredOk(a) && Date.parse(a.created_at) < at)
+    .filter((a) => !segmentCount || !a.feedback.total_segments || a.feedback.total_segments === segmentCount)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  const choose = (ranked, last) => ranked.find((seg) => seg !== last) ?? ranked[0] ?? null;
+
+  let last = null;
+  earlier.forEach((a, i) => {
+    last = choose(rankCompareSentences(compareIssuesBySentence(a.feedback), earlier.slice(0, i)), last) ?? last;
+  });
+  const current = compareIssuesBySentence(attempt.feedback);
+  const seg = choose(rankCompareSentences(current, earlier).filter(canPlay), last);
+  return seg === null ? null : { seg, issue: current.get(seg) };
+}
+
+// The remark is the AI's opinion, so it is shown as one. The item name is left out because the AI often switches it for the same spot.
+export function compareReasonText(issue, sentence) {
+  const text = plainFeedbackText(issue?.issue).replace(/[.\s]+$/, '');
+  const phrase = String(issue?.phrase || '').trim();
+  const known = phrase && compactWords(sentence).includes(compactWords(phrase));
+  if (!known || compactWords(text).includes(compactWords(phrase))) return `AI 의견 · ${text}`;
+  return `AI 의견 · “${phrase}” ${text}`;
+}

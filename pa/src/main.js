@@ -5,16 +5,20 @@ import {
   compareMetrics,
   computeSegmentRmsAndPeakFromSamples,
   computeSegmentVolumeSimilarity,
+  computeSpeechLevel,
   envelopeFromRms50ms,
   extract10msEnvelope,
+  matchPairGains,
   sliceWaveBarsFromMetrics,
 } from './audio.js';
-import { escapeHtml, renderScriptHtml } from './markup.js';
+import { escapeHtml, renderScriptHtml, stripScriptMarkup } from './markup.js';
 import {
   cleanMisreads,
+  compareReasonText,
   isMajorMisread,
   isOldScoring,
   markPhraseOnce,
+  pickCompareIssue,
   plainFeedbackText,
   scoreVersionOf,
   withSentenceNote,
@@ -909,6 +913,9 @@ async function startDualComparePlayback({
   }
 }
 
+const PAIR_GAP_SEC = 0.45;
+const PAIR_LABEL = '기준 듣고 내 목소리 듣기';
+
 async function playAlignedSentence({
   mode,
   cardData,
@@ -924,8 +931,10 @@ async function playAlignedSentence({
   mirrorEl,
   statusEl,
   onAutoNext,
+  onPhase, // mode 'pair' only: 'loading' | 'model' | 'mine' | 'idle' | 'error'
 }) {
   const key = `seg-${cardData.idx}-${mode}`;
+  const isPair = mode === 'pair';
   if (playCtrl.activeKey === key && !isSeek) {
     stopPlayback();
     return;
@@ -947,11 +956,12 @@ async function playAlignedSentence({
     }
     if (btnEl) btnEl.setAttribute('aria-pressed', 'false');
     if (!preserveStatus && statusEl) statusEl.textContent = '';
+    onPhase?.(preserveStatus ? 'error' : 'idle');
   };
   playCtrl.onStopUi = () => resetUi(false);
 
-  const needModel = mode === 'model' || mode === 'both';
-  const needUser = mode === 'mine' || mode === 'both';
+  const needModel = mode !== 'mine';
+  const needUser = mode !== 'model';
   if ((needModel && !modelUrl) || (needUser && !userUrl && !userBlob)) {
     playCtrl.onStopUi = () => resetUi(true);
     stopPlayback();
@@ -964,6 +974,7 @@ async function playAlignedSentence({
     cardEl.setAttribute('aria-current', 'true');
   }
   if (btnEl) btnEl.setAttribute('aria-pressed', 'true');
+  onPhase?.('loading');
 
   try {
     if (!playCtrl.audioCtx) {
@@ -1014,8 +1025,18 @@ async function playAlignedSentence({
         modelGainLevel = Math.min(1.0, 0.89 / mStats.peak) * 0.72;
       }
     }
+    if (isPair) {
+      const gains = matchPairGains(
+        computeSpeechLevel(getMonoSamplesFromBuffer(mBuf), mBuf.sampleRate, cardData.refOnset, cardData.refOffset),
+        computeSpeechLevel(getMonoSamplesFromBuffer(uBuf), uBuf.sampleRate, cardData.userOnset, cardData.userOffset),
+      );
+      modelGainLevel = gains.model;
+      userGainLevel = gains.mine;
+    }
 
     const scheduled = [];
+    let pairModelEnd = 0;
+    let pairEnd = 0;
     const scheduleTrack = (buf, bufOffset, playDur, startWhen, panVal, gainTarget) => {
       if (!buf || playDur < 0.03 || bufOffset >= buf.duration - 0.02) return;
       const safeDur = Math.min(playDur, buf.duration - bufOffset);
@@ -1047,17 +1068,23 @@ async function playAlignedSentence({
       const mEndOff = Math.min(mBuf.duration, cardData.refOffset + POST_ROLL);
       const mWhen = usePreRoll ? baseT + (P - pr) : baseT;
       scheduleTrack(mBuf, mStartOff, mEndOff - mStartOff, mWhen, mode === 'both' ? -0.6 : 0, modelGainLevel);
+      pairModelEnd = mWhen + mEndOff - mStartOff;
     }
     if (needUser && uBuf) {
       const uStartOff = usePreRoll ? Math.max(0, cardData.userOnset - pu) : cardData.userOnset + clampedSeek;
       const uEndOff = Math.min(uBuf.duration, cardData.userOffset + POST_ROLL);
-      const uWhen = usePreRoll ? baseT + (P - pu) : baseT;
+      const uWhen = isPair ? pairModelEnd + PAIR_GAP_SEC : usePreRoll ? baseT + (P - pu) : baseT;
       scheduleTrack(uBuf, uStartOff, uEndOff - uStartOff, uWhen, mode === 'both' ? 0.6 : 0, userGainLevel);
+      pairEnd = uWhen + uEndOff - uStartOff;
     }
 
     if (!scheduled.length) {
       stopPlayback();
       return;
+    }
+    if (isPair && scheduled.length < 2) {
+      for (const src of scheduled) src.stop();
+      throw new Error('비교할 소리를 준비하지 못했습니다.');
     }
 
     playCtrl.sources = scheduled;
@@ -1067,6 +1094,26 @@ async function playAlignedSentence({
     const stopAtSec = activeSpan + POST_ROLL;
     const maxAxis = Math.max(0.1, cardData.maxDur);
     const wallStart = performance.now();
+
+    if (isPair) {
+      onPhase?.('model');
+      let phase = 'model';
+      const tickPair = () => {
+        if (gen !== playCtrl.gen) return;
+        const heardAt = ctx.currentTime - (Number.isFinite(ctx.outputLatency) ? ctx.outputLatency : 0);
+        if (ctx.state !== 'running' || heardAt >= pairEnd || (performance.now() - wallStart) / 1000 > pairEnd - baseT + 3) {
+          stopPlayback();
+          return;
+        }
+        if (phase === 'model' && heardAt >= pairModelEnd + PAIR_GAP_SEC / 2) {
+          phase = 'mine';
+          onPhase?.('mine');
+        }
+        playCtrl.rafId = requestAnimationFrame(tickPair);
+      };
+      playCtrl.rafId = requestAnimationFrame(tickPair);
+      return;
+    }
 
     const tick = () => {
       if (gen !== playCtrl.gen) return;
@@ -2087,6 +2134,7 @@ function renderCompletedResult(attempt, script) {
       c.maxDur = a.maxDur;
       c.deltaSec = a.deltaSec;
       c.confidence = a.confidence;
+      c.measured = Boolean(a.measured);
     }
   };
   applyAlignmentToCards(initModelEnv, initUserEnv);
@@ -2218,6 +2266,23 @@ function renderCompletedResult(attempt, script) {
       </section>
     `;
   }
+
+  // "여기를 비교해 보세요": one sentence the AI remarked on, played as reference then mine. Chosen once per render.
+  const cardFor = (seg) => segCardsData.find((c) => c.idx === seg);
+  const isComparable = (c, min, max) =>
+    Boolean(c?.spoken && c.measured && c.confidence === 'high' && c.userDur >= c.refDur * min && c.userDur <= c.refDur * max);
+  const hasBothAudio = Boolean(
+    script.model_audio_url && (attempt.user_audio_url || state.lastUploadedDraft?.attemptId === attempt.id),
+  );
+  const pairPick = hasBothAudio
+    ? pickCompareIssue(
+        attempt,
+        state.attempts,
+        (seg) => !misreadsBySeg.has(seg) && isComparable(cardFor(seg), 0.65, 1.5),
+        segments.length,
+      )
+    : null;
+  const pairSentence = pairPick ? stripScriptMarkup(cardFor(pairPick.seg).seg.text) : '';
 
   // ② 7요소 컴팩트 레이더 + 3x2 공식 6항목 + 성량 1줄 참고 행
   const rubricByKey = new Map(rubricItems.map((r) => [r.key, r]));
@@ -2407,6 +2472,28 @@ function renderCompletedResult(attempt, script) {
       ${acousticRetryHtml}
     </article>
 
+    ${
+      pairPick
+        ? `<section id="pair-card" class="card pair-card" data-state="idle" style="--i:${cardOrder++}" aria-labelledby="pair-title">
+      <h3 id="pair-title" class="pair-title">여기를 비교해 보세요</h3>
+      <p class="pair-sentence" lang="${escapeHtml(script.lang)}">${escapeHtml(pairSentence)}</p>
+      <p class="pair-reason">${escapeHtml(compareReasonText(pairPick.issue, pairSentence))}</p>
+      <button id="btn-pair" class="pair-btn" type="button">
+        <span class="pair-idle">${PAIR_LABEL}</span>
+        <span class="pair-now">
+          <span class="pair-bars" aria-hidden="true"><span class="pair-bar"></span><span class="pair-bar"></span><span class="pair-bar"></span><span class="pair-bar"></span></span>
+          <span class="pair-names">
+            <span class="pair-name pair-name--loading">소리 준비 중</span>
+            <span class="pair-name pair-name--model">기준</span>
+            <span class="pair-name pair-name--mine">내 목소리</span>
+          </span>
+          <span class="pair-stop">멈추기</span>
+        </span>
+      </button>
+    </section>`
+        : ''
+    }
+
     <!-- ② 세부 7요소 (7각형 레이더 + 3×2 공식 칩 + 성량 1줄 참고) -->
     <article class="card factor-card" style="--i:${cardOrder++}" aria-labelledby="factor-card-title">
       <header class="factor-head">
@@ -2577,6 +2664,11 @@ function renderCompletedResult(attempt, script) {
         const mEnv10 = get10msEnvelopeForBuffer(modelCacheKey, mBuf);
         const uEnv10 = get10msEnvelopeForBuffer(userCacheKey, uBuf);
         applyAlignmentToCards(mEnv10, uEnv10);
+        // Finer timing can show that the sentence was not cut out reliably: no card is better than a wrong comparison.
+        if (pairPick && !isComparable(cardFor(pairPick.seg), 0.6, 1.6)) {
+          if (playCtrl.activeKey === `seg-${pairPick.seg}-pair`) stopPlayback();
+          $('pair-card')?.remove();
+        }
         for (const c of segCardsData) {
           const cardEl = $(`seg-card-${c.idx}`);
           if (!cardEl) continue;
@@ -2782,6 +2874,25 @@ function renderCompletedResult(attempt, script) {
       }
     });
   }
+
+  // Compare card: reference, short pause, mine
+  const pairCardEl = $('pair-card');
+  $('btn-pair')?.addEventListener('click', () => {
+    playAlignedSentence({
+      mode: 'pair',
+      cardData: cardFor(pairPick.seg),
+      modelCacheKey,
+      userCacheKey,
+      modelUrl: script.model_audio_url,
+      userUrl: attempt.user_audio_url,
+      userBlob: userBlobForAttempt,
+      onPhase: (phase) => {
+        pairCardEl.dataset.state = phase === 'error' ? 'idle' : phase;
+        pairCardEl.querySelector('.pair-idle').textContent =
+          phase === 'error' ? '소리를 재생하지 못했어요. 다시 듣기' : PAIR_LABEL;
+      },
+    });
+  });
 
   // Launch aligned playback for a specific card & mode (with auto-next support)
   const launchSentencePlay = (idx, mode, seekSec = 0, isSeek = false) => {

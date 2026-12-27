@@ -15,6 +15,8 @@ import {
   detectSpeechIslands,
   alignSentenceBounds,
   buildMirrorLaneData,
+  computeSpeechLevel,
+  matchPairGains,
 } from '../src/audio.js';
 import { renderScriptHtml, stripScriptMarkup } from '../src/markup.js';
 
@@ -129,6 +131,46 @@ describe('audio.js: trimSilence, analyzePcm, compareMetrics', () => {
     );
     assert.equal(segs.length, 3);
     for (const s of segs) assert.ok(s.start_sec < s.end_sec);
+  });
+
+  it('buildSegmentsFromPauses is not thrown off by a long pause inside a later sentence', () => {
+    // Sentences are spoken at 0-4, 4.8-5.8 and 6.6-13; the last one has a long pause at 8.6-11.
+    const p = (startSec, endSec) => ({ startSec, endSec, durationSec: endSec - startSec });
+    const segs = buildSegmentsFromPauses(
+      ['a'.repeat(40), 'b'.repeat(10), 'c'.repeat(40)],
+      { durationSec: 13, trimStartSec: 0, trimEndSec: 13, pauses: [p(4, 4.8), p(5.8, 6.6), p(8.6, 11)] },
+    );
+    assert.deepEqual(segs.map((s) => [s.start_sec, s.end_sec]), [[0, 4.55], [4.25, 6.35], [6.05, 13]]);
+  });
+
+  it('buildSegmentsFromPauses falls back to text length when there are too few pauses', () => {
+    const segs = buildSegmentsFromPauses(['aaaa', 'bbbb', 'cccc'], { durationSec: 9, trimStartSec: 0, trimEndSec: 9, pauses: [] });
+    assert.equal(segs.length, 3);
+    for (const s of segs) assert.ok(s.start_sec < s.end_sec);
+  });
+
+  it('matchPairGains makes both sides equally loud without clipping', () => {
+    const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-3, `${a} vs ${b}`);
+    const level = (rms, peak) => ({ rms, peak });
+    let g = matchPairGains(level(0.1, 0.4), level(0.05, 0.2)); // mine quieter
+    near(g.model, 1); near(g.mine, 2);
+    g = matchPairGains(level(0.1, 0.4), level(0.2, 0.8)); // mine louder: turned down
+    near(g.model, 1); near(g.mine, 0.5);
+    g = matchPairGains(level(0.1, 0.4), level(0.01, 0.0445)); // mine limited: the reference comes down to meet it
+    near(g.mine, 8); near(0.1 * g.model, 0.01 * g.mine);
+    g = matchPairGains(level(0.1, 0.4), level(0.05, 0.89)); // a click limits the boost
+    near(g.mine, 1); near(0.1 * g.model, 0.05);
+    g = matchPairGains(level(0, 0), level(0, 0));
+    near(g.model, 1); near(g.mine, 1);
+  });
+
+  it('computeSpeechLevel ignores pauses inside the sentence', () => {
+    const sr = 16000;
+    const tone = makeTone(sr, 1, 0.2);
+    const gappy = concat(tone, new Float32Array(sr * 2), tone);
+    const a = computeSpeechLevel(tone, sr, 0, 1).rms;
+    const b = computeSpeechLevel(gappy, sr, 0, 4).rms;
+    assert.ok(Math.abs(a - b) < 0.005, `${a} vs ${b}`);
   });
 
   it('detects partial recording and computes volume similarity and wave slicing', () => {
