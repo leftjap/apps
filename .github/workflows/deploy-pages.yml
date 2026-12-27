@@ -31,7 +31,6 @@ jobs:
           cache-dependency-path: |
             gym/pnpm-lock.yaml
             today/pnpm-lock.yaml
-            cue/pnpm-lock.yaml
             best/pnpm-lock.yaml
 
       # 인증 게이트 (2026-07-11) — Supabase signOut() 의 기본 scope 는 global 이라
@@ -50,15 +49,6 @@ jobs:
           TZ: Asia/Seoul
         run: |
           cd today
-          pnpm install --frozen-lockfile
-          pnpm vitest run
-
-      # 회귀 게이트 확장 (2026-07-04, 데이터 정확성 사고 후속) — cue(어학 실학습 신호 게이트·화면시간 EXCLUDED_APPS).
-      - name: Test cue (vitest)
-        env:
-          TZ: Asia/Seoul
-        run: |
-          cd cue
           pnpm install --frozen-lockfile
           pnpm vitest run
 
@@ -94,18 +84,6 @@ jobs:
           pnpm build
           cp dist/index.html dist/404.html
 
-      - name: Build cue
-        continue-on-error: true
-        env:
-          GH_PAGES: '1'
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-        run: |
-          cd cue
-          pnpm install --frozen-lockfile
-          pnpm build
-          cp dist/index.html dist/404.html
-
       - name: Build best
         continue-on-error: true
         env:
@@ -117,14 +95,6 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
           cp dist/index.html dist/404.html
-
-      # 라이투미 (2026-11-11) — 의존성 없는 표정 판독 게임 시제품. 테스트가 통과해야 dist 를 만든다.
-      - name: Build lietome
-        continue-on-error: true
-        run: |
-          cd lietome
-          node --test test/*.test.js
-          node build.mjs
 
       # PA Voice Coach (2026-12-16) — 의존성 없는 음성 비교 연습 PWA. 테스트 + 기밀 유출 가드 통과 후 배포.
       - name: Build pa
@@ -139,9 +109,7 @@ jobs:
           mkdir -p _site
           [ -d gym/dist ] && cp -r gym/dist _site/gym || echo "::warning::gym build missing — skipping"
           [ -d today/dist ] && cp -r today/dist _site/today || echo "::warning::today build missing — skipping"
-          [ -d cue/dist ] && cp -r cue/dist _site/cue || echo "::warning::cue build missing — skipping"
           [ -d best/dist ] && cp -r best/dist _site/best || echo "::warning::best build missing — skipping"
-          [ -d lietome/dist ] && cp -r lietome/dist _site/lietome || echo "::warning::lietome build missing — skipping"
           [ -d pa/dist ] && cp -r pa/dist _site/pa || echo "::warning::pa build missing — skipping"
           # 빌드 없는 정적 안내 페이지 (2026-11-20). notes/<이름>/index.html → /apps/notes/<이름>/
           cp -r notes _site/notes
@@ -153,7 +121,6 @@ jobs:
           </head><body><h1>Apps</h1>
           <a href="gym/">💪 Gym</a>
           <a href="today/">📝 Today</a>
-          <a href="cue/">⚡ cue (런처)</a>
           <a href="best/">🔥 best (커뮤 인기글)</a>
           </body></html>
           HTML

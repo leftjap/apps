@@ -1,11 +1,21 @@
-# ~/apps — PWA 리빌드 허브
+# ~/apps — 앱 모노레포
 
-PWA 6앱 (Study/Gym/Today/Book/Pick/Cue) 단일 트리. 메타 (`CLAUDE.md`/`lessons/`/`scripts/`/`.claude/`) 와 코드·앱별 spec 모두 여기.
+운용·개발 중인 웹 PWA 및 iOS 앱 단일 트리. 메타 (`CLAUDE.md`/`lessons/`/`scripts/`/`.claude/`) 와 코드·앱별 spec 모두 여기.
 
 ## 앱 목록
 
 | 앱 | 경로 | 상태 | dev port | preview port |
 |---|---|---|---|---|
+| Gym | `~/apps/gym/` | iOS 네이티브(SwiftUI) + PWA 배포 중 | 5173 | 4173 |
+| Today | `~/apps/today/` | PWA 배포 중 | **5175** | **4175** |
+| Best | `~/apps/best/` | PWA 배포 중 (일일 수집) | - | - |
+| ReadingTime | `~/apps/readingtime/` | iOS 네이티브 + 알라딘 프록시 | - | - |
+| PA | `~/apps/pa/` | 방송문 낭독 AI 코칭 PWA 배포 중 | - | - |
+| Lucky | `~/apps/lucky/` | 개발 중 (로컬 웹앱, 미배포) | - | - |
+
+신규 Vite PWA 앱 추가 시 dev/preview port 는 위 목록과 충돌 없게 할당 (5173/5175 사용 중, 다음 5179/4179 ...).
+
+---|---|---|---|---|
 | Study | `~/apps/study/` | Wave 11.13 진행 중 | 5174 | 4174 |
 | Gym | `~/apps/gym/` | Wave 11.7 진행 중 | 5173 | 4173 |
 | Today | `~/apps/today/` | Wave 11.7.2 진행 중 | **5175** | **4175** |

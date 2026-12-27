@@ -1,12 +1,6 @@
-# 데이터 무결성 센티널 — cue 대시보드가 읽는 실데이터의 오염 재발 감지 (2026-07-04 신설).
-# 배경: 화면시간(잠금화면 계상)·어학(study_time 폭주) 오염이 수동 감사로만 잡히던 구조 →
-# 매일 아침 CI 가 네 게이트를 돌리고, FAIL 이면 워크플로 실패로 GitHub 알림 발송.
-#   ① audit-screentime  — 화면시간 충실성 + DB 위생(데니리스트 행 존재 시 FAIL)
-#   ② audit-faithfulness — 4활동 adapter vs raw 1:1 (어학 실학습 신호 게이트 정합)
-#   ③ audit-study-hygiene — study_daily_stats 팬텀·폭주·증거결핍 행 감지
-#   ④ aladin-proxy        — 알라딘 프록시 헬스: ItemSearch 가 20초 안에 200 + JSON(item 배열, 1건 이상)이 아니면 FAIL (2026-09-11 신설,
-#                            readingtime/README.md "알라딘 장애 대처" ③). 별도 잡이라 ①~③ 결과와 무관하게 돈다.
-#                            0건도 FAIL (2026-12-25): 있는 책을 찾는 검색이라 0건이면 고장이고, 앱 CI 의 실서버 테스트를 뺀 자리를 대신한다.
+# 데이터 무결성 센티널 — 매일 아침 CI 가 리딩타임 알라딘(→카카오) 도서검색 프록시 헬스를 점검.
+# aladin-proxy: ItemSearch 가 20초 안에 200 + JSON(item 배열, 1건 이상)이 아니면 FAIL (2026-09-11 신설,
+# readingtime/README.md "알라딘 장애 대처" ③). 0건도 FAIL (2026-12-25).
 name: Data integrity sentinel
 
 on:
@@ -18,36 +12,6 @@ permissions:
   contents: read
 
 jobs:
-  audit:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: cue/pnpm-lock.yaml
-
-      - name: Run audits
-        env:
-          TZ: Asia/Seoul # 일/주/월 경계 = 사용자(KST) 기준 — UTC 러너 오탐 방지
-          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          cd cue
-          pnpm install --frozen-lockfile
-          # user_id 는 repo 내 공용 소유자 UUID(today/src/services/profile.js 와 동일) — 시크릿 추가 불필요
-          export USER_ID_LEFTJAP="7bae5645-61c6-4476-9ff2-4c30a72812ff"
-          node scripts/audit-study-hygiene.mjs --self-test
-          node scripts/audit-study-hygiene.mjs
-          node scripts/audit-screentime.mjs
-          node scripts/audit-faithfulness.mjs
-
   # 알라딘 프록시(readingtime/supabase/functions/aladin) 헬스 게이트 — 리딩타임 책 검색 경로.
   # 2026-09-10 알라딘 자체 장애 때 세 앱 검색이 모두 죽었는데 앱에서만 알 수 있었다 → 아침에 CI 가 먼저 안다.
   # 알라딘 OpenAPI 는 2026-10-30 전면 종료 → 프록시는 카카오 책 검색만 쓰고 source:"kakao" 를 붙인다(정상).

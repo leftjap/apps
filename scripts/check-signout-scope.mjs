@@ -23,7 +23,6 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const AUTH_ADAPTERS = [
   'today/src/services/auth.js',
   'gym/src/services/auth.js',
-  'cue/src/services/auth.js',
   'best/src/web/auth.js',
 ]
 

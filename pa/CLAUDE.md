@@ -14,9 +14,9 @@
    - 주의: `test/ui.test.mjs`의 유출 가드는 `dist/index.html`에서 기술 문자열 6개만 검사하므로, 대본·실명·기관명·배점 유출 여부는 커밋 전 반드시 직접 육안·`git diff`로 검증한다.
    - Private Storage 버킷 `pa-coach`를 Public으로 변경하거나 장기 signed URL을 코드에 하드코딩하지 않는다.
 2. **동일 origin(`leftjap.github.io`) 세션 격리**
-   - `today`·`gym`·`cue`·`best`와 같은 `localStorage` 공간을 공유한다.
+   - `today`·`gym`·`best`와 같은 `localStorage` 공간을 공유한다.
    - `pa/` 안에서는 `supabase-js`를 임포트하지 않고, `localStorage.clear()`를 호출하지 않으며, 키는 반드시 `pa:` 접두사(`pa:token` 등)만 사용한다.
-   - 주의: 루트의 `node scripts/check-signout-scope.mjs`는 `today`·`gym`·`cue`·`best` 인증 파일 4개만 검사한다(`pa/` 미검사). `pa/`에서는 `test/ui.test.mjs`가 `supabase-js` 문자열과 `PA_STORAGE_KEYS` 접두사만 확인하며 `localStorage.clear()`는 자동 테스트가 잡지 못하므로 코드 리뷰로 반드시 직접 확인한다.
+   - 주의: 루트의 `node scripts/check-signout-scope.mjs`는 `today`·`gym`·`best` 인증 파일 3개만 검사한다(`pa/` 미검사). `pa/`에서는 `test/ui.test.mjs`가 `supabase-js` 문자열과 `PA_STORAGE_KEYS` 접두사만 확인하며 `localStorage.clear()`는 자동 테스트가 잡지 못하므로 코드 리뷰로 반드시 직접 확인한다.
 3. **Edge Function 배포 및 마이그레이션 함정**
    - `pa-coach`는 `auth.ts`에서 자체 HMAC 토큰 인증을 처리하므로 반드시 `--no-verify-jwt`로 배포해야 한다. Supabase MCP의 `deploy_edge_function`은 기본값이 `verify_jwt: true`여서 사용하면 앱 인증이 깨진다.
    - `.github/workflows/deploy-pa-coach.yml`은 현재 GitHub Secret `SUPABASE_ACCESS_TOKEN`이 비어 있어 **Deno 테스트만 실행하고 배포 단계는 `skipped`** 된다. 백엔드 수정 시 반드시 로컬 CLI로 직접 배포한다:
@@ -139,7 +139,7 @@ node --test test/*.test.mjs
 # 2. 백엔드 테스트 (전부 통과해야 함 — 현재 21/21)
 deno test --allow-env supabase/functions/pa-coach/index_test.ts
 
-# 3. 동일 origin 세션 격리 검사 (today/gym/cue/best 4개 검사; pa/는 위 ui.test.mjs + 수동 확인)
+# 3. 동일 origin 세션 격리 검사 (today/gym/best 3개 검사; pa/는 위 ui.test.mjs + 수동 확인)
 cd ~/apps
 node scripts/check-signout-scope.mjs
 ```
