@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>오늘의 럭키 | 열 가지 사주 기질로 읽는 오늘</title>
-  <meta name="description" content="로그인 없이 바로 보는 오늘의 사주 기질 흐름. 태어난 날로 정해지는 열 가지 기질이 오늘의 기운을 만나 어떻게 흐르는지 쉬운 자연 비유로 읽어 드립니다.">
+  <title>오늘의 럭키 | 오늘 대운이 든 사주</title>
+  <meta name="description" content="오늘 대운이 든 사주는 누구일까요? 생일 숫자만 넣으면 오늘의 운세와 10년 대운을 쉬운 비유로 읽어 드립니다. 로그인 없이 무료입니다.">
   <meta name="theme-color" content="#F4EFE6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23B83B2A' d='M1 1h22v22H1z'/%3E%3Cpath fill='none' stroke='%23FBF9F4' stroke-width='1.8' d='M6 5.5h6.5V9H6v3.5h7M17.5 4.5v9M14.5 8.8h3M6.5 16.5h11v4'/%3E%3C/svg%3E">
@@ -45,142 +45,231 @@
   <main id="main-content" class="page-main" tabindex="-1">
     <div id="shared-preview-slot" hidden></div>
 
-    <!-- 1. 오늘: 오늘의 기운 + 생일 입력(또는 내 요약) + 열 가지 기질 흐름 -->
+    <!-- 1. 오늘: 오늘 대운이 든 사주 + 내 사주로 들어가는 버튼(또는 내 요약) + 열 가지 기질 -->
     <section id="view-home" class="view" aria-labelledby="home-heading">
       <div class="home-top">
-        <div class="day-hero">
-          <div class="day-hero-head">
-            <p class="kicker" id="home-kicker">오늘의 기운</p>
+        <div class="hero">
+          <div class="hero-head">
+            <p class="badge" id="home-kicker">오늘 대운이 든 사주</p>
             <div class="date-switch" role="group" aria-label="날짜 이동">
               <button type="button" class="date-btn" id="btn-prev-day">전날</button>
               <button type="button" class="date-btn" id="btn-today">오늘</button>
               <button type="button" class="date-btn" id="btn-next-day">다음 날</button>
             </div>
           </div>
-          <h1 id="home-heading" class="day-title" tabindex="-1"></h1>
+          <div id="hero-star"></div>
           <div class="day-scene" id="day-scene" aria-hidden="true"></div>
-          <p class="day-weather" id="day-weather"></p>
+          <div id="hero-story"></div>
         </div>
 
         <div class="home-entry">
           <article id="my-summary" class="stub" hidden></article>
 
-          <article id="start-card" class="stub">
-            <h2 class="stub-title">나는 열 가지 중 어떤 기질일까</h2>
-            <form id="profile-form" class="form" novalidate>
-              <fieldset class="bare-fieldset">
-                <legend class="sr-only">내 생년월일</legend>
-                <div class="field">
-                  <label for="input-birth">생년월일 <span class="label-note" id="birth-hint">양력 기준</span></label>
-                  <div class="birth-row">
-                    <input id="input-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="birth-hint birth-error">
-                    <button type="submit" class="btn btn-primary">내 기질 보기</button>
-                  </div>
-                  <span id="birth-error" class="field-error" role="alert" hidden></span>
-                </div>
-              </fieldset>
-
-              <details class="optional">
-                <summary>태어난 시각과 이름도 넣기 <span class="label-note" id="time-hint">몰라도 괜찮아요</span></summary>
-                <fieldset class="bare-fieldset optional-grid">
-                  <legend class="sr-only">더 자세한 정보 (선택)</legend>
-                  <div class="field">
-                    <label for="input-name">별명 또는 이름</label>
-                    <input id="input-name" name="name" type="text" maxlength="20" placeholder="한글이면 소리 풀이도 나와요" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
-                  </div>
-                  <div class="field">
-                    <label for="input-time">태어난 시각</label>
-                    <input id="input-time" name="birthTime" type="time" aria-describedby="time-hint time-error">
-                    <span id="time-error" class="field-error" role="alert" hidden></span>
-                  </div>
-                  <div class="field">
-                    <label for="input-birth-city">태어난 곳</label>
-                    <select id="input-birth-city" name="birthCity"></select>
-                  </div>
-                  <div class="field">
-                    <label for="input-current-city">지금 사는 곳</label>
-                    <select id="input-current-city" name="currentCity"></select>
-                  </div>
-                </fieldset>
-              </details>
-              <p class="fine">로그인 없이 바로 나오고, 입력한 정보는 이 브라우저에만 저장됩니다.</p>
-            </form>
+          <article id="start-card" class="stub hook">
+            <p class="hook-line" id="hook-line"></p>
+            <button type="button" class="btn btn-seal btn-block" id="btn-start-intake">내 사주에도 대운이 들었나 보기</button>
+            <p class="fine">생일만 있으면 돼요. 로그인 없이 무료이고, 입력한 정보는 이 브라우저에만 저장됩니다.</p>
           </article>
         </div>
+
+        <div class="hero-person" id="hero-person"></div>
       </div>
 
-      <section class="board" aria-labelledby="board-title">
-        <div class="board-head">
-          <h2 id="board-title" class="section-title">열 가지 기질의 오늘</h2>
-          <p class="section-lede">사주에서는 태어난 날의 첫 글자를 타고난 기질로 봅니다. 그 열 가지가 오늘의 기운을 만난 모습입니다.</p>
-        </div>
-        <div id="stem-board"></div>
-
-        <div class="publish">
-          <p class="publish-title">오늘의 열 가지 기질, 통째로 가져가기</p>
-          <div class="btn-row">
-            <button type="button" class="btn btn-line" id="btn-copy-board"><span data-icon="copy"></span>텍스트 복사</button>
-            <button type="button" class="btn btn-line" id="btn-save-board"><span data-icon="save"></span>포스터 카드 보기·저장</button>
-          </div>
+      <section class="publish" aria-labelledby="publish-title">
+        <h2 class="publish-title" id="publish-title">오늘의 주인공, 친구에게도 알려 주기</h2>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="btn-save-spotlight"><span data-icon="save"></span>오늘 대운 포스터 저장</button>
+          <button type="button" class="btn btn-line" id="btn-save-board"><span data-icon="save"></span>10기질 포스터 저장</button>
+          <button type="button" class="btn btn-line" id="btn-copy-board"><span data-icon="copy"></span>텍스트 복사</button>
         </div>
       </section>
+
+      <details class="board fold" id="board-fold">
+        <summary>
+          <h2 id="board-title" class="section-title">열 가지 기질의 오늘</h2>
+          <span class="fold-note" id="board-count"></span>
+        </summary>
+        <p class="section-lede">사주에서는 태어난 날의 첫 글자를 타고난 기질로 봅니다. 그 열 가지가 오늘의 기운을 만난 모습입니다.</p>
+        <div id="stem-board"></div>
+      </details>
     </section>
 
-    <!-- 2. 내 사주: 오늘의 운세 영수증 + 분야별 4탭 + 타고난 사주 -->
+    <!-- 2. 내 사주 입력: 한 번에 하나씩 묻는 다섯 단계 -->
+    <section id="view-intake" class="view intake" aria-labelledby="intake-heading" hidden>
+      <h1 id="intake-heading" class="sr-only" tabindex="-1">내 사주 여덟 칸 채우기</h1>
+      <div class="intake-top">
+        <div class="intake-progress">
+          <button type="button" class="text-btn back-btn" id="btn-intake-back"><span data-icon="back"></span>이전</button>
+          <ol class="steps" aria-label="입력 단계">
+            <li aria-current="step"><span class="sr-only">1단계 생년월일</span></li>
+            <li><span class="sr-only">2단계 성별</span></li>
+            <li><span class="sr-only">3단계 태어난 시각</span></li>
+            <li><span class="sr-only">4단계 관심사</span></li>
+            <li><span class="sr-only">5단계 이름</span></li>
+          </ol>
+          <span class="mono step-count" id="intake-count">1 / 5</span>
+        </div>
+        <div class="slots" id="intake-slots" role="img" aria-label="사주 여덟 칸이 비어 있어요"></div>
+        <p class="slots-note" id="intake-slots-note" aria-live="polite"></p>
+      </div>
+
+      <form id="intake-form" class="form" novalidate>
+        <div class="step" data-step="1">
+          <h2 class="step-title" id="step-title-1" tabindex="-1">언제 태어났어요?</h2>
+          <div class="birth-field" id="intake-birth-field">
+            <fieldset class="seg-set">
+              <legend class="sr-only">생년월일 기준 달력</legend>
+              <div class="seg">
+                <label><input type="radio" name="intake-calendar" value="solar" checked><span>양력</span></label>
+                <label><input type="radio" name="intake-calendar" value="lunar"><span>음력</span></label>
+              </div>
+            </fieldset>
+            <div class="field">
+              <label for="intake-birth">생년월일</label>
+              <span class="hint" id="intake-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+              <input id="intake-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="bday" enterkeyhint="next" maxlength="14" required aria-describedby="intake-birth-hint intake-birth-preview">
+              <span id="intake-birth-error" class="field-error" role="alert" hidden></span>
+              <span id="intake-birth-preview" class="live-preview" aria-live="polite"></span>
+            </div>
+            <fieldset class="seg-set leap" id="intake-leap" hidden>
+              <legend id="intake-leap-legend">윤달에 태어났나요?</legend>
+              <div class="seg">
+                <label><input type="radio" name="intake-leap" value="no" checked><span>평달</span></label>
+                <label><input type="radio" name="intake-leap" value="yes"><span>윤달</span></label>
+              </div>
+            </fieldset>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+        </div>
+
+        <div class="step" data-step="2" hidden>
+          <h2 class="step-title" id="step-title-2" tabindex="-1">성별을 골라 주세요</h2>
+          <p class="section-lede">10년마다 바뀌는 큰 운이 앞으로 흐르는지 거꾸로 흐르는지는 태어난 해와 성별로 정해져요.</p>
+          <fieldset class="bare-fieldset">
+            <legend class="sr-only">성별</legend>
+            <div class="choice-grid is-two">
+              <label class="choice"><input type="radio" name="intake-gender" value="M" required><span>남성</span></label>
+              <label class="choice"><input type="radio" name="intake-gender" value="F" required><span>여성</span></label>
+            </div>
+          </fieldset>
+          <span id="intake-gender-error" class="field-error" role="alert" hidden></span>
+          <p class="reward" id="intake-gender-reward" aria-live="polite"></p>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+        </div>
+
+        <div class="step" data-step="3" hidden>
+          <h2 class="step-title" id="step-title-3" tabindex="-1">몇 시에 태어났어요?</h2>
+          <p class="section-lede">마지막 두 칸은 태어난 시각으로 채워요. 몰라도 볼 수 있어요.</p>
+          <div class="time-field">
+            <div class="field">
+              <label for="intake-time">시각을 안다면 숫자로</label>
+              <span class="hint" id="intake-time-hint">24시간으로. 예: 1430은 오후 2시 30분</span>
+              <input id="intake-time" class="digits" name="birthTime" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="8" aria-describedby="intake-time-hint intake-time-preview">
+              <span id="intake-time-error" class="field-error" role="alert" hidden></span>
+            </div>
+            <fieldset class="shijin">
+              <legend>대충 안다면 골라 주세요</legend>
+              <div class="shijin-grid" id="intake-shijin"></div>
+              <label class="choice is-row"><input type="radio" name="intake-slot" value="unknown"><span>잘 몰라요 <small>시각 없이 보기</small></span></label>
+            </fieldset>
+            <span id="intake-time-preview" class="live-preview" aria-live="polite"></span>
+          </div>
+          <div class="ask-mom">
+            <p>기억이 안 나면 아는 사람에게 물어보세요.</p>
+            <button type="button" class="btn btn-line" data-ask-mom><span data-icon="ask"></span>엄마에게 물어보기</button>
+          </div>
+          <div class="field">
+            <label for="intake-birth-city">태어난 곳</label>
+            <span class="hint" id="intake-city-hint">같은 시각에 태어나도 서울과 부산은 해 뜨는 시각이 달라요.</span>
+            <select id="intake-birth-city" name="birthCity" aria-describedby="intake-city-hint"></select>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+        </div>
+
+        <div class="step" data-step="4" hidden>
+          <h2 class="step-title" id="step-title-4" tabindex="-1">요즘 제일 궁금한 건요?</h2>
+          <p class="section-lede">고른 주제를 결과 맨 앞에서 내 상황에 맞춰 풀어 드려요.</p>
+          <div id="intake-focus"></div>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+          <button type="button" class="text-btn skip-btn" data-skip>건너뛰기</button>
+        </div>
+
+        <div class="step" data-step="5" hidden>
+          <h2 class="step-title" id="step-title-5" tabindex="-1">뭐라고 불러 드릴까요?</h2>
+          <div class="field">
+            <label for="intake-name">이름 또는 별명</label>
+            <span class="hint" id="intake-name-hint">한글이면 이름의 첫소리도 풀어 드려요.</span>
+            <input id="intake-name" name="name" type="text" maxlength="20" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" aria-describedby="intake-name-hint intake-name-preview">
+            <span id="intake-name-preview" class="live-preview" aria-live="polite"></span>
+          </div>
+          <button type="submit" class="btn btn-seal btn-block" id="btn-intake-finish">내 사주 결과 보기</button>
+          <button type="button" class="text-btn skip-btn" data-skip>이름 없이 보기</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 3. 내 사주: 오늘의 답 + 영수증 + 관심사 + 10년 대운 + 타고난 사주 -->
     <section id="view-me" class="view" aria-labelledby="me-heading" hidden>
-      <h1 id="me-heading" class="sr-only" tabindex="-1">오늘의 운세 영수증</h1>
+      <h1 id="me-heading" class="sr-only" tabindex="-1">내 사주 결과</h1>
 
       <div id="me-empty-state" class="stub empty" hidden>
         <h2 class="stub-title">아직 생년월일이 없어요</h2>
-        <p>생년월일 한 칸만 넣으면 타고난 기질과 오늘의 운세 영수증이 바로 나옵니다.</p>
-        <button type="button" class="btn btn-primary" id="btn-go-input">생년월일 넣으러 가기</button>
+        <p>생일부터 차례로 다섯 가지만 답하면 오늘의 운세와 10년 대운이 바로 나옵니다.</p>
+        <button type="button" class="btn btn-seal" id="btn-go-input">내 사주 여덟 칸 채우기</button>
       </div>
 
-      <div id="me-content" class="me-grid" hidden>
-        <div class="me-receipt">
-          <article class="ticket" id="my-receipt-card" aria-label="오늘의 운세 영수증"></article>
+      <div id="me-content" hidden>
+        <section class="answer" id="my-answer" aria-labelledby="answer-title"></section>
 
-          <div class="share-box">
-            <div class="btn-row">
-              <button type="button" class="btn btn-primary" id="btn-save-my-card"><span data-icon="save"></span>카드 이미지 저장</button>
-              <button type="button" class="btn btn-line" id="btn-copy-my-text"><span data-icon="copy"></span>텍스트 복사</button>
-              <button type="button" class="btn btn-line" id="btn-copy-my-link"><span data-icon="link"></span>링크 복사</button>
+        <div class="me-grid">
+          <div class="me-receipt">
+            <article class="ticket" id="my-receipt-card" aria-label="오늘의 운세 영수증"></article>
+
+            <div class="share-box">
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="btn-save-my-card"><span data-icon="save"></span>카드 이미지 저장</button>
+                <button type="button" class="btn btn-line" id="btn-copy-my-text"><span data-icon="copy"></span>텍스트 복사</button>
+                <button type="button" class="btn btn-line" id="btn-copy-my-link"><span data-icon="link"></span>링크 복사</button>
+              </div>
+              <div class="share-foot">
+                <label class="check"><input type="checkbox" id="chk-share-nickname" name="shareNickname"><span>공유할 때 내 별명 넣기</span></label>
+                <button type="button" class="text-btn" id="btn-open-profile-edit">정보 수정</button>
+              </div>
             </div>
-            <div class="share-foot">
-              <label class="check"><input type="checkbox" id="chk-share-nickname" name="shareNickname"><span>공유할 때 내 별명 넣기</span></label>
-              <button type="button" class="text-btn" id="btn-open-profile-edit">정보 수정</button>
-            </div>
+
+            <section class="block focus-card" id="my-focus" aria-labelledby="focus-title"></section>
+
+            <section class="block" aria-labelledby="domain-title">
+              <h2 class="section-title" id="domain-title">분야별 오늘</h2>
+              <div class="tablist" role="tablist" aria-labelledby="domain-title" id="domain-tablist">
+                <button type="button" role="tab" id="tab-love" aria-controls="panel-love" aria-selected="true" tabindex="0" data-domain="love">연애</button>
+                <button type="button" role="tab" id="tab-money" aria-controls="panel-money" aria-selected="false" tabindex="-1" data-domain="money">돈</button>
+                <button type="button" role="tab" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" data-domain="work">일</button>
+                <button type="button" role="tab" id="tab-condition" aria-controls="panel-condition" aria-selected="false" tabindex="-1" data-domain="condition">컨디션</button>
+              </div>
+              <div id="domain-panels">
+                <div role="tabpanel" id="panel-love" aria-labelledby="tab-love" data-panel="love" tabindex="0"><div class="tab-inner" id="panel-inner-love"></div></div>
+                <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" data-panel="money" hidden="until-found"><div class="tab-inner" id="panel-inner-money"></div></div>
+                <div role="tabpanel" id="panel-work" aria-labelledby="tab-work" data-panel="work" hidden="until-found"><div class="tab-inner" id="panel-inner-work"></div></div>
+                <div role="tabpanel" id="panel-condition" aria-labelledby="tab-condition" data-panel="condition" hidden="until-found"><div class="tab-inner" id="panel-inner-condition"></div></div>
+              </div>
+            </section>
           </div>
 
-          <section class="block" aria-labelledby="domain-title">
-            <h2 class="section-title" id="domain-title">분야별 오늘</h2>
-            <div class="tablist" role="tablist" aria-labelledby="domain-title" id="domain-tablist">
-              <button type="button" role="tab" id="tab-love" aria-controls="panel-love" aria-selected="true" tabindex="0" data-domain="love">연애</button>
-              <button type="button" role="tab" id="tab-money" aria-controls="panel-money" aria-selected="false" tabindex="-1" data-domain="money">돈</button>
-              <button type="button" role="tab" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" data-domain="work">일</button>
-              <button type="button" role="tab" id="tab-condition" aria-controls="panel-condition" aria-selected="false" tabindex="-1" data-domain="condition">컨디션</button>
-            </div>
-            <div id="domain-panels">
-              <div role="tabpanel" id="panel-love" aria-labelledby="tab-love" data-panel="love" tabindex="0"><div class="tab-inner" id="panel-inner-love"></div></div>
-              <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" data-panel="money" hidden="until-found"><div class="tab-inner" id="panel-inner-money"></div></div>
-              <div role="tabpanel" id="panel-work" aria-labelledby="tab-work" data-panel="work" hidden="until-found"><div class="tab-inner" id="panel-inner-work"></div></div>
-              <div role="tabpanel" id="panel-condition" aria-labelledby="tab-condition" data-panel="condition" hidden="until-found"><div class="tab-inner" id="panel-inner-condition"></div></div>
-            </div>
-          </section>
-        </div>
+          <div class="me-detail">
+            <section class="block" id="my-daewun" aria-labelledby="daewun-title"></section>
+            <section class="block" id="my-character" aria-labelledby="character-title"></section>
 
-        <div class="me-detail">
-          <section class="block" id="my-character" aria-labelledby="character-title"></section>
-
-          <aside class="block cross-link">
-            <p>친구나 연인의 생일을 넣으면 오늘 둘이 어떤 사이인지 볼 수 있어요.</p>
-            <button type="button" class="btn btn-line" data-view="compat">둘의 합 보기<span data-icon="arrow"></span></button>
-          </aside>
+            <aside class="block cross-link">
+              <p>친구나 연인의 생일을 넣으면 오늘 둘이 어떤 사이인지 볼 수 있어요.</p>
+              <button type="button" class="btn btn-line" data-view="compat">둘의 합 보기<span data-icon="arrow"></span></button>
+            </aside>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 3. 오늘 둘의 합 -->
+    <!-- 4. 오늘 둘의 합 -->
     <section id="view-compat" class="view" aria-labelledby="compat-heading" hidden>
       <div class="compat-grid">
         <div class="compat-entry">
@@ -190,27 +279,63 @@
           <form id="compat-form" class="form" novalidate aria-labelledby="compat-heading">
             <fieldset class="person">
               <legend>첫 번째 사람</legend>
-              <div class="field">
-                <label for="compat-birth-a">생년월일</label>
-                <input id="compat-birth-a" name="birthA" type="date" min="1900-01-01" required aria-describedby="compat-error-a">
+              <div class="birth-field" id="compat-a-birth-field">
+                <fieldset class="seg-set">
+                  <legend class="sr-only">생년월일 기준 달력</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-a-calendar" value="solar" checked><span>양력</span></label>
+                    <label><input type="radio" name="compat-a-calendar" value="lunar"><span>음력</span></label>
+                  </div>
+                </fieldset>
+                <div class="field">
+                  <label for="compat-a-birth">생년월일</label>
+                  <span class="hint" id="compat-a-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+                  <input id="compat-a-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="14" required aria-describedby="compat-a-birth-hint compat-a-birth-preview">
+                  <span id="compat-a-birth-error" class="field-error" role="alert" hidden></span>
+                  <span id="compat-a-birth-preview" class="live-preview" aria-live="polite"></span>
+                </div>
+                <fieldset class="seg-set leap" id="compat-a-leap" hidden>
+                  <legend id="compat-a-leap-legend">윤달에 태어났나요?</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-a-leap" value="no" checked><span>평달</span></label>
+                    <label><input type="radio" name="compat-a-leap" value="yes"><span>윤달</span></label>
+                  </div>
+                </fieldset>
               </div>
               <div class="field">
                 <label for="compat-name-a">별명 <span class="label-note">선택</span></label>
-                <input id="compat-name-a" name="nameA" type="text" maxlength="16" placeholder="나" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+                <input id="compat-name-a" name="name-a" type="text" maxlength="16" placeholder="나" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
               </div>
-              <span id="compat-error-a" class="field-error" role="alert" hidden></span>
             </fieldset>
             <fieldset class="person">
               <legend>두 번째 사람</legend>
-              <div class="field">
-                <label for="compat-birth-b">생년월일</label>
-                <input id="compat-birth-b" name="birthB" type="date" min="1900-01-01" required aria-describedby="compat-error-b">
+              <div class="birth-field" id="compat-b-birth-field">
+                <fieldset class="seg-set">
+                  <legend class="sr-only">생년월일 기준 달력</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-b-calendar" value="solar" checked><span>양력</span></label>
+                    <label><input type="radio" name="compat-b-calendar" value="lunar"><span>음력</span></label>
+                  </div>
+                </fieldset>
+                <div class="field">
+                  <label for="compat-b-birth">생년월일</label>
+                  <span class="hint" id="compat-b-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+                  <input id="compat-b-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="14" required aria-describedby="compat-b-birth-hint compat-b-birth-preview">
+                  <span id="compat-b-birth-error" class="field-error" role="alert" hidden></span>
+                  <span id="compat-b-birth-preview" class="live-preview" aria-live="polite"></span>
+                </div>
+                <fieldset class="seg-set leap" id="compat-b-leap" hidden>
+                  <legend id="compat-b-leap-legend">윤달에 태어났나요?</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-b-leap" value="no" checked><span>평달</span></label>
+                    <label><input type="radio" name="compat-b-leap" value="yes"><span>윤달</span></label>
+                  </div>
+                </fieldset>
               </div>
               <div class="field">
                 <label for="compat-name-b">별명 <span class="label-note">선택</span></label>
-                <input id="compat-name-b" name="nameB" type="text" maxlength="16" placeholder="상대" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                <input id="compat-name-b" name="name-b" type="text" maxlength="16" placeholder="상대" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
               </div>
-              <span id="compat-error-b" class="field-error" role="alert" hidden></span>
             </fieldset>
             <button type="submit" class="btn btn-primary btn-block">둘의 합 보기</button>
           </form>
@@ -245,7 +370,7 @@
     <div class="sheet-inner">
       <form method="dialog" class="sheet-close"><button type="submit" value="close" class="icon-btn" aria-label="닫기"><span data-icon="cross"></span></button></form>
       <div id="stem-dialog-body"></div>
-      <button type="button" class="btn btn-primary btn-block" id="btn-stem-to-me">내 생일로 내 기질 찾기</button>
+      <button type="button" class="btn btn-primary btn-block" id="btn-stem-to-me">내 사주에도 대운이 들었나 보기</button>
     </div>
   </dialog>
 
@@ -255,22 +380,54 @@
       <form method="dialog" class="sheet-close"><button type="submit" value="close" class="icon-btn" aria-label="닫기"><span data-icon="cross"></span></button></form>
       <h2 id="profile-dialog-title" class="sheet-title">내 정보 수정</h2>
       <form id="edit-profile-form" class="form" novalidate>
-        <fieldset class="bare-fieldset optional-grid">
-          <legend class="sr-only">내 정보</legend>
-          <div class="field field-wide">
-            <label for="edit-birth">생년월일 <span class="label-note">양력 기준</span></label>
-            <input id="edit-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="edit-error">
-            <span id="edit-error" class="field-error" role="alert" hidden></span>
-          </div>
+        <div class="birth-field" id="edit-birth-field">
+          <fieldset class="seg-set">
+            <legend class="sr-only">생년월일 기준 달력</legend>
+            <div class="seg">
+              <label><input type="radio" name="edit-calendar" value="solar" checked><span>양력</span></label>
+              <label><input type="radio" name="edit-calendar" value="lunar"><span>음력</span></label>
+            </div>
+          </fieldset>
           <div class="field">
-            <label for="edit-name">별명 또는 이름</label>
-            <input id="edit-name" name="name" type="text" maxlength="20" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+            <label for="edit-birth">생년월일</label>
+            <span class="hint" id="edit-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+            <input id="edit-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="bday" enterkeyhint="done" maxlength="14" required aria-describedby="edit-birth-hint edit-birth-preview">
+            <span id="edit-birth-error" class="field-error" role="alert" hidden></span>
+            <span id="edit-birth-preview" class="live-preview" aria-live="polite"></span>
           </div>
-          <div class="field">
-            <label for="edit-time">태어난 시각</label>
-            <input id="edit-time" name="birthTime" type="time" aria-describedby="edit-time-error">
-            <span id="edit-time-error" class="field-error" role="alert" hidden></span>
+          <fieldset class="seg-set leap" id="edit-leap" hidden>
+            <legend id="edit-leap-legend">윤달에 태어났나요?</legend>
+            <div class="seg">
+              <label><input type="radio" name="edit-leap" value="no" checked><span>평달</span></label>
+              <label><input type="radio" name="edit-leap" value="yes"><span>윤달</span></label>
+            </div>
+          </fieldset>
+        </div>
+        <fieldset class="bare-fieldset">
+          <legend>성별 <span class="label-note">10년 대운 계산에 써요</span></legend>
+          <div class="choice-grid is-two">
+            <label class="choice"><input type="radio" name="edit-gender" value="M"><span>남성</span></label>
+            <label class="choice"><input type="radio" name="edit-gender" value="F"><span>여성</span></label>
           </div>
+        </fieldset>
+        <fieldset class="bare-fieldset edit-group">
+          <legend>태어난 시각</legend>
+          <div class="time-field">
+            <div class="field">
+              <label for="edit-time">시각을 안다면 숫자로</label>
+              <span class="hint" id="edit-time-hint">24시간으로. 예: 1430은 오후 2시 30분</span>
+              <input id="edit-time" class="digits" name="birthTime" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="8" aria-describedby="edit-time-hint edit-time-preview">
+              <span id="edit-time-error" class="field-error" role="alert" hidden></span>
+            </div>
+            <fieldset class="shijin">
+              <legend>대충 안다면 골라 주세요</legend>
+              <div class="shijin-grid" id="edit-shijin"></div>
+              <label class="choice is-row"><input type="radio" name="edit-slot" value="unknown"><span>잘 몰라요 <small>시각 없이 보기</small></span></label>
+            </fieldset>
+            <span id="edit-time-preview" class="live-preview" aria-live="polite"></span>
+          </div>
+        </fieldset>
+        <div class="optional-grid">
           <div class="field">
             <label for="edit-birth-city">태어난 곳</label>
             <select id="edit-birth-city" name="birthCity"></select>
@@ -279,7 +436,12 @@
             <label for="edit-current-city">지금 사는 곳</label>
             <select id="edit-current-city" name="currentCity"></select>
           </div>
-        </fieldset>
+        </div>
+        <div id="edit-focus"></div>
+        <div class="field">
+          <label for="edit-name">이름 또는 별명</label>
+          <input id="edit-name" name="name" type="text" maxlength="20" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
         <div class="btn-row">
           <button type="submit" class="btn btn-primary">저장하고 다시 보기</button>
           <button type="button" class="btn btn-line" id="btn-reset-profile">저장 지우기</button>

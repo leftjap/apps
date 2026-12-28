@@ -1,4 +1,4 @@
-// 공유용 포스터 PNG(1080×1350, 4:5) 3종과 개인정보(생년월일·이름) 없는 공유 링크·텍스트 생성기
+// 공유용 포스터 PNG(1080×1350, 4:5) 4종과 개인정보(생년월일·이름) 없는 공유 링크·텍스트 생성기
 
 import { FLOW_SYMBOLS, SEAL_GLYPH, STEM_SYMBOLS } from './symbols.js';
 
@@ -223,7 +223,40 @@ export async function ensureCardFonts(sample) {
   await Promise.race([Promise.allSettled(jobs), new Promise((resolve) => setTimeout(resolve, 2500))]);
 }
 
-/* ---------- 1. 내 오늘의 운세 카드 ---------- */
+/* ---------- 1. 오늘 대운이 든 사주 포스터 ---------- */
+
+export function renderSpotlightPosterCanvas(spotlight) {
+  const { canvas, ctx } = sheet();
+  const { stem } = spotlight;
+  masthead(ctx, spotlight.dateStr, spotlight.weather);
+
+  // 주인공: 오행 색으로 채운 판 위에 이름과 심볼
+  const top = 214;
+  const height = 424;
+  const left = EDGE + 40;
+  ctx.fillStyle = C[stem.element];
+  ctx.fillRect(EDGE, top, INNER, height);
+  symbol(ctx, STEM_SYMBOLS[stem.stemIdx], 48, CARD_W - EDGE - 40 - 316, top + 42, 316, C.leaf, 6);
+  ctx.fillStyle = C.leaf;
+  ctx.fillRect(left, top + 40, 330, 62);
+  text(ctx, '오늘 대운이 든 사주', left + 165, top + 82, { size: 32, weight: 700, color: C.ink, align: 'center', max: 300 });
+  if (spotlight.hasGuiin) text(ctx, '귀인 오는 날', left, top + 150, { size: 30, weight: 700, color: C.leaf });
+  text(ctx, stem.name, left - 4, top + 316, { size: 156, family: DISPLAY, weight: 700, tracking: -0.07, color: C.leaf, max: 500 });
+  text(ctx, `${stem.hanja} · ${stem.plainElement} 기질`, left, top + 378, { size: 34, family: `${HANJA.split(',')[0]}, ${SANS}`, weight: 500, color: C.leaf });
+
+  bigQuote(ctx, spotlight.headline, { x: EDGE, top: 656, height: 190, width: INNER, max: 78, min: 50, lines: 2 });
+  paragraph(ctx, `${spotlight.story} ${spotlight.help}`, EDGE, 896, { size: 33, width: INNER, lines: 4, leading: 1.5 });
+
+  // 궁금증을 남기는 마지막 줄
+  ctx.fillStyle = C.seal;
+  ctx.fillRect(EDGE, 1084, INNER, 112);
+  text(ctx, spotlight.hook, CARD_W / 2, 1156, { size: 44, family: DISPLAY, weight: 700, tracking: -0.04, color: C.leaf, align: 'center', max: INNER - 60 });
+
+  footer(ctx, '여기서 대운은 하루짜리 큰 운이에요', spotlight.todayPillar.hanja);
+  return canvas;
+}
+
+/* ---------- 2. 내 오늘의 운세 카드 ---------- */
 
 export function renderPersonalCardCanvas(fortune, { includeNickname = false } = {}) {
   const { canvas, ctx } = sheet();
@@ -288,7 +321,7 @@ export function renderPersonalCardCanvas(fortune, { includeNickname = false } = 
   return canvas;
 }
 
-/* ---------- 2. 오늘의 10기질 포스터 ---------- */
+/* ---------- 3. 오늘의 10기질 포스터 ---------- */
 
 export function renderStemBoardCanvas(board) {
   const { canvas, ctx } = sheet();
@@ -325,7 +358,7 @@ export function renderStemBoardCanvas(board) {
   return canvas;
 }
 
-/* ---------- 3. 오늘 둘의 합 카드 ---------- */
+/* ---------- 4. 오늘 둘의 합 카드 ---------- */
 
 export function renderCompatCardCanvas(compat, { includeNickname = false } = {}) {
   const { canvas, ctx } = sheet();
@@ -383,7 +416,23 @@ export function buildSafeShareUrl({ pillarIdx = null, dateStr = '', baseHref }) 
 
 const withLink = (lines, label, url) => (url && /^https?:/i.test(url) ? [...lines, '', `${label} ${url}`] : lines);
 
-// SNS(X·스레드)용 오늘의 10기질 텍스트
+// SNS 용 기본 텍스트: 오늘 대운이 든 사주 + 열 가지 기질의 흐름 요약
+export function buildSpotlightShareText(spotlight, board = null, shareUrl = '') {
+  const { stem } = spotlight;
+  const lines = [
+    `${spotlight.dateStr.replaceAll('-', '.')} 오늘 대운이 든 사주: ${stem.name}(${stem.stem})`,
+    spotlight.headline,
+    '',
+    `${spotlight.story} ${spotlight.help}`,
+    '',
+    `이런 사람이에요: ${spotlight.person}`,
+  ];
+  if (board) lines.push('', ...board.groups.map((g) => `${g.label}: ${g.items.map((s) => s.name).join(', ')}`));
+  lines.push('', spotlight.hook);
+  return withLink(lines, '내 사주에도 대운이 들었나 보기:', shareUrl).join('\n');
+}
+
+// 오늘의 10기질 전체 텍스트
 export function buildBoardShareText(board, shareUrl = '') {
   const lines = [`${board.dateStr.replaceAll('-', '.')} 오늘은 ${board.weather.title}`, board.weather.description];
   for (const g of board.groups) {

@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   getDailyStemFlow,
   getDayWeather,
+  getNextSpotlightDate,
   getPersonalFortune,
   getPillarDailyCard,
   getStemFlow,
   getTodayCompatibility,
+  getTodayDaewunSpotlight,
 } from '../src/fortune.js';
 import {
   balanceKoreanLines,
@@ -14,10 +16,11 @@ import {
   buildCompatShareText,
   buildMyShareText,
   buildSafeShareUrl,
+  buildSpotlightShareText,
   wrapKoreanLines,
 } from '../src/card.js';
 import * as content from '../src/content.js';
-import { TEN_STEM_NATURES, formatPillar, getPairBranchCompat } from '../src/saju.js';
+import { TEN_STEM_NATURES, formatPillar, getPairBranchCompat, shiftDateStr } from '../src/saju.js';
 import { STEM_SYMBOLS, getScenePrims } from '../src/symbols.js';
 
 const { DAILY_QUOTES, PILLAR_PROFILES, STEM_SCENES } = content;
@@ -41,8 +44,12 @@ test('콘텐츠 완비: 60일주 캐릭터, 10×10 자연 비유, 흐름별 문�
   assert.ok(STEM_SCENES.flat().every((s) => s.endsWith('날')), "'이라'가 이어 붙도록 '날'로 끝나야 한다");
   for (const flow of ['rise', 'steady', 'rest']) assert.equal(new Set(DAILY_QUOTES[flow]).size, 20);
   assert.equal(new Set(STEM_SYMBOLS).size, 10);
-  const { GROUND_LINES, ...copy } = content; // GROUND_LINES 의 {X} 는 60일진 검사에서 채워진 문장으로 확인한다
+  // {X} 자리가 있는 두 템플릿은 빼고 검사한다. 채워진 문장은 60일진 검사와 10년 대운 검사가 확인한다
+  const { GROUND_LINES, DAEWUN_GROUND, ...copy } = content;
   assert.equal(GROUND_LINES.flat().length, 25);
+  assert.equal(DAEWUN_GROUND.length, 5);
+  assert.ok(DAEWUN_GROUND.every((s) => s.split('{X}').length === 2));
+  assertClean(DAEWUN_GROUND.map((s) => s.replace('{X}', '언 흙')), 'DAEWUN_GROUND');
   assertClean(copy, 'content.js');
   assert.ok(!('ZODIAC_DAILY_LINES' in content));
 });
@@ -199,4 +206,115 @@ test('무작위 생년월일 1,000명 스트레스 테스트 (예외 0건, 조�
     assert.ok(saju.dayPillar.idx === f.daily.pillarIdx);
   }
   assert.ok(seen.size >= 55, `60유형 분포 부족: ${seen.size}`);
+});
+
+/* ---------- 오늘 대운이 든 사주 ---------- */
+
+const D = '2026-12-28';
+
+test('오늘 대운: 60일진 동안 10기질이 모두 4~7번 나오고, 항상 힘 받는 날(rise) 기질 가운데서 뽑힘', () => {
+  const count = new Array(10).fill(0);
+  for (let d = 0; d < 60; d++) {
+    const dateStr = shiftDateStr(D, d);
+    const s = getTodayDaewunSpotlight(dateStr);
+    const rise = getDailyStemFlow(dateStr).groups[0];
+    count[s.stem.stemIdx] += 1;
+    assert.equal(rise.flow, 'rise');
+    assert.ok(rise.items.some((x) => x.stemIdx === s.stem.stemIdx), dateStr);
+    assert.equal(s.representative.pillar.stemIdx, s.stem.stemIdx, '대표 일주도 같은 기질이다');
+    assert.ok(s.person && s.help && s.headline.endsWith('날'));
+    assertClean([s.headline, s.story, s.help, s.person, s.hook], dateStr);
+    assert.equal(getTodayDaewunSpotlight(shiftDateStr(dateStr, 60)).stem.stemIdx, s.stem.stemIdx, '60일마다 되풀이된다');
+  }
+  assert.ok(count.every((n) => n >= 4 && n <= 7), count.join(','));
+});
+
+test('오늘 대운: 2026-12-28(병자일)은 정원 흙, 대표 일주는 기축, 귀인 오는 날', () => {
+  const s = getTodayDaewunSpotlight(D);
+  assert.equal(s.todayPillar.name, '병자');
+  assert.equal(s.stem.name, '정원 흙');
+  assert.equal(s.representative.pillar.name, '기축');
+  assert.equal(s.representative.branchRel.type, 'yukhap');
+  assert.equal(s.hasGuiin, true);
+  assert.equal(s.hook, '열 명 중 한 명이 정원 흙이에요. 혹시 나도?');
+});
+
+test('내 차례: 오늘을 빼고 60일 안에서 가장 가까운 날을 알려 줌', () => {
+  for (const from of [D, '2027-02-03', '2028-02-28']) {
+    for (let stem = 0; stem < 10; stem++) {
+      const next = getNextSpotlightDate(stem, from);
+      assert.ok(next.daysLeft >= 1 && next.daysLeft <= 60);
+      assert.equal(next.dateStr, shiftDateStr(from, next.daysLeft));
+      for (let d = 1; d <= next.daysLeft; d++) {
+        assert.equal(getTodayDaewunSpotlight(shiftDateStr(from, d)).stem.stemIdx === stem, d === next.daysLeft);
+      }
+    }
+  }
+  assert.deepEqual(getNextSpotlightDate(5, D), { dateStr: '2027-01-08', daysLeft: 11 }, '오늘의 주인공도 다음 차례를 안내한다');
+
+  const star = getPersonalFortune({ dateStr: '1990-03-05' }, D); // 기사일
+  assert.deepEqual([star.isSpotlight, star.nextSpotlight.dateStr], [true, '2027-01-08']);
+  const other = getPersonalFortune({ dateStr: '1976-05-12' }, D); // 갑자일
+  assert.deepEqual([other.isSpotlight, other.nextSpotlight.dateStr], [false, '2027-01-04']);
+});
+
+/* ---------- 관심사와 10년 대운 ---------- */
+
+test('관심사 풀이: 주제와 상황마다 문구가 다르고, 흐름은 분야별 흐름과 같음', () => {
+  const titles = { rise: new Set(), steady: new Set(), rest: new Set() };
+  let cells = 0;
+  for (const topic of content.FOCUS_TOPICS) {
+    const copies = content.FOCUS_COPY[topic.key];
+    assert.deepEqual(Object.keys(copies).sort(), ['any', ...topic.situations.map((x) => x.key)].sort());
+    for (const copy of Object.values(copies)) {
+      cells += 1;
+      for (const flow of ['rise', 'steady', 'rest']) {
+        assert.ok(copy[flow].title && copy[flow].body && copy[flow].tips.length === 2);
+        titles[flow].add(copy[flow].title);
+      }
+    }
+    for (const dateStr of [D, '2026-12-30', '2027-01-03']) {
+      const read = (focusSituation) => getPersonalFortune({ dateStr: '1976-05-12', focusTopic: topic.key, focusSituation }, dateStr);
+      const seen = new Set();
+      for (const key of ['', ...topic.situations.map((x) => x.key)]) {
+        const { focusAdvice, daily } = read(key);
+        assert.equal(focusAdvice.topic, topic.key);
+        assert.equal(focusAdvice.situation, key);
+        assert.equal(focusAdvice.flow, daily.domains.find((x) => x.key === topic.key).flow);
+        assertClean(focusAdvice, `${topic.key}/${key}`);
+        seen.add(`${focusAdvice.title}${focusAdvice.body}`);
+      }
+      assert.equal(seen.size, topic.situations.length + 1, `${topic.key}: 상황마다 다른 풀이`);
+      assert.equal(read('없는 상황').focusAdvice.situation, '', '모르는 상황은 주제 풀이로 돌아간다');
+    }
+  }
+  for (const set of Object.values(titles)) assert.equal(set.size, cells);
+  assert.equal(getPersonalFortune({ dateStr: '1976-05-12' }, D).focusAdvice, null);
+  assert.equal(getPersonalFortune({ dateStr: '1976-05-12', focusTopic: '없는 주제' }, D).focusAdvice, null);
+});
+
+test('공유 링크 불변: 성별·관심사·이름을 바꿔도 daily 는 같고, 링크로 연 카드와도 같음', () => {
+  const base = { dateStr: '1976-05-12', timeStr: '14:30' };
+  const { daily } = getPersonalFortune(base, D);
+  const variants = [{ gender: 'M' }, { gender: 'F' }, { name: '김민수' }, ...content.FOCUS_TOPICS.flatMap((t) => t.situations.map((x) => ({ gender: 'M', focusTopic: t.key, focusSituation: x.key })))];
+  for (const v of variants) assert.deepEqual(getPersonalFortune({ ...base, ...v }, D).daily, daily);
+  const url = new URL(buildSafeShareUrl({ pillarIdx: daily.pillarIdx, dateStr: D, baseHref: 'https://lucky.example.com/' }));
+  assert.deepEqual([...url.searchParams.keys()], ['v', 'p', 'd']);
+  assert.deepEqual(getPillarDailyCard(url.searchParams.get('p'), url.searchParams.get('d')), daily);
+});
+
+test('개인 결과의 10년 대운: 성별이 있을 때만 나오고, 문장에 빈 자리표시가 남지 않음', () => {
+  assert.equal(getPersonalFortune({ dateStr: '1976-05-12' }, D).daewun, null);
+  for (let i = 0; i < 60; i++) {
+    const { daewun } = getPersonalFortune({ dateStr: shiftDateStr('1976-05-12', i), gender: i % 2 ? 'M' : 'F' }, D);
+    assertClean(daewun.periods.map((p) => [p.theme, p.metaphor, p.summary, p.tip]), `대운 ${i}`);
+  }
+});
+
+test('오늘 대운 공유 텍스트: 주인공과 열 가지 기질을 모두 담고 링크는 한 번만 붙음', () => {
+  const text = buildSpotlightShareText(getTodayDaewunSpotlight(D), getDailyStemFlow(D), 'https://lucky.example.com/');
+  assertClean(text, '오늘 대운 공유 텍스트');
+  for (const s of TEN_STEM_NATURES) assert.ok(text.includes(s.name));
+  assert.equal(text.match(/https:/g).length, 1);
+  assert.ok(text.includes('혹시 나도?'));
 });

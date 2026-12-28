@@ -1,4 +1,7 @@
-// 순수 JavaScript 만세력(사주 3주/4주), 절기 천문 계산, 서머타임·진태양시 보정, 신살·삼재·한글 소리오행 엔진
+// 순수 JavaScript 만세력(사주 3주/4주), 한국 음력 변환, 절기 천문 계산, 서머타임·진태양시 보정,
+// 12시진 버튼, 10년 대운, 신살·삼재·한글 소리오행 엔진
+
+import { DAEWUN_GROUND, DAEWUN_SKY, DAEWUN_THEMES, STEM_SCENES } from './content.js';
 
 export const STEMS = ['갑', '을', '병', '정', '무', '기', '경', '신', '임', '계'];
 export const STEMS_HANJA = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
@@ -285,6 +288,194 @@ export function getTodayKstStr(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
+/* ---------- 날짜 도우미 ---------- */
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+export function toDateStr(year, month, day) {
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+export function shiftDateStr(dateStr, deltaDays) {
+  const p = parseDateStr(dateStr);
+  if (!p) return getTodayKstStr();
+  const d = new Date(Date.UTC(p.year, p.month - 1, p.day + deltaDays));
+  return toDateStr(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+
+/* ---------- 한국 음력 (한국천문연구원 1900~2050년 기준 정적 표) ---------- */
+
+// 기준일 1900-01-31 = 음력 1900-01-01.
+// code >> 13 은 윤달 번호(0이면 없음), 비트 i 가 1이면 i번째 달이 30일, 0이면 29일이다(윤달은 본달 바로 뒤 칸).
+const KOREAN_LUNAR_TABLE = [
+  0x116d2, 0x752, 0xea5, 0xb64a, 0x64b, 0xa9b, 0x9556, 0x56a, 0xb59, 0x5752,
+  0x752, 0xdb25, 0xb25, 0xa4b, 0xb29b, 0xaad, 0x56a, 0x4b69, 0xba9, 0xfb52,
+  0xd92, 0xd25, 0xba4d, 0x956, 0x2b5, 0x95ad, 0x6d4, 0xda9, 0x5d92, 0xe92,
+  0xcd26, 0x527, 0xa57, 0xb2b6, 0xada, 0x6d4, 0x6ea9, 0x749, 0xf693, 0xa93,
+  0x52b, 0xca5b, 0x96d, 0xb6a, 0x9b54, 0xba4, 0xb49, 0x5a93, 0xa95, 0xf52b,
+  0x52d, 0xaad, 0xb56a, 0xdb2, 0xda4, 0x7d49, 0xd4a, 0x11a95, 0xa96, 0x556,
+  0xcab5, 0xad5, 0x6d2, 0x8ea5, 0xea5, 0xe4a, 0x6c96, 0xa9b, 0xf556, 0x56a,
+  0xb59, 0xb752, 0x752, 0x725, 0x964b, 0xa4b, 0x112ab, 0x2ad, 0x56b, 0xcb69,
+  0xda9, 0xd92, 0x9b25, 0xd25, 0x15a4d, 0xa56, 0x2b6, 0xd5ad, 0x6d4, 0xda9,
+  0xbd92, 0xe92, 0xd26, 0x6a56, 0xa57, 0x112b6, 0xb5a, 0x6d4, 0xaec9, 0x749,
+  0x693, 0x9527, 0x52b, 0xa5b, 0x555a, 0x36a, 0xfb55, 0xba4, 0xb49, 0xba93,
+  0xa95, 0x52d, 0x6a5d, 0xaad, 0x135aa, 0x5d2, 0xda5, 0xbd49, 0xd4a, 0xa95,
+  0x952d, 0x556, 0xab5, 0x55aa, 0x6d2, 0xcea5, 0xea5, 0xe4a, 0xac96, 0xc9b,
+  0x55a, 0x6ad5, 0xb69, 0x17752, 0x752, 0xb25, 0xd64b, 0xa4b, 0x4ab, 0xa55b,
+  0x56d, 0xb69, 0x5b52, 0xd92, 0xfd25, 0xd25, 0xa4d, 0xb4ad, 0x2b6, 0x5b5,
+  0x6da9,
+];
+const LUNAR_FIRST_YEAR = 1900;
+const LUNAR_LAST_YEAR = LUNAR_FIRST_YEAR + KOREAN_LUNAR_TABLE.length - 1;
+const LUNAR_EPOCH_MS = Date.UTC(1900, 0, 31);
+
+const getLunarCode = (lunarYear) => (Number.isInteger(lunarYear) ? KOREAN_LUNAR_TABLE[lunarYear - LUNAR_FIRST_YEAR] || 0 : 0);
+
+// 그해의 윤달 번호 (0이면 윤달 없음)
+export function getLunarLeapMonth(lunarYear) {
+  return getLunarCode(lunarYear) >> 13;
+}
+
+// 음력 한 달의 날수 (없는 달이면 0)
+export function getLunarMonthDays(lunarYear, lunarMonth, isLeap = false) {
+  const code = getLunarCode(lunarYear);
+  if (!code || !Number.isInteger(lunarMonth) || lunarMonth < 1 || lunarMonth > 12) return 0;
+  const leap = code >> 13;
+  if (isLeap && leap !== lunarMonth) return 0;
+  const slot = lunarMonth - 1 + (isLeap || (leap && lunarMonth > leap) ? 1 : 0);
+  return code & (1 << slot) ? 30 : 29;
+}
+
+function getLunarYearDays(lunarYear) {
+  const code = getLunarCode(lunarYear);
+  const slots = code >> 13 ? 13 : 12;
+  let days = 0;
+  for (let i = 0; i < slots; i++) days += code & (1 << i) ? 30 : 29;
+  return days;
+}
+
+// 음력 -> 양력. 없는 30일, 없는 윤달, 표 밖의 해는 null
+export function lunarToSolar(lunarYear, lunarMonth, lunarDay, isLeap = false) {
+  const monthDays = getLunarMonthDays(lunarYear, lunarMonth, isLeap);
+  if (!monthDays || !Number.isInteger(lunarDay) || lunarDay < 1 || lunarDay > monthDays) return null;
+  let offset = lunarDay - 1;
+  for (let y = LUNAR_FIRST_YEAR; y < lunarYear; y++) offset += getLunarYearDays(y);
+  const leap = getLunarLeapMonth(lunarYear);
+  for (let m = 1; m < lunarMonth; m++) {
+    offset += getLunarMonthDays(lunarYear, m, false);
+    if (m === leap) offset += getLunarMonthDays(lunarYear, m, true);
+  }
+  if (isLeap) offset += getLunarMonthDays(lunarYear, lunarMonth, false);
+  const d = new Date(LUNAR_EPOCH_MS + offset * 86400000);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  return { dateStr: toDateStr(year, month, day), year, month, day };
+}
+
+/* ---------- 생년월일·시각을 숫자로 읽기 ---------- */
+
+export function getAge(birthDateStr, todayStr) {
+  const age = Number(todayStr.slice(0, 4)) - Number(birthDateStr.slice(0, 4));
+  return todayStr.slice(5) < birthDateStr.slice(5) ? age - 1 : age;
+}
+
+// 입력을 [연, 월, 일]로 나눈다. 구분자가 있으면 그 자리대로, 없으면 8자리나 6자리로 읽는다
+function splitBirthDigits(src, todayStr, allowAmbiguousSixDigit) {
+  if (/[^\d\s.\-/,년월일]/.test(src)) return { status: 'invalid' };
+  const groups = src.split(/\D+/).filter(Boolean);
+  const pivot = Number(todayStr.slice(2, 4));
+  const fullYear = (yy) => (yy <= pivot ? 2000 + yy : 1900 + yy);
+  if (groups.length === 3) {
+    const [y, m, d] = groups;
+    if ((y.length !== 4 && y.length !== 2) || m.length > 2 || d.length > 2) return { status: 'invalid' };
+    return { status: 'ok', parts: [y.length === 2 ? fullYear(Number(y)) : Number(y), Number(m), Number(d)] };
+  }
+  const digits = groups.join('');
+  if (!digits || groups.length > 3 || digits.length > 8) return { status: 'invalid' };
+  if (groups.length === 2) return { status: 'incomplete' };
+  if (digits.length === 8) return { status: 'ok', parts: [digits.slice(0, 4), digits.slice(4, 6), digits.slice(6)].map(Number) };
+  if (digits.length !== 6) return { status: 'incomplete' };
+  // 19·20으로 시작하는 여섯 자리는 8자리를 치는 중일 수 있어, 입력이 끝났을 때만 여섯 자리로 읽는다
+  // (197605 처럼 여섯 자리로는 없는 날짜면 끝났어도 덜 친 것으로 본다)
+  const [yy, mm, dd] = [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].map(Number);
+  const isRealDate = mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31;
+  if (/^(19|20)/.test(digits) && !(allowAmbiguousSixDigit && isRealDate)) return { status: 'incomplete' };
+  return { status: 'ok', parts: [fullYear(yy), mm, dd] };
+}
+
+// status: 'empty' | 'incomplete' | 'invalid' | 'ok'. ok 가 아니면 message 에 이유가 있다
+export function parseFlexibleBirthInput(
+  raw,
+  { calendar = 'solar', isLeap = false, todayStr = getTodayKstStr(), allowAmbiguousSixDigit = false } = {}
+) {
+  const src = String(raw ?? '').normalize('NFKC').trim();
+  const isLunar = calendar === 'lunar';
+  const result = {
+    status: 'empty',
+    message: '생년월일을 숫자로 넣어 주세요.',
+    calendar: isLunar ? 'lunar' : 'solar',
+    year: null,
+    month: null,
+    day: null,
+    solarDateStr: '',
+    lunar: null,
+    hasLeapMonthForInput: false,
+    age: null,
+  };
+  if (!src) return result;
+
+  const { status, parts } = splitBirthDigits(src, todayStr, allowAmbiguousSixDigit);
+  if (status !== 'ok') {
+    result.status = status;
+    result.message = '19760512처럼 숫자 여덟 자리로 넣어 주세요.';
+    return result;
+  }
+  const [y, m, d] = parts;
+  Object.assign(result, { status: 'invalid', year: y, month: m, day: d });
+  const fail = (message) => Object.assign(result, { message });
+
+  const lastYear = Number(todayStr.slice(0, 4));
+  if (y < 1900 || y > lastYear) return fail(`태어난 해는 1900년부터 ${lastYear}년까지 넣을 수 있어요.`);
+  if (m < 1 || m > 12) return fail('태어난 달은 1월부터 12월까지예요.');
+
+  let solarDateStr;
+  if (isLunar) {
+    if (y > LUNAR_LAST_YEAR) return fail(`음력은 ${LUNAR_LAST_YEAR}년까지 바꿀 수 있어요.`);
+    result.hasLeapMonthForInput = getLunarLeapMonth(y) === m;
+    const monthDays = getLunarMonthDays(y, m, isLeap);
+    if (!monthDays) return fail(`${y}년에는 윤${m}월이 없어요.`);
+    if (d < 1 || d > monthDays) return fail(`음력 ${y}년 ${isLeap ? '윤' : ''}${m}월은 ${monthDays}일까지예요.`);
+    solarDateStr = lunarToSolar(y, m, d, isLeap).dateStr;
+    result.lunar = { year: y, month: m, day: d, isLeap: Boolean(isLeap) };
+  } else {
+    const monthDays = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    if (d < 1 || d > monthDays) return fail(`${y}년 ${m}월은 ${monthDays}일까지예요.`);
+    solarDateStr = toDateStr(y, m, d);
+  }
+  if (solarDateStr > todayStr) return fail('아직 오지 않은 날짜예요. 태어난 해를 확인해 주세요.');
+  return Object.assign(result, { status: 'ok', message: '', solarDateStr, age: getAge(solarDateStr, todayStr) });
+}
+
+// '1430', '14:30', '930', '0905', '14시 30분' -> { hour, minute, timeStr }. 읽을 수 없으면 null
+export function parseFlexibleTimeInput(raw) {
+  const src = String(raw ?? '').normalize('NFKC').trim();
+  if (!src || /[^\d\s:.시분]/.test(src)) return null;
+  const groups = src.split(/\D+/).filter(Boolean);
+  let hour;
+  let minute;
+  if (groups.length === 2 && groups[0].length <= 2 && groups[1].length <= 2) {
+    [hour, minute] = groups.map(Number);
+  } else if (groups.length === 1 && (groups[0].length === 3 || groups[0].length === 4)) {
+    hour = Number(groups[0].slice(0, -2));
+    minute = Number(groups[0].slice(-2));
+  } else {
+    return null;
+  }
+  if (hour > 23 || minute > 59) return null;
+  return { hour, minute, timeStr: `${pad2(hour)}:${pad2(minute)}` };
+}
+
 export function getDayPillarIdx(year, month, day) {
   return mod(toJdn(year, month, day) + 49, 60);
 }
@@ -318,12 +509,81 @@ export function withTopicParticle(word) {
   return `${word}${hasJongseong(word) ? '은' : '는'}`;
 }
 
-// 연주·월주·일주·시주 계산 (시간 모름 허용: hour === null, 또는 timeStr "HH:MM")
+/* ---------- 태양시와 12시진 ---------- */
+
+// 시계 시각을 그 도시의 태양시로 바꿀 때 더할 분. 서머타임과 경도 차이를 나눠서 돌려준다
+function getSolarOffset(year, month, day, hour, minute, city) {
+  if (city.lon === null) return { meridian: 135, dstMinutes: 0, lonMinutes: 0 };
+  const meridian = getKoreaStandardMeridian(year, month, day, hour, minute);
+  return {
+    meridian,
+    dstMinutes: isKoreaDst(year, month, day, hour, minute) ? -60 : 0,
+    lonMinutes: Math.round((city.lon - meridian) * 4),
+  };
+}
+
+const toHourBranch = (totalMinutes) => Math.floor(mod(totalMinutes + 60, 1440) / 120);
+const toClockStr = (totalMinutes) => `${pad2(Math.floor(mod(totalMinutes, 1440) / 60))}:${pad2(mod(totalMinutes, 60))}`;
+const SHIJIN_MOODS = ['한밤중', '깊은 밤', '새벽', '이른 아침', '아침', '늦은 아침', '한낮', '이른 오후', '늦은 오후', '해 질 녘', '저녁', '늦은 저녁'];
+
+// 태어난 날과 도시에 맞춘 12시진 버튼 13개. 자시는 태어난 날짜의 자정 전과 자정 후로 나눈다.
+// 시각은 그날 실제 벽시계에 찍히던 시각이다(서머타임과 옛 표준시 포함).
+export function getShijinSlots(dateStr, birthCityId = 'seoul') {
+  const p = parseDateStr(dateStr);
+  if (!p) return [];
+  const city = CITIES.find((c) => c.id === birthCityId) || CITIES[0];
+  const make = (hourBranchIdx, isNightZi) => ({
+    key: `${hourBranchIdx}${isNightZi ? 'n' : ''}`,
+    hourBranchIdx,
+    isNightZi,
+    name: `${BRANCHES[hourBranchIdx]}시`,
+    label: hourBranchIdx === 0 ? `자정 ${isNightZi ? '전' : '후'} 자시` : `${BRANCHES[hourBranchIdx]}시`,
+    mood: hourBranchIdx === 0 ? `자정 ${isNightZi ? '직전' : '직후'}` : SHIJIN_MOODS[hourBranchIdx],
+    from: null,
+    to: null,
+    isNextDay: false, // 서머타임 때는 해가 정한 자정 전 자시가 다음 날 시계로 넘어간다
+  });
+  const slots = [...BRANCHES.map((_, b) => make(b, false)), make(0, true)];
+  const put = (slot, minute) => {
+    if (slot.from === null) slot.from = minute;
+    slot.to = minute;
+  };
+
+  const last = slots[12];
+  for (let minute = 0; minute < 1440 + 180; minute++) {
+    const isNextDay = minute >= 1440;
+    if (isNextDay && last.from !== null && !last.isNextDay) break;
+    const date = isNextDay ? shiftDateStr(dateStr, 1) : dateStr;
+    const [y, m, d] = date.split('-').map(Number);
+    const clock = minute % 1440;
+    const { dstMinutes, lonMinutes } = getSolarOffset(y, m, d, Math.floor(clock / 60), clock % 60, city);
+    const branch = toHourBranch(clock + dstMinutes + lonMinutes);
+    if (isNextDay) {
+      if (branch === 0 && clock + dstMinutes + lonMinutes < 0) {
+        last.isNextDay = true;
+        put(last, minute);
+      }
+      continue;
+    }
+    if (branch === 0) put(clock < 720 ? slots[0] : last, minute);
+    else if (!(branch === 11 && clock < 720)) put(slots[branch], minute);
+  }
+  return slots.map((s) => {
+    const startStr = toClockStr(s.from);
+    const endStr = toClockStr(s.to);
+    return { ...s, startStr, endStr, rangeText: `${s.isNextDay ? '다음 날 ' : ''}${startStr}~${endStr}` };
+  });
+}
+
+// 연주·월주·일주·시주 계산.
+// 시각은 셋 중 하나로 받는다: 시계 시각(timeStr 또는 hour·minute, 태양시로 보정), 12시진 버튼(hourBranchIdx, 보정 없음), 모름.
 export function calculateSaju({
   dateStr,
   timeStr = '',
   hour = null,
   minute = 0,
+  hourBranchIdx = null,
+  isNightZi = false,
   birthCityId = 'seoul',
   currentCityId = '',
   name = '',
@@ -331,68 +591,56 @@ export function calculateSaju({
   const parsed = parseDateStr(dateStr);
   if (!parsed) throw new Error('올바른 생년월일(YYYY-MM-DD, 1900~2100년)을 입력해 주세요.');
 
-  let hasTime = false;
-  let rawHour = 12;
-  let rawMin = 0;
-  const parsedTime = parseTimeStr(timeStr);
-  if (parsedTime) {
-    hasTime = true;
-    rawHour = parsedTime.hour;
-    rawMin = parsedTime.minute;
-  } else if (hour !== null && hour !== '' && Number.isFinite(Number(hour))) {
-    hasTime = true;
-    rawHour = Math.max(0, Math.min(23, Math.trunc(Number(hour))));
-    rawMin = Math.max(0, Math.min(59, Math.trunc(Number(minute || 0))));
-  }
-
   const birthCity = CITIES.find((c) => c.id === birthCityId) || CITIES[0];
   const currentCity = CITIES.find((c) => c.id === currentCityId) || null;
   const isKoreaBirth = birthCity.lon !== null;
-
-  let dstMinutes = 0;
-  let solarMinutesOffset = 0;
   const notes = [];
 
-  let stdOffsetMinutes = 540; // KST UTC+9
-  if (isKoreaBirth) {
-    const meridian = getKoreaStandardMeridian(parsed.year, parsed.month, parsed.day, rawHour, rawMin);
-    stdOffsetMinutes = meridian * 4;
-    if (hasTime) {
-      if (isKoreaDst(parsed.year, parsed.month, parsed.day, rawHour, rawMin)) {
-        dstMinutes = -60;
-        notes.push(`${parsed.year}년 서머타임 -60분 보정`);
-      }
-      solarMinutesOffset = Math.round((birthCity.lon - meridian) * 4);
-      if (solarMinutesOffset !== 0) {
-        notes.push(`${birthCity.name} 진태양시 ${solarMinutesOffset > 0 ? '+' : ''}${solarMinutesOffset}분 보정`);
-      }
+  // 시진 버튼으로 고른 시각은 이미 태양시 기준이라 다시 보정하지 않는다
+  const slotIdx = Number.isInteger(hourBranchIdx) && hourBranchIdx >= 0 && hourBranchIdx <= 11 ? hourBranchIdx : null;
+  const slotIsNightZi = slotIdx === 0 && isNightZi === true;
+
+  let hasTime = slotIdx !== null;
+  let rawHour = 12;
+  let rawMin = 0;
+  if (slotIdx === null) {
+    const parsedTime = parseTimeStr(timeStr);
+    if (parsedTime) {
+      hasTime = true;
+      rawHour = parsedTime.hour;
+      rawMin = parsedTime.minute;
+    } else if (hour !== null && hour !== '' && Number.isFinite(Number(hour))) {
+      hasTime = true;
+      rawHour = Math.max(0, Math.min(23, Math.trunc(Number(hour))));
+      rawMin = Math.max(0, Math.min(59, Math.trunc(Number(minute || 0))));
     }
+  }
+  const hasClockTime = hasTime && slotIdx === null;
+
+  const offset = getSolarOffset(parsed.year, parsed.month, parsed.day, rawHour, rawMin, birthCity);
+  const dstMinutes = hasClockTime ? offset.dstMinutes : 0;
+  const solarMinutesOffset = hasClockTime ? offset.lonMinutes : 0;
+  if (dstMinutes) notes.push(`${parsed.year}년 서머타임 -60분 보정`);
+  if (solarMinutesOffset) notes.push(`${birthCity.name} 진태양시 ${solarMinutesOffset > 0 ? '+' : ''}${solarMinutesOffset}분 보정`);
+  if (!isKoreaBirth) notes.push('해외 출생은 한국 시각 기준으로 절기를 비교하므로 절기 경계일엔 오차가 있을 수 있어요');
+
+  const birthMidnightMs = Date.UTC(parsed.year, parsed.month - 1, parsed.day);
+  const rawTotalMin = rawHour * 60 + rawMin;
+  let jdUtc;
+  let solarTotalMin; // 태어난 날짜 0시부터 잰 태양시(분). 음수면 전날, 1440 이상이면 다음 날
+  if (slotIdx !== null) {
+    solarTotalMin = slotIdx === 0 ? (slotIsNightZi ? 1410 : 30) : slotIdx * 120; // 고른 시진의 한가운데
+    jdUtc = (birthMidnightMs + (solarTotalMin - (birthCity.lon ?? 135) * 4) * 60000) / 86400000 + 2440587.5;
   } else {
-    notes.push('해외 출생은 한국 시각 기준으로 절기를 비교하므로 절기 경계일엔 오차가 있을 수 있어요');
+    solarTotalMin = rawTotalMin + dstMinutes + solarMinutesOffset;
+    jdUtc = (birthMidnightMs + (rawTotalMin - offset.meridian * 4 + dstMinutes) * 60000) / 86400000 + 2440587.5;
   }
 
-  const baseUtcMs =
-    Date.UTC(parsed.year, parsed.month - 1, parsed.day, rawHour, rawMin) -
-    stdOffsetMinutes * 60000 +
-    dstMinutes * 60000;
-  const jdUtc = baseUtcMs / 86400000 + 2440587.5;
-
-  let adjYear = parsed.year;
-  let adjMonth = parsed.month;
-  let adjDay = parsed.day;
-  let adjHour = rawHour;
-  let adjMin = rawMin;
-
-  if (hasTime && isKoreaBirth) {
-    const totalAdjustMin = dstMinutes + solarMinutesOffset;
-    const adjMs = Date.UTC(parsed.year, parsed.month - 1, parsed.day, rawHour, rawMin) + totalAdjustMin * 60000;
-    const adjDate = new Date(adjMs);
-    adjYear = adjDate.getUTCFullYear();
-    adjMonth = adjDate.getUTCMonth() + 1;
-    adjDay = adjDate.getUTCDate();
-    adjHour = adjDate.getUTCHours();
-    adjMin = adjDate.getUTCMinutes();
-  }
+  const adjDate = new Date(birthMidnightMs + solarTotalMin * 60000);
+  const adjYear = adjDate.getUTCFullYear();
+  const adjMonth = adjDate.getUTCMonth() + 1;
+  const adjDay = adjDate.getUTCDate();
+  const adjHour = adjDate.getUTCHours();
 
   // 1. Year pillar (입춘 기준)
   const lichunJd = getLichunJdUtc(parsed.year);
@@ -435,11 +683,10 @@ export function calculateSaju({
   // 야자시(23:00~23:59): 일주는 당일 유지, 시주 천간은 다음 날 일간(dayStemIdx + 1) 적용하여 21:30 -> 23:30 -> 00:30 연속성 유지
   let hourPillar = null;
   if (hasTime) {
-    const solarTotalMin = adjHour * 60 + adjMin;
-    const hourBranchIdx = Math.floor(mod(solarTotalMin + 60, 1440) / 120);
     const stemBaseDay = adjHour === 23 ? mod(dayPillar.stemIdx + 1, 10) : dayPillar.stemIdx;
-    const hourStemIdx = mod((stemBaseDay % 5) * 2 + hourBranchIdx, 10);
-    hourPillar = formatPillar(stemBranchToIdx(hourStemIdx, hourBranchIdx));
+    const branchIdx = toHourBranch(solarTotalMin);
+    const hourStemIdx = mod((stemBaseDay % 5) * 2 + branchIdx, 10);
+    hourPillar = formatPillar(stemBranchToIdx(hourStemIdx, branchIdx));
   }
 
   const pillars = [yearPillar, monthPillar, dayPillar, ...(hourPillar ? [hourPillar] : [])];
@@ -467,10 +714,12 @@ export function calculateSaju({
   return {
     input: {
       dateStr,
-      timeStr: hasTime ? `${String(rawHour).padStart(2, '0')}:${String(rawMin).padStart(2, '0')}` : '',
+      timeStr: hasClockTime ? toClockStr(rawTotalMin) : '',
       hasTime,
-      hour: hasTime ? rawHour : null,
-      minute: hasTime ? rawMin : 0,
+      hour: hasClockTime ? rawHour : null,
+      minute: hasClockTime ? rawMin : 0,
+      hourBranchIdx: slotIdx,
+      isNightZi: slotIsNightZi,
       birthCity,
       currentCity,
       name: safeName,
@@ -491,6 +740,72 @@ export function calculateSaju({
     sinsal,
     nameSound,
     correctionNotes: notes,
+    birthYear: parsed.year,
+    birthJdUtc: jdUtc,
+    // 시계 시각과 태양시가 시주·일주를 바꿨는지 화면에서 설명할 때 쓴다 (시진 버튼과 모름은 null·false)
+    clockHourBranchIdx: hasClockTime ? toHourBranch(rawTotalMin) : null,
+    solarHourBranchIdx: hasClockTime ? toHourBranch(solarTotalMin) : null,
+    solarTimeStr: hasClockTime ? toClockStr(solarTotalMin) : '',
+    dstApplied: dstMinutes !== 0,
+    dayShiftedBySolarTime: hasClockTime && (solarTotalMin < 0 || solarTotalMin >= 1440),
+    clockDayPillar: formatPillar(getDayPillarIdx(parsed.year, parsed.month, parsed.day)),
+  };
+}
+
+/* ---------- 10년 대운 ---------- */
+
+// 양년생 남성과 음년생 여성은 순행, 나머지는 역행.
+// 출생 시각에서 다음(역행이면 이전) 절입까지의 날수를 3으로 나눠 시작 나이를 정하고, 월주에서 한 칸씩 옮긴다.
+// 연도는 시작 나이를 세는나이로 보고 매긴 '무렵' 값이다. endYear 는 다음 대운이 시작되는 해다.
+export function calculateDaewun(saju, gender, targetDateStr) {
+  const target = parseDateStr(targetDateStr);
+  if (!saju || !target || (gender !== 'M' && gender !== 'F')) return null;
+
+  const isYangYear = saju.yearPillar.stemIdx % 2 === 0;
+  const forward = isYangYear === (gender === 'M');
+  const y = saju.birthYear;
+  const terms = [y - 1, y, y + 1].flatMap(getYearJieqiList).map((t) => t.jdUtc).sort((a, b) => a - b);
+  const birth = saju.birthJdUtc;
+  const boundary = forward ? terms.find((jd) => jd > birth) : terms.findLast((jd) => jd <= birth);
+  const daysDiff = Math.abs(boundary - birth);
+  const startAge = Math.max(1, Math.min(10, Math.round(daysDiff / 3)));
+
+  const dayStem = saju.dayPillar.stemIdx;
+  const periods = Array.from({ length: 8 }, (_, i) => {
+    const pillar = formatPillar(saju.monthPillar.idx + (forward ? i + 1 : -(i + 1)));
+    const skyGod = getTenGod(dayStem, pillar.stemIdx);
+    const groundGod = getTenGod(dayStem, BRANCH_MAIN_STEM[pillar.branchIdx]);
+    const sky = DAEWUN_SKY[skyGod.groupIdx];
+    const startYear = y + startAge - 1 + i * 10;
+    return {
+      index: i,
+      pillar,
+      startAge: startAge + i * 10,
+      endAge: startAge + i * 10 + 9,
+      startYear,
+      endYear: startYear + 10,
+      isCurrent: target.year >= startYear && target.year < startYear + 10,
+      skyGod,
+      groundGod,
+      theme: DAEWUN_THEMES[skyGod.groupIdx][groundGod.groupIdx],
+      metaphor: STEM_SCENES[dayStem][pillar.stemIdx].replace(/날$/, '10년'),
+      summary: `${sky.body} ${DAEWUN_GROUND[groundGod.groupIdx].replace('{X}', TWELVE_BRANCH_NATURES[pillar.branchIdx])}`,
+      tip: sky.tip,
+    };
+  });
+
+  const currentIndex = periods.findIndex((p) => p.isCurrent);
+  const phase = currentIndex >= 0 ? 'current' : target.year < periods[0].startYear ? 'before' : 'after';
+  return {
+    gender,
+    forward,
+    daysDiff,
+    startAge,
+    periods,
+    phase,
+    currentIndex,
+    current: periods[currentIndex] || null,
+    next: phase === 'before' ? periods[0] : periods[currentIndex + 1] && currentIndex >= 0 ? periods[currentIndex + 1] : null,
   };
 }
 

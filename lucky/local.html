@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>오늘의 럭키 | 열 가지 사주 기질로 읽는 오늘</title>
-  <meta name="description" content="로그인 없이 바로 보는 오늘의 사주 기질 흐름. 태어난 날로 정해지는 열 가지 기질이 오늘의 기운을 만나 어떻게 흐르는지 쉬운 자연 비유로 읽어 드립니다.">
+  <title>오늘의 럭키 | 오늘 대운이 든 사주</title>
+  <meta name="description" content="오늘 대운이 든 사주는 누구일까요? 생일 숫자만 넣으면 오늘의 운세와 10년 대운을 쉬운 비유로 읽어 드립니다. 로그인 없이 무료입니다.">
   <meta name="theme-color" content="#F4EFE6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23B83B2A' d='M1 1h22v22H1z'/%3E%3Cpath fill='none' stroke='%23FBF9F4' stroke-width='1.8' d='M6 5.5h6.5V9H6v3.5h7M17.5 4.5v9M14.5 8.8h3M6.5 16.5h11v4'/%3E%3C/svg%3E">
@@ -71,6 +71,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   overflow-x: clip;
+  scroll-padding-block: 4.5rem 5rem;
 }
 
 body {
@@ -118,6 +119,9 @@ button { font: inherit; color: inherit; }
   outline-offset: 3px;
 }
 [tabindex="-1"]:focus { outline: none; }
+
+summary { list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
 
 .el-목 { --el: var(--mok); }
 .el-화 { --el: var(--hwa); }
@@ -223,11 +227,13 @@ button { font: inherit; color: inherit; }
   padding: 1.25rem 1.25rem 4rem;
 }
 .view { display: block; }
+.block { margin-block-start: 2.75rem; }
 .kicker { font-size: 0.875rem; font-weight: 600; color: var(--hwa); }
 .section-title { font-family: var(--display); font-size: clamp(1.375rem, 1.2rem + 0.8vw, 1.75rem); letter-spacing: -0.03em; }
 .page-title { font-family: var(--display); font-size: clamp(2rem, 1.6rem + 2vw, 3rem); letter-spacing: -0.045em; line-height: 1.2; }
 .section-lede { margin-block-start: 0.5rem; color: var(--ink-2); font-size: 0.9375rem; max-width: 34rem; }
 .fine { font-size: 0.8125rem; color: var(--ink-2); line-height: 1.5; }
+.nowrap { white-space: nowrap; }
 
 .btn {
   display: inline-flex;
@@ -244,18 +250,23 @@ button { font: inherit; color: inherit; }
   font-weight: 600;
   line-height: 1.3;
   cursor: pointer;
+  touch-action: manipulation;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 .btn-primary { background: var(--ink); color: var(--paper); }
+.btn-seal { min-height: 3.5rem; background: var(--seal); border-color: var(--seal); color: var(--on-seal); font-size: 1.0625rem; font-weight: 700; }
 .btn-line { border-color: var(--control); }
 .btn-block { width: 100%; }
+.btn[aria-busy="true"] { cursor: progress; }
 @media (hover: hover) {
   .btn-primary:hover { background: var(--seal); border-color: var(--seal); color: var(--on-seal); }
-  .btn-line:hover { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+  .btn-seal:hover, .btn-line:hover { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 }
 .btn:active { transform: translateY(1px); }
-.btn-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.btn-row > .btn { flex: 1 1 auto; }
+.btn-row, .quick-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.btn-row > .btn, .quick-row > .btn { flex: 1 1 auto; }
+.quick-row { margin-block-start: 0.9rem; }
+.quick-row > .btn { flex-basis: 8rem; background: var(--leaf); }
 [data-icon] { display: inline-flex; }
 .text-btn {
   min-height: 2.75rem;
@@ -270,13 +281,45 @@ button { font: inherit; color: inherit; }
   cursor: pointer;
 }
 
-/* ---------- 폼 ---------- */
-.form { display: grid; gap: 1rem; }
-.bare-fieldset, .person { border: 0; min-width: 0; }
+.stub { background: var(--leaf); border: 1px solid var(--rule-strong); padding: 1.1rem; }
+.stub-title { font-family: var(--display); font-size: 1.25rem; letter-spacing: -0.035em; }
+.empty { display: grid; gap: 0.75rem; justify-items: start; max-width: 34rem; }
+.callout { margin-block-start: 1rem; padding: 0.9rem 1rem; background: var(--leaf); border: 1px solid var(--seal); display: grid; gap: 0.6rem; font-size: 0.9375rem; }
+.tip { margin-block-start: 0.9rem; padding-block-start: 0.75rem; border-block-start: 1px dashed var(--rule-strong); }
+.tip strong { margin-inline-end: 0.5rem; }
+
+.flow-tag { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.9375rem; font-weight: 700; white-space: nowrap; }
+.flow-tag.is-rise { color: var(--hwa); }
+.flow-tag.is-steady { color: var(--mok); }
+.flow-tag.is-rest { color: var(--su); }
+.flow-tag .sym { width: 1.25rem; height: 1.25rem; }
+
+/* 접었다 펴는 묶음 */
+.fold > summary { min-height: 3.25rem; display: flex; align-items: center; gap: 0.6rem; }
+.fold > summary::after {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline: 0.2rem 0.3rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-0.15rem) rotate(45deg);
+  transition: transform 0.2s ease;
+}
+.fold[open] > summary::after { transform: translateY(0.1rem) rotate(225deg); }
+.fold-note { margin-inline-start: auto; font-size: 0.8125rem; color: var(--ink-2); text-align: end; }
+
+/* ---------- 폼 부품 ---------- */
+.form, .step, .birth-field, .time-field { display: grid; gap: 1rem; min-width: 0; }
+.form { gap: 1.25rem; }
+fieldset { border: 0; min-width: 0; }
+legend { padding: 0; font-size: 0.875rem; font-weight: 600; }
 .field { display: grid; gap: 0.35rem; min-width: 0; align-content: start; }
 .field label { font-size: 0.875rem; font-weight: 600; }
 .label-note { font-weight: 400; color: var(--ink-2); }
-input:not([type="checkbox"]), select {
+.hint { font-size: 0.8125rem; color: var(--ink-2); line-height: 1.45; }
+input:not([type="checkbox"], [type="radio"]), select {
   width: 100%;
   min-width: 0;
   min-height: 3rem;
@@ -286,50 +329,111 @@ input:not([type="checkbox"]), select {
   border: 1px solid var(--control);
   border-radius: 2px;
   font-family: var(--body);
-  font-size: max(1rem, 1em);
-  font-variant-numeric: tabular-nums;
+  font-size: max(1rem, 16px);
   line-height: 1.4;
 }
-input[type="date"], input[type="time"] { -webkit-appearance: none; appearance: none; text-align: start; }
-input::-webkit-date-and-time-value { text-align: start; }
-input::placeholder { color: var(--ink-2); opacity: 1; }
-input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); border-width: 2px; }
-.field-error { font-size: 0.875rem; font-weight: 500; color: var(--hwa); }
-.birth-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
-.optional { border-block: 1px solid var(--rule); }
-.optional summary {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-height: 2.75rem;
-  font-size: 0.875rem;
+/* 사파리는 기본 모양의 select 에 높이를 적용하지 않아 모양을 직접 그린다 */
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-inline-end: 2.25rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(-45deg, transparent 50%, var(--ink-2) 50%);
+  background-position: right 1.15rem center, right 0.8rem center;
+  background-size: 0.4rem 0.4rem;
+  background-repeat: no-repeat;
+}
+input.digits {
+  min-height: 3.5rem;
+  font-size: max(1.625rem, 16px);
   font-weight: 600;
-  cursor: pointer;
-  list-style: none;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  caret-color: var(--seal);
 }
-.optional summary::-webkit-details-marker { display: none; }
-.optional summary::after {
-  content: "";
-  width: 0.5rem;
-  height: 0.5rem;
-  margin-inline: auto 0.3rem;
-  border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: translateY(-0.15rem) rotate(45deg);
-  transition: transform 0.2s ease;
-}
-.optional[open] summary::after { transform: translateY(0.1rem) rotate(225deg); }
+input::placeholder { color: var(--ink-2); opacity: 1; }
+input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); box-shadow: inset 0 0 0 1px var(--hwa); }
+.field-error { font-size: 0.875rem; font-weight: 600; color: var(--hwa); line-height: 1.45; }
+/* 미리보기 한 줄 자리를 미리 비워, 입력하는 동안 아래 버튼이 움직이지 않게 한다 */
+.live-preview { min-height: 1.6em; text-wrap: balance; font-weight: 600; font-size: 1.0625rem; line-height: 1.6; }
+.field-error:not([hidden]) + .live-preview:empty { min-height: 0; }
 .optional-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.9rem 0.75rem; }
-.optional .optional-grid { padding-block: 0.25rem 1rem; }
-.field-wide { grid-column: 1 / -1; }
 .check { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; font-size: 0.875rem; cursor: pointer; }
 .check input { width: 1.125rem; height: 1.125rem; margin: 0; accent-color: var(--seal); }
 
-/* ---------- 홈: 오늘의 기운 ---------- */
-.day-hero-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.date-switch { display: flex; gap: 0.15rem; margin-inline-end: -0.5rem; }
+/* 라디오: 진짜 input 은 칸 전체를 덮은 채 투명하게 두고, 옆의 span 이 모양을 맡는다 */
+.seg label, .choice { position: relative; display: block; cursor: pointer; }
+.seg input, .choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.seg span, .choice > span { transition: background-color 0.12s ease, color 0.12s ease; }
+.seg input:checked + span, .choice input:checked + span { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.seg input:focus-visible + span, .choice input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+.seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--control); border-radius: 2px; background: var(--leaf); }
+.seg label + label { border-inline-start: 1px solid var(--control); }
+.seg span { display: grid; place-items: center; min-height: 2.75rem; font-weight: 600; font-size: 0.9375rem; }
+.leap { display: grid; }
+.leap legend { margin-block-end: 0.4rem; }
+
+.choice-grid { display: grid; gap: 0.5rem; }
+.choice-grid.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.choice > span {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.15rem;
+  height: 100%;
+  min-height: 3.25rem;
+  padding: 0.5rem;
+  background: var(--leaf);
+  border: 1px solid var(--control);
+  border-radius: 2px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+}
+.choice small { font-size: 0.8125rem; font-weight: 400; color: var(--ink-2); }
+.choice input:checked + span small { color: inherit; }
+.choice input[aria-invalid="true"] + span { border-color: var(--hwa); }
+@media (hover: hover) { .choice:hover > span { border-color: var(--ink); } }
+.choice.is-row { grid-column: 1 / -1; }
+.choice.is-row > span { grid-auto-flow: column; align-items: baseline; gap: 0.5rem; min-height: 3rem; }
+.choice.is-topic > span { grid-template-columns: auto minmax(0, 1fr); place-content: center start; justify-items: start; gap: 0 0.6rem; padding: 0.75rem; text-align: start; }
+.is-topic .sym-mark { grid-row: 1 / span 2; align-self: center; color: var(--seal); }
+.is-topic input:checked + span .sym-mark { color: inherit; }
+.is-topic b { align-self: center; font-family: var(--display); font-size: 1.125rem; letter-spacing: -0.02em; }
+.is-topic b:last-child { grid-row: 1 / span 2; }
+.bare-fieldset > legend:not(.sr-only), .shijin > legend { margin-block-end: 0.5rem; }
+
+/* 세부 상황: 한 번 누르는 칩 */
+.situation { margin-block-start: 1rem; padding: 0.9rem 1rem 1rem; border: 1px dashed var(--rule-strong); }
+.situation .choice-grid.is-two { display: flex; flex-wrap: wrap; }
+.situation .choice > span { min-height: 2.75rem; padding: 0.4rem 1rem; }
+
+/* 12시진: 자시가 자정 전후로 나뉘어 열세 칸이다. 마지막 자정 전 자시는 한 줄을 쓴다 */
+.shijin { display: grid; }
+.shijin-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; margin-block-end: 0.4rem; }
+.shijin-item > span { gap: 0; padding: 0.45rem 0.2rem; }
+.shijin-item b { font-family: var(--display); font-size: 1.0625rem; }
+.shijin-item small { font-size: 0.75rem; line-height: 1.5; }
+.shijin-item .mono { letter-spacing: -0.05em; }
+.shijin-item:last-child { grid-column: 1 / -1; }
+.shijin-item:last-child > span { grid-auto-flow: column; align-items: baseline; gap: 0.6rem; }
+
+/* ---------- 홈: 오늘 대운이 든 사주 ---------- */
+.hero-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 0.5rem; margin-block-end: 0.5rem; }
+.badge { padding: 0.3rem 0.65rem; background: var(--seal); color: var(--on-seal); font-size: 0.875rem; font-weight: 700; line-height: 1.4; }
+.date-switch { display: flex; margin-inline-end: -0.5rem; }
 .date-btn {
   min-height: 2.75rem;
+  min-width: 2.75rem;
   padding: 0 0.5rem;
   background: none;
   border: 0;
@@ -339,54 +443,69 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
 }
 .date-btn[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
 @media (hover: hover) { .date-btn:hover { color: var(--hwa); } }
-.day-title {
-  font-family: var(--display);
-  font-size: clamp(2.25rem, 1.35rem + 4vw, 3.5rem);
-  letter-spacing: -0.055em;
-  line-height: 1.16;
+
+/* 주인공 기질: 그날의 오행 색을 꽉 채운 판 */
+.star {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.1rem 1.1rem 1.2rem;
+  background: var(--el);
+  color: var(--paper);
 }
-.day-title span { display: block; }
-.day-scene { margin-block-start: 0.75rem; }
+.star .sym-stem { width: clamp(5.5rem, 4rem + 8vw, 8.5rem); height: auto; aspect-ratio: 1; color: inherit; }
+.star-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.3rem; font-size: 0.9375rem; font-weight: 500; }
+.guest-tag { margin-inline-start: 0.3rem; padding: 0.05rem 0.5rem; background: var(--paper); color: var(--ink); font-size: 0.8125rem; font-weight: 700; }
+.star-name { margin-block-start: 0.15rem; font-family: var(--display); font-size: clamp(2.875rem, 1.9rem + 4.6vw, 5rem); letter-spacing: -0.065em; line-height: 1.1; }
+.day-scene { border: solid var(--rule-strong); border-width: 0 1px 1px; }
 .scene { display: block; width: 100%; height: auto; }
 .scene path { stroke-linecap: butt; stroke-linejoin: round; }
-.day-weather { margin-block-start: 0.75rem; font-size: 1rem; }
+.star-headline { margin-block-start: 1.1rem; font-family: var(--display); font-weight: 700; font-size: clamp(1.5rem, 1.2rem + 1.4vw, 2.125rem); line-height: 1.32; letter-spacing: -0.045em; text-wrap: balance; }
+.star-story { margin-block-start: 0.6rem; font-size: 1.0625rem; line-height: 1.65; max-width: 38rem; }
+.star-term { margin-block-start: 0.6rem; }
 
-/* 시작 폼과 재방문 요약: 표 한 장에서 떼어 낸 조각 */
-.stub { background: var(--leaf); border: 1px solid var(--rule-strong); padding: 1.1rem; }
-.stub-title { font-family: var(--display); font-size: 1.25rem; letter-spacing: -0.035em; margin-block-end: 0.75rem; }
-.home-entry { margin-block-start: 1.25rem; }
+/* 궁금증을 받아 주는 버튼 */
+.home-entry { margin-block-start: 1.5rem; }
+.hook { display: grid; gap: 0.9rem; border: 2px solid var(--seal); }
+.hook-line { font-family: var(--display); font-weight: 700; font-size: clamp(1.375rem, 1.15rem + 1vw, 1.75rem); line-height: 1.35; letter-spacing: -0.045em; }
+
 .summary-top { display: flex; align-items: center; gap: 0.75rem; }
-.summary-name { font-family: var(--display); font-size: 1.25rem; font-weight: 700; letter-spacing: -0.035em; line-height: 1.3; }
-.summary-quote {
-  margin-block: 0.9rem 1rem;
-  padding-block-start: 0.9rem;
-  border-block-start: 1px dashed var(--rule-strong);
-  font-family: var(--display);
-  font-weight: 700;
-  font-size: clamp(1.5rem, 1.25rem + 1vw, 1.875rem);
-  line-height: 1.35;
-  letter-spacing: -0.045em;
-  text-wrap: balance;
-}
-.empty { display: grid; gap: 0.75rem; justify-items: start; max-width: 34rem; }
-.empty .stub-title { margin: 0; }
+.summary-kind { font-size: 0.875rem; font-weight: 600; color: var(--el); }
+.summary-name { font-family: var(--display); font-size: 1.375rem; letter-spacing: -0.035em; }
+.summary-flow { margin-block-start: 0.9rem; padding-block-start: 0.9rem; border-block-start: 1px dashed var(--rule-strong); }
+.summary-flow p { margin-block-start: 0.25rem; font-family: var(--display); font-weight: 700; font-size: 1.25rem; line-height: 1.4; letter-spacing: -0.035em; text-wrap: balance; }
+.summary-next { margin-block-start: 0.75rem; font-size: 0.9375rem; color: var(--ink-2); }
+.summary-next strong { color: var(--ink); white-space: nowrap; }
+.stub > .btn-row { margin-block-start: 1rem; }
+.stub.is-star { border: 2px solid var(--seal); }
+.stub.is-star .summary-name { color: var(--hwa); }
 
-.flow-tag { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.9375rem; font-weight: 700; white-space: nowrap; }
-.flow-tag.is-rise { color: var(--hwa); }
-.flow-tag.is-steady { color: var(--mok); }
-.flow-tag.is-rest { color: var(--su); }
-.flow-tag .sym { width: 1.25rem; height: 1.25rem; }
+.hero-person { margin-block-start: 1.75rem; }
+.person-title { font-size: 0.875rem; color: var(--hwa); }
+.person-line { margin-block-start: 0.35rem; font-family: var(--display); font-size: 1.1875rem; font-weight: 700; line-height: 1.5; letter-spacing: -0.035em; }
+.person-profile { margin-block-start: 0.4rem; font-size: 0.9375rem; color: var(--ink-2); }
+.person-rep { margin-block-start: 0.75rem; padding-block-start: 0.75rem; border-block-start: 1px solid var(--rule); font-size: 0.875rem; color: var(--ink-2); }
+.person-rep strong { color: var(--ink); }
 
-/* ---------- 홈: 열 가지 기질 ---------- */
-.board { margin-block-start: 2.75rem; }
-.flow-group { margin-block-start: 1.75rem; border-block-start: 1.5px solid var(--ink); padding-block-start: 0.75rem; }
+.publish { margin-block-start: 2.25rem; padding-block: 1.1rem; border-block: 1px solid var(--rule-strong); display: grid; gap: 0.75rem; }
+.publish-title { font-family: var(--display); font-size: 1.125rem; letter-spacing: -0.03em; }
+
+/* 열 가지 기질: 주인공보다 작게, 접어 둔다 */
+.board { border-block-end: 1px solid var(--rule-strong); }
+.board > summary { min-height: 4rem; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 0.6rem; align-content: center; }
+.board > summary::after { grid-area: 1 / 2 / span 2; }
+.board .fold-note { grid-row: 2; margin: 0; text-align: start; }
+.board > summary .section-title { font-size: 1.1875rem; }
+.board .section-lede { margin-block-start: 0; }
+#stem-board { padding-block-end: 1.5rem; }
+.flow-group { margin-block-start: 1.5rem; border-block-start: 1.5px solid var(--ink); padding-block-start: 0.75rem; }
 .flow-head { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 0.5rem; }
-.flow-head h3 { font-size: 1.0625rem; }
+.flow-head h3 { font-size: 1rem; }
 .flow-head p { grid-column: 1 / -1; font-size: 0.875rem; color: var(--ink-2); margin-block-start: 0.15rem; }
 .is-rise .flow-head { color: var(--hwa); }
 .is-steady .flow-head { color: var(--mok); }
 .is-rest .flow-head { color: var(--su); }
-
 .stem-list > li + li { border-block-start: 1px solid var(--rule); }
 .stem-btn {
   width: 100%;
@@ -394,14 +513,14 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.15rem 0.9rem;
-  padding: 0.8rem 0;
+  padding: 0.7rem 0;
   background: none;
   border: 0;
   text-align: start;
   cursor: pointer;
 }
 .stem-text { display: grid; gap: 0.1rem; }
-.stem-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.45rem; font-family: var(--display); font-weight: 700; font-size: 1.1875rem; letter-spacing: -0.03em; line-height: 1.35; }
+.stem-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.45rem; font-family: var(--display); font-weight: 700; font-size: 1.125rem; letter-spacing: -0.03em; line-height: 1.35; }
 .stem-name small { font-family: var(--body); font-size: 0.8125rem; font-weight: 400; letter-spacing: 0; color: var(--ink-2); }
 .stem-scene { text-wrap: balance; font-size: 0.9375rem; color: var(--ink-2); line-height: 1.45; }
 .stem-btn > .sym-ui { color: var(--ink-2); transition: transform 0.18s ease; }
@@ -409,30 +528,84 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
   .stem-btn:hover .stem-name { color: var(--el); }
   .stem-btn:hover > .sym-ui { transform: translateX(3px); }
 }
-.mine-tag { font-family: var(--body); font-size: 0.75rem; font-weight: 700; letter-spacing: 0; color: var(--on-seal); background: var(--seal); padding: 0.1rem 0.4rem; align-self: center; }
+.star-tag, .mine-tag { align-self: center; padding: 0.1rem 0.4rem; font-family: var(--body); font-size: 0.75rem; font-weight: 700; letter-spacing: 0; }
+.star-tag { background: var(--seal); color: var(--on-seal); }
+.mine-tag { background: var(--ink); color: var(--paper); }
 
-/* 힘 받는 기질은 크게 */
-.stem-list.is-feature { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin-block-start: 0.75rem; }
-.is-feature > li + li { border: 0; }
-.is-feature > li:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
-.is-feature .stem-btn {
-  height: 100%;
-  grid-template-columns: 1fr;
-  align-content: start;
-  gap: 1rem;
-  padding: 1rem 0.9rem 0.9rem;
-  background: var(--el);
-  color: var(--paper);
+/* ---------- 다섯 단계 입력 ---------- */
+/* 숫자 키패드가 올라온 화면에서 입력칸과 '다음'이 함께 보이도록 위쪽 높이를 아낀다 */
+[data-view="intake"] .masthead { position: static; }
+[data-view="intake"] .dateline { display: none; }
+[data-view="intake"] .page-main { padding-block-start: 0.5rem; }
+.intake { max-width: 32rem; margin-inline: auto; }
+.intake-progress { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+.back-btn { display: inline-flex; align-items: center; gap: 0.3rem; justify-self: start; text-decoration: none; }
+.steps { display: flex; align-items: center; gap: 0.4rem; }
+.steps > li { width: 0.5rem; height: 0.5rem; border: 1px solid var(--rule-strong); transform: rotate(45deg); }
+.steps > .is-done { background: var(--ink); border-color: var(--ink); }
+.steps > [aria-current="step"] { width: 0.75rem; height: 0.75rem; margin-inline: 0.15rem; background: var(--seal); border-color: var(--seal); }
+.step-count { justify-self: end; font-size: 0.875rem; font-weight: 500; }
+
+.slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.6rem; margin-block-start: 0.25rem; }
+.slot-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.2rem; }
+.slot-label { grid-column: 1 / -1; text-align: center; font-size: 0.75rem; line-height: 1.4; color: var(--ink-2); }
+.slot-col.is-me { position: relative; }
+.slot-col.is-me .slot-label { color: var(--hwa); font-weight: 700; }
+.slot-col.is-me::after { content: ""; position: absolute; inset-inline: 0; inset-block-end: -0.35rem; border-block-end: 2px solid var(--seal); }
+.slot {
+  display: grid;
+  place-items: center;
+  height: 3rem;
+  border: 1px dashed var(--rule-strong);
+  font-family: var(--hanja);
+  font-weight: 700;
+  font-size: 1.5rem;
+  line-height: 1;
 }
-.is-feature .stem-btn > .sym-ui { display: none; }
-.is-feature .sym-stem { width: 4rem; height: 4rem; color: inherit; }
-.is-feature .stem-name { font-size: 1.5rem; }
-.is-feature .stem-name small, .is-feature .stem-scene { color: inherit; }
-.is-feature .mine-tag { background: var(--paper); color: var(--ink); }
-@media (hover: hover) { .is-feature .stem-btn:hover .stem-name { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.25em; } }
+.slot.is-filled { border: 1px solid var(--el); background: var(--el); color: var(--paper); }
+@keyframes stamp {
+  from { opacity: 0; transform: scale(1.5) rotate(-6deg); }
+  60% { opacity: 1; transform: scale(0.94) rotate(0deg); }
+  to { transform: none; }
+}
+.slot.is-new { animation: stamp 0.34s cubic-bezier(0.3, 0.7, 0.2, 1) backwards; }
+.slot-col:nth-child(2) .is-new { animation-delay: 0.08s; }
+.slot-col:nth-child(3) .is-new { animation-delay: 0.16s; }
+.slot-col > :last-child.is-new { animation-duration: 0.42s; }
 
-.publish { margin-block-start: 2.25rem; padding-block: 1.1rem; border-block: 1px solid var(--rule-strong); display: grid; gap: 0.75rem; }
-.publish-title { font-weight: 600; }
+.slots-note { display: grid; align-content: center; min-height: 3.25rem; margin-block-start: 0.35rem; font-size: 0.8125rem; line-height: 1.45; color: var(--ink-2); }
+.slots-note.is-found { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0.6rem; }
+.slots-note .sym-stem { width: 2.5rem; height: 2.5rem; }
+.slots-note.is-found > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; }
+.slots-note strong { order: -1; font-family: var(--display); font-size: 1.0625rem; letter-spacing: -0.03em; color: var(--el); }
+.slots-note small { font-size: 0.8125rem; }
+.slots-note small:last-child { flex-basis: 100%; }
+
+.intake .form { margin-block-start: 0.75rem; padding-block-start: 1rem; border-block-start: 3px double var(--rule-strong); }
+.step-title { font-family: var(--display); font-size: 1.625rem; letter-spacing: -0.045em; line-height: 1.25; }
+.step > .section-lede { margin-block-start: -0.6rem; }
+.step > .btn { min-height: 3.5rem; font-size: 1.0625rem; }
+.step .is-two > .choice:not(.is-topic) > span { min-height: 4rem; font-size: 1.125rem; }
+.step .situation .is-two > .choice > span { min-height: 2.75rem; font-size: 1rem; }
+.skip-btn { justify-self: center; margin-block-start: -0.5rem; padding-inline: 1rem; }
+.reward { min-height: 4.25rem; padding: 0.75rem 1rem; border: 1px solid transparent; font-weight: 600; line-height: 1.55; }
+.field-error:not([hidden]) + .reward:empty { min-height: 0; padding: 0; border: 0; }
+.reward:not(:empty) { background: var(--leaf); border-color: var(--seal); }
+.ask-mom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; padding-block: 0.9rem; border-block: 1px solid var(--rule); font-size: 0.9375rem; }
+/* 시각 단계는 길어서 '다음'을 화면 아래에 붙여 둔다 */
+[data-step="3"] > [data-next] { position: sticky; inset-block-end: calc(0.75rem + env(safe-area-inset-bottom)); z-index: 5; box-shadow: 0 0 0 0.4rem var(--paper); }
+
+/* ---------- 내 사주: 오늘의 답 ---------- */
+.answer { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0.9rem; margin-block-end: 1.5rem; padding: 1.1rem; background: var(--leaf); border: 1px solid var(--rule-strong); }
+.answer .sym-stem { width: clamp(3.25rem, 2.4rem + 4vw, 5rem); height: auto; aspect-ratio: 1; }
+.answer-title { font-family: var(--display); font-size: clamp(1.375rem, 1.1rem + 1.4vw, 2rem); letter-spacing: -0.045em; }
+.answer-title .nowrap { color: var(--hwa); }
+.answer p { font-size: 0.9375rem; }
+.answer-title + p { margin-block-start: 0.35rem; }
+.answer-meta { color: var(--ink-2); }
+.answer.is-star { background: var(--seal); border-color: var(--seal); color: var(--on-seal); }
+.answer.is-star :is(.sym-stem, .answer-meta) { color: inherit; }
+.answer.is-star .answer-meta { margin-block-start: 0.5rem; font-weight: 700; }
 
 /* ---------- 영수증 ---------- */
 .ticket { position: relative; background: var(--leaf); border: 1px solid var(--rule-strong); padding: 1.1rem 1.1rem 1.25rem; container-type: inline-size; }
@@ -444,10 +617,10 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
   place-items: center;
   width: 2.625rem;
   height: 3.5rem;
-  border: 1.5px solid var(--seal);
-  outline: 1px solid var(--seal);
+  border: 1.5px solid var(--hwa);
+  outline: 1px solid var(--hwa);
   outline-offset: 2px;
-  color: var(--seal);
+  color: var(--hwa);
   font-family: var(--hanja);
   font-weight: 700;
   font-size: 1.25rem;
@@ -517,8 +690,15 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
 @keyframes print { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 0 0); } }
 .is-printing { animation: print 0.75s cubic-bezier(0.3, 0.7, 0.2, 1); }
 
+/* ---------- 내가 고른 관심사 ---------- */
+.focus-card { padding: 1.1rem; background: var(--leaf); border: 1.5px solid var(--ink); border-block-start-width: 5px; }
+.focus-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.5rem; font-size: 0.875rem; font-weight: 600; }
+.focus-kicker .sym-mark { width: 1.5rem; height: 1.5rem; color: var(--seal); }
+.focus-kicker .flow-tag { margin-inline-start: auto; }
+.focus-title { margin-block: 0.6rem 0.4rem; font-family: var(--display); font-size: clamp(1.375rem, 1.2rem + 0.8vw, 1.75rem); letter-spacing: -0.045em; }
+.focus-more { margin-block-start: 0.9rem; }
+
 /* ---------- 분야별 4탭 ---------- */
-.block { margin-block-start: 2.75rem; }
 .tablist { display: grid; grid-template-columns: repeat(4, 1fr); margin-block-start: 0.6rem; border-block-end: 1px solid var(--rule-strong); }
 .tablist [role="tab"] {
   position: relative;
@@ -548,8 +728,55 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
 .tab-status { display: flex; align-items: center; gap: 0.75rem; }
 .focus-mark { font-size: 0.8125rem; font-weight: 700; color: var(--on-seal); background: var(--seal); padding: 0.15rem 0.5rem; }
 .tab-inner h3 { font-family: var(--display); font-size: 1.375rem; letter-spacing: -0.04em; margin-block: 0.5rem 0.4rem; }
-.tip { margin-block-start: 0.9rem; padding-block-start: 0.75rem; border-block-start: 1px dashed var(--rule-strong); }
-.tip strong { margin-inline-end: 0.4rem; }
+
+/* ---------- 10년 대운 ---------- */
+/* app.js 가 li.offsetLeft 로 지금 구간을 가운데로 밀기 때문에 position: relative 가 필요하다 */
+.dw-track {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  margin: 0.75rem -1.25rem 0;
+  padding: 0.5rem 1.25rem 0.75rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
+}
+.dw-track > li { flex: 0 0 6.25rem; scroll-snap-align: center; }
+.dw-item {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto auto 1.5rem;
+  justify-items: center;
+  gap: 0.2rem;
+  width: 100%;
+  height: 100%;
+  padding: 0.6rem 0.25rem 0.5rem;
+  background: none;
+  border: 1px solid transparent;
+  border-block-start: 2px solid var(--ink);
+  text-align: center;
+  cursor: pointer;
+}
+.dw-item::before { content: ""; position: absolute; inset-block-start: -0.3rem; width: 0.45rem; height: 0.45rem; background: var(--paper); border: 1.5px solid var(--ink); transform: rotate(45deg); }
+.dw-year { margin-block-start: 0.15rem; font-size: 0.8125rem; color: var(--ink-2); white-space: nowrap; }
+.dw-glyph { font-weight: 700; font-size: 1.5rem; line-height: 1.3; color: var(--el); }
+.dw-name { font-size: 0.875rem; font-weight: 600; }
+.dw-now { padding: 0.1rem 0.5rem; background: var(--seal); color: var(--on-seal); font-size: 0.75rem; font-weight: 700; }
+.dw-track > li:has(.is-now) { flex-basis: 7.5rem; }
+.dw-item.is-now::before { background: var(--seal); border-color: var(--seal); }
+.dw-item.is-now .dw-year { color: var(--ink); font-weight: 700; }
+.dw-item.is-now .dw-glyph { font-size: 2.125rem; line-height: 1.2; }
+.dw-item[aria-pressed="true"] { background: var(--leaf); border-color: var(--ink); }
+.dw-item:focus-visible { outline-offset: -4px; }
+@media (hover: hover) { .dw-item:hover { background: var(--leaf); } }
+.dw-detail { margin-block: 0.5rem 0.9rem; padding: 1.1rem; background: var(--leaf); border: 1px solid var(--rule-strong); }
+.dw-when { font-size: 0.875rem; color: var(--ink-2); }
+.dw-when strong { color: var(--hwa); margin-inline-end: 0.35rem; }
+.dw-theme { margin-block: 0.35rem 0.2rem; font-family: var(--display); font-size: clamp(1.375rem, 1.2rem + 0.8vw, 1.75rem); letter-spacing: -0.045em; }
+.dw-meta { margin-block-end: 0.6rem; font-size: 0.875rem; color: var(--ink-2); }
+.dw-next { margin-block-start: 0.75rem; font-size: 0.9375rem; color: var(--ink-2); }
 
 /* ---------- 타고난 사주 ---------- */
 .char-line { margin-block-start: 0.6rem; font-family: var(--display); font-size: 1.1875rem; line-height: 1.5; letter-spacing: -0.03em; }
@@ -573,22 +800,30 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
 .ohaeng-list li.is-zero { color: var(--ink-2); font-weight: 400; }
 .ohaeng-note { margin-block-start: 0.4rem; font-size: 0.9375rem; color: var(--ink-2); }
 
-.notes { margin-block-start: 1.5rem; border-block-start: 1px solid var(--rule-strong); }
-.notes > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.9rem; padding-block: 0.9rem; border-block-end: 1px solid var(--rule); }
-.notes .sym-mark { color: var(--ink-2); margin-block-start: 0.15rem; }
-.notes .is-present .sym-mark { color: var(--seal); }
-.notes h3 { font-size: 1rem; }
-.notes h3 span { font-weight: 400; color: var(--ink-2); margin-inline-start: 0.35rem; }
-.notes .is-present h3 span { color: var(--seal); font-weight: 600; }
-.notes p { font-size: 0.9375rem; color: var(--ink-2); margin-block-start: 0.15rem; }
+.birth-meta { margin-block-start: 0.6rem; }
+.today-link { margin-block-start: 1.25rem; font-size: 0.9375rem; }
+
+.folds { margin-block-start: 1.25rem; border-block-start: 1px solid var(--rule-strong); }
+.note-fold { border-block-end: 1px solid var(--rule); }
+.note-fold .sym-mark { color: var(--ink-2); }
+.note-fold h3 { font-size: 1rem; white-space: nowrap; }
+.note-fold .is-present :is(.sym-mark, .fold-note) { color: var(--hwa); }
+.note-fold .is-present .fold-note { font-weight: 700; }
+.fold-body { display: grid; gap: 0.75rem; padding-block: 0.25rem 1.1rem; font-size: 0.9375rem; }
+.sinsal { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.75rem; }
+.sinsal.is-present .sym-mark { color: var(--hwa); }
+.sinsal h4 { font-size: 0.9375rem; }
+.sinsal h4 span { margin-inline-start: 0.4rem; font-weight: 400; color: var(--ink-2); }
+.sinsal.is-present h4 span { color: var(--hwa); font-weight: 600; }
+.sinsal p { color: var(--ink-2); }
 .calc-note { margin-block-start: 0.9rem; }
 .cross-link { display: grid; gap: 0.75rem; justify-items: start; }
 
 /* ---------- 둘의 합 ---------- */
 .compat-entry .form { margin-block-start: 1.25rem; }
-.person { display: grid; grid-template-columns: 1.35fr 1fr; gap: 0.6rem; padding-block-start: 0.2rem; }
-.person legend { padding: 0; margin-block-end: 0.5rem; font-family: var(--display); font-weight: 700; font-size: 1.125rem; letter-spacing: -0.03em; }
-.person .field-error { grid-column: 1 / -1; }
+.person { display: grid; gap: 1rem; padding: 1.1rem; background: var(--paper); border: 1px solid var(--rule-strong); }
+.person legend { font-family: var(--display); font-size: 1.125rem; font-weight: 700; letter-spacing: -0.03em; }
+.person > legend { padding-inline: 0.4rem; margin-inline-start: -0.4rem; }
 .compat-output { margin-block-start: 1.75rem; }
 .duo { display: flex; justify-content: center; margin-block: 1.25rem 0.25rem; }
 .duo-ring { display: grid; place-items: center; width: 7.5rem; height: 7.5rem; border: 1.5px solid var(--el); border-radius: 50%; }
@@ -628,13 +863,16 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
   border: 1px solid var(--ink);
   border-radius: 0;
 }
-.sheet:modal { overscroll-behavior: contain; }
-.sheet::backdrop { background: var(--backdrop); overscroll-behavior: contain; }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
 .sheet-inner { position: relative; display: grid; gap: 1.1rem; padding: 1.25rem; }
 .sheet-close { position: absolute; inset-block-start: 0.5rem; inset-inline-end: 0.5rem; z-index: 1; }
 .icon-btn { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; background: none; border: 0; cursor: pointer; }
 .icon-btn .sym-ui { width: 1.375rem; height: 1.375rem; }
 .sheet-title { font-family: var(--display); font-size: 1.375rem; letter-spacing: -0.035em; padding-inline-end: 3rem; }
+.edit-group { padding-block: 1.1rem; border-block: 1px solid var(--rule); }
+.edit-group > legend { float: left; width: 100%; font-family: var(--display); font-size: 1.125rem; letter-spacing: -0.03em; }
+.edit-group > .time-field { clear: both; }
 .stem-hero { display: grid; justify-items: start; gap: 0.35rem; }
 .stem-hero .sym-stem { width: 6rem; height: 6rem; margin-block: 0 0.35rem; }
 .stem-hero h2 { font-family: var(--display); font-size: 2rem; letter-spacing: -0.05em; line-height: 1.2; }
@@ -668,31 +906,29 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
 /* ---------- 넓은 화면 ---------- */
 @media (min-width: 37.5rem) {
   .share-box .btn-row > .btn-primary { flex-basis: auto; }
-  .is-feature .stem-btn { padding: 1.25rem; }
 }
 
 @media (min-width: 56rem) {
   .page-main { padding-block: 2rem 5rem; }
-  .home-top { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 2.5rem; align-items: end; }
-  .home-entry { margin: 0; }
+  .home-top { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 3rem; align-items: start; }
+  .hero { grid-row: 1 / span 2; }
+  .star { padding: 1.75rem; }
+  .home-entry { margin-block-start: 3.25rem; }
+  .hero-person { margin-block-start: 2rem; }
   .stub { padding: 1.75rem; }
-  .home-entry .stub-title { font-size: 1.625rem; margin-block-end: 1.1rem; }
-  .board { margin-block-start: 3.5rem; }
+  .publish { margin-block-start: 3rem; grid-template-columns: 1fr auto; align-items: center; }
   .flow-group { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 2.5rem; padding-block-start: 1.1rem; }
   .flow-head { align-content: start; }
   .flow-head p { margin-block-start: 0.35rem; }
   .stem-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 2rem; }
-  .stem-list:not(.is-feature) > li { border-block-start: 1px solid var(--rule); }
-  .stem-list:not(.is-feature) > li:nth-child(-n + 2) { border-block-start: 0; }
-  .stem-list:not(.is-feature) > li:nth-child(-n + 2) .stem-btn { padding-block-start: 0.1rem; }
-  .stem-list.is-feature { margin: 0; column-gap: 0.75rem; row-gap: 0.75rem; }
-  .is-feature .stem-btn { grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: center; min-height: 9rem; }
-  .publish { grid-template-columns: 1fr auto; align-items: center; }
+  .stem-list > li:nth-child(2) { border-block-start: 0; }
+  .answer { padding: 1.5rem 1.75rem; gap: 1.5rem; margin-block-end: 2.25rem; }
   .me-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 3rem; align-items: start; }
-  .me-grid[hidden] { display: none; }
   .ticket { padding-inline: 1.75rem; padding-block: 1.5rem 1.75rem; }
   .perforation { margin-inline: -1.75rem; }
+  .focus-card { padding: 1.5rem 1.75rem; }
   .me-detail > .block:first-child { margin-block-start: 0; }
+  .dw-track { margin-inline: 0; padding-inline: 0; }
   .compat-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 3rem; align-items: start; }
   .compat-output { margin: 0; }
   .compat-idle:not([hidden]) { display: grid; place-items: center; min-height: 26rem; border: 1px dashed var(--rule-strong); }
@@ -700,13 +936,18 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
 
 @media (max-width: 22.5rem) {
   .wordmark-text { display: none; }
-  .birth-row, .person { grid-template-columns: minmax(0, 1fr); }
+  .slots { gap: 0.4rem; }
+  .shijin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (forced-colors: active) {
-  .btn, .stem-btn, .ticket, .stub { border: 1px solid ButtonBorder; }
+  .btn, .stem-btn, .ticket, .stub, .star, .answer, .dw-detail { border: 1px solid ButtonBorder; }
   .nav-btn[aria-current="page"]::after, .tablist [aria-selected="true"] { border-block-end-color: Highlight; }
-  .focus-mark, .mine-tag { border: 1px solid CanvasText; }
+  .badge, .focus-mark, .star-tag, .mine-tag, .guest-tag, .dw-now, .reward:not(:empty) { border: 1px solid CanvasText; }
+  .seg input:checked + span, .choice input:checked + span, .dw-item[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .choice input:checked + span *, .dw-item[aria-pressed="true"] > span:not(.dw-now) { color: HighlightText; }
+  .steps > .is-done, .steps > [aria-current="step"] { forced-color-adjust: none; background: Highlight; border-color: Highlight; }
+  .slot.is-filled { border: 2px solid CanvasText; }
   .scene, .seal { forced-color-adjust: none; }
 }
 
@@ -743,142 +984,231 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
   <main id="main-content" class="page-main" tabindex="-1">
     <div id="shared-preview-slot" hidden></div>
 
-    <!-- 1. 오늘: 오늘의 기운 + 생일 입력(또는 내 요약) + 열 가지 기질 흐름 -->
+    <!-- 1. 오늘: 오늘 대운이 든 사주 + 내 사주로 들어가는 버튼(또는 내 요약) + 열 가지 기질 -->
     <section id="view-home" class="view" aria-labelledby="home-heading">
       <div class="home-top">
-        <div class="day-hero">
-          <div class="day-hero-head">
-            <p class="kicker" id="home-kicker">오늘의 기운</p>
+        <div class="hero">
+          <div class="hero-head">
+            <p class="badge" id="home-kicker">오늘 대운이 든 사주</p>
             <div class="date-switch" role="group" aria-label="날짜 이동">
               <button type="button" class="date-btn" id="btn-prev-day">전날</button>
               <button type="button" class="date-btn" id="btn-today">오늘</button>
               <button type="button" class="date-btn" id="btn-next-day">다음 날</button>
             </div>
           </div>
-          <h1 id="home-heading" class="day-title" tabindex="-1"></h1>
+          <div id="hero-star"></div>
           <div class="day-scene" id="day-scene" aria-hidden="true"></div>
-          <p class="day-weather" id="day-weather"></p>
+          <div id="hero-story"></div>
         </div>
 
         <div class="home-entry">
           <article id="my-summary" class="stub" hidden></article>
 
-          <article id="start-card" class="stub">
-            <h2 class="stub-title">나는 열 가지 중 어떤 기질일까</h2>
-            <form id="profile-form" class="form" novalidate>
-              <fieldset class="bare-fieldset">
-                <legend class="sr-only">내 생년월일</legend>
-                <div class="field">
-                  <label for="input-birth">생년월일 <span class="label-note" id="birth-hint">양력 기준</span></label>
-                  <div class="birth-row">
-                    <input id="input-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="birth-hint birth-error">
-                    <button type="submit" class="btn btn-primary">내 기질 보기</button>
-                  </div>
-                  <span id="birth-error" class="field-error" role="alert" hidden></span>
-                </div>
-              </fieldset>
-
-              <details class="optional">
-                <summary>태어난 시각과 이름도 넣기 <span class="label-note" id="time-hint">몰라도 괜찮아요</span></summary>
-                <fieldset class="bare-fieldset optional-grid">
-                  <legend class="sr-only">더 자세한 정보 (선택)</legend>
-                  <div class="field">
-                    <label for="input-name">별명 또는 이름</label>
-                    <input id="input-name" name="name" type="text" maxlength="20" placeholder="한글이면 소리 풀이도 나와요" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
-                  </div>
-                  <div class="field">
-                    <label for="input-time">태어난 시각</label>
-                    <input id="input-time" name="birthTime" type="time" aria-describedby="time-hint time-error">
-                    <span id="time-error" class="field-error" role="alert" hidden></span>
-                  </div>
-                  <div class="field">
-                    <label for="input-birth-city">태어난 곳</label>
-                    <select id="input-birth-city" name="birthCity"></select>
-                  </div>
-                  <div class="field">
-                    <label for="input-current-city">지금 사는 곳</label>
-                    <select id="input-current-city" name="currentCity"></select>
-                  </div>
-                </fieldset>
-              </details>
-              <p class="fine">로그인 없이 바로 나오고, 입력한 정보는 이 브라우저에만 저장됩니다.</p>
-            </form>
+          <article id="start-card" class="stub hook">
+            <p class="hook-line" id="hook-line"></p>
+            <button type="button" class="btn btn-seal btn-block" id="btn-start-intake">내 사주에도 대운이 들었나 보기</button>
+            <p class="fine">생일만 있으면 돼요. 로그인 없이 무료이고, 입력한 정보는 이 브라우저에만 저장됩니다.</p>
           </article>
         </div>
+
+        <div class="hero-person" id="hero-person"></div>
       </div>
 
-      <section class="board" aria-labelledby="board-title">
-        <div class="board-head">
-          <h2 id="board-title" class="section-title">열 가지 기질의 오늘</h2>
-          <p class="section-lede">사주에서는 태어난 날의 첫 글자를 타고난 기질로 봅니다. 그 열 가지가 오늘의 기운을 만난 모습입니다.</p>
-        </div>
-        <div id="stem-board"></div>
-
-        <div class="publish">
-          <p class="publish-title">오늘의 열 가지 기질, 통째로 가져가기</p>
-          <div class="btn-row">
-            <button type="button" class="btn btn-line" id="btn-copy-board"><span data-icon="copy"></span>텍스트 복사</button>
-            <button type="button" class="btn btn-line" id="btn-save-board"><span data-icon="save"></span>포스터 카드 보기·저장</button>
-          </div>
+      <section class="publish" aria-labelledby="publish-title">
+        <h2 class="publish-title" id="publish-title">오늘의 주인공, 친구에게도 알려 주기</h2>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="btn-save-spotlight"><span data-icon="save"></span>오늘 대운 포스터 저장</button>
+          <button type="button" class="btn btn-line" id="btn-save-board"><span data-icon="save"></span>10기질 포스터 저장</button>
+          <button type="button" class="btn btn-line" id="btn-copy-board"><span data-icon="copy"></span>텍스트 복사</button>
         </div>
       </section>
+
+      <details class="board fold" id="board-fold">
+        <summary>
+          <h2 id="board-title" class="section-title">열 가지 기질의 오늘</h2>
+          <span class="fold-note" id="board-count"></span>
+        </summary>
+        <p class="section-lede">사주에서는 태어난 날의 첫 글자를 타고난 기질로 봅니다. 그 열 가지가 오늘의 기운을 만난 모습입니다.</p>
+        <div id="stem-board"></div>
+      </details>
     </section>
 
-    <!-- 2. 내 사주: 오늘의 운세 영수증 + 분야별 4탭 + 타고난 사주 -->
+    <!-- 2. 내 사주 입력: 한 번에 하나씩 묻는 다섯 단계 -->
+    <section id="view-intake" class="view intake" aria-labelledby="intake-heading" hidden>
+      <h1 id="intake-heading" class="sr-only" tabindex="-1">내 사주 여덟 칸 채우기</h1>
+      <div class="intake-top">
+        <div class="intake-progress">
+          <button type="button" class="text-btn back-btn" id="btn-intake-back"><span data-icon="back"></span>이전</button>
+          <ol class="steps" aria-label="입력 단계">
+            <li aria-current="step"><span class="sr-only">1단계 생년월일</span></li>
+            <li><span class="sr-only">2단계 성별</span></li>
+            <li><span class="sr-only">3단계 태어난 시각</span></li>
+            <li><span class="sr-only">4단계 관심사</span></li>
+            <li><span class="sr-only">5단계 이름</span></li>
+          </ol>
+          <span class="mono step-count" id="intake-count">1 / 5</span>
+        </div>
+        <div class="slots" id="intake-slots" role="img" aria-label="사주 여덟 칸이 비어 있어요"></div>
+        <p class="slots-note" id="intake-slots-note" aria-live="polite"></p>
+      </div>
+
+      <form id="intake-form" class="form" novalidate>
+        <div class="step" data-step="1">
+          <h2 class="step-title" id="step-title-1" tabindex="-1">언제 태어났어요?</h2>
+          <div class="birth-field" id="intake-birth-field">
+            <fieldset class="seg-set">
+              <legend class="sr-only">생년월일 기준 달력</legend>
+              <div class="seg">
+                <label><input type="radio" name="intake-calendar" value="solar" checked><span>양력</span></label>
+                <label><input type="radio" name="intake-calendar" value="lunar"><span>음력</span></label>
+              </div>
+            </fieldset>
+            <div class="field">
+              <label for="intake-birth">생년월일</label>
+              <span class="hint" id="intake-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+              <input id="intake-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="bday" enterkeyhint="next" maxlength="14" required aria-describedby="intake-birth-hint intake-birth-preview">
+              <span id="intake-birth-error" class="field-error" role="alert" hidden></span>
+              <span id="intake-birth-preview" class="live-preview" aria-live="polite"></span>
+            </div>
+            <fieldset class="seg-set leap" id="intake-leap" hidden>
+              <legend id="intake-leap-legend">윤달에 태어났나요?</legend>
+              <div class="seg">
+                <label><input type="radio" name="intake-leap" value="no" checked><span>평달</span></label>
+                <label><input type="radio" name="intake-leap" value="yes"><span>윤달</span></label>
+              </div>
+            </fieldset>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+        </div>
+
+        <div class="step" data-step="2" hidden>
+          <h2 class="step-title" id="step-title-2" tabindex="-1">성별을 골라 주세요</h2>
+          <p class="section-lede">10년마다 바뀌는 큰 운이 앞으로 흐르는지 거꾸로 흐르는지는 태어난 해와 성별로 정해져요.</p>
+          <fieldset class="bare-fieldset">
+            <legend class="sr-only">성별</legend>
+            <div class="choice-grid is-two">
+              <label class="choice"><input type="radio" name="intake-gender" value="M" required><span>남성</span></label>
+              <label class="choice"><input type="radio" name="intake-gender" value="F" required><span>여성</span></label>
+            </div>
+          </fieldset>
+          <span id="intake-gender-error" class="field-error" role="alert" hidden></span>
+          <p class="reward" id="intake-gender-reward" aria-live="polite"></p>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+        </div>
+
+        <div class="step" data-step="3" hidden>
+          <h2 class="step-title" id="step-title-3" tabindex="-1">몇 시에 태어났어요?</h2>
+          <p class="section-lede">마지막 두 칸은 태어난 시각으로 채워요. 몰라도 볼 수 있어요.</p>
+          <div class="time-field">
+            <div class="field">
+              <label for="intake-time">시각을 안다면 숫자로</label>
+              <span class="hint" id="intake-time-hint">24시간으로. 예: 1430은 오후 2시 30분</span>
+              <input id="intake-time" class="digits" name="birthTime" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="8" aria-describedby="intake-time-hint intake-time-preview">
+              <span id="intake-time-error" class="field-error" role="alert" hidden></span>
+            </div>
+            <fieldset class="shijin">
+              <legend>대충 안다면 골라 주세요</legend>
+              <div class="shijin-grid" id="intake-shijin"></div>
+              <label class="choice is-row"><input type="radio" name="intake-slot" value="unknown"><span>잘 몰라요 <small>시각 없이 보기</small></span></label>
+            </fieldset>
+            <span id="intake-time-preview" class="live-preview" aria-live="polite"></span>
+          </div>
+          <div class="ask-mom">
+            <p>기억이 안 나면 아는 사람에게 물어보세요.</p>
+            <button type="button" class="btn btn-line" data-ask-mom><span data-icon="ask"></span>엄마에게 물어보기</button>
+          </div>
+          <div class="field">
+            <label for="intake-birth-city">태어난 곳</label>
+            <span class="hint" id="intake-city-hint">같은 시각에 태어나도 서울과 부산은 해 뜨는 시각이 달라요.</span>
+            <select id="intake-birth-city" name="birthCity" aria-describedby="intake-city-hint"></select>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+        </div>
+
+        <div class="step" data-step="4" hidden>
+          <h2 class="step-title" id="step-title-4" tabindex="-1">요즘 제일 궁금한 건요?</h2>
+          <p class="section-lede">고른 주제를 결과 맨 앞에서 내 상황에 맞춰 풀어 드려요.</p>
+          <div id="intake-focus"></div>
+          <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
+          <button type="button" class="text-btn skip-btn" data-skip>건너뛰기</button>
+        </div>
+
+        <div class="step" data-step="5" hidden>
+          <h2 class="step-title" id="step-title-5" tabindex="-1">뭐라고 불러 드릴까요?</h2>
+          <div class="field">
+            <label for="intake-name">이름 또는 별명</label>
+            <span class="hint" id="intake-name-hint">한글이면 이름의 첫소리도 풀어 드려요.</span>
+            <input id="intake-name" name="name" type="text" maxlength="20" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" aria-describedby="intake-name-hint intake-name-preview">
+            <span id="intake-name-preview" class="live-preview" aria-live="polite"></span>
+          </div>
+          <button type="submit" class="btn btn-seal btn-block" id="btn-intake-finish">내 사주 결과 보기</button>
+          <button type="button" class="text-btn skip-btn" data-skip>이름 없이 보기</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 3. 내 사주: 오늘의 답 + 영수증 + 관심사 + 10년 대운 + 타고난 사주 -->
     <section id="view-me" class="view" aria-labelledby="me-heading" hidden>
-      <h1 id="me-heading" class="sr-only" tabindex="-1">오늘의 운세 영수증</h1>
+      <h1 id="me-heading" class="sr-only" tabindex="-1">내 사주 결과</h1>
 
       <div id="me-empty-state" class="stub empty" hidden>
         <h2 class="stub-title">아직 생년월일이 없어요</h2>
-        <p>생년월일 한 칸만 넣으면 타고난 기질과 오늘의 운세 영수증이 바로 나옵니다.</p>
-        <button type="button" class="btn btn-primary" id="btn-go-input">생년월일 넣으러 가기</button>
+        <p>생일부터 차례로 다섯 가지만 답하면 오늘의 운세와 10년 대운이 바로 나옵니다.</p>
+        <button type="button" class="btn btn-seal" id="btn-go-input">내 사주 여덟 칸 채우기</button>
       </div>
 
-      <div id="me-content" class="me-grid" hidden>
-        <div class="me-receipt">
-          <article class="ticket" id="my-receipt-card" aria-label="오늘의 운세 영수증"></article>
+      <div id="me-content" hidden>
+        <section class="answer" id="my-answer" aria-labelledby="answer-title"></section>
 
-          <div class="share-box">
-            <div class="btn-row">
-              <button type="button" class="btn btn-primary" id="btn-save-my-card"><span data-icon="save"></span>카드 이미지 저장</button>
-              <button type="button" class="btn btn-line" id="btn-copy-my-text"><span data-icon="copy"></span>텍스트 복사</button>
-              <button type="button" class="btn btn-line" id="btn-copy-my-link"><span data-icon="link"></span>링크 복사</button>
+        <div class="me-grid">
+          <div class="me-receipt">
+            <article class="ticket" id="my-receipt-card" aria-label="오늘의 운세 영수증"></article>
+
+            <div class="share-box">
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="btn-save-my-card"><span data-icon="save"></span>카드 이미지 저장</button>
+                <button type="button" class="btn btn-line" id="btn-copy-my-text"><span data-icon="copy"></span>텍스트 복사</button>
+                <button type="button" class="btn btn-line" id="btn-copy-my-link"><span data-icon="link"></span>링크 복사</button>
+              </div>
+              <div class="share-foot">
+                <label class="check"><input type="checkbox" id="chk-share-nickname" name="shareNickname"><span>공유할 때 내 별명 넣기</span></label>
+                <button type="button" class="text-btn" id="btn-open-profile-edit">정보 수정</button>
+              </div>
             </div>
-            <div class="share-foot">
-              <label class="check"><input type="checkbox" id="chk-share-nickname" name="shareNickname"><span>공유할 때 내 별명 넣기</span></label>
-              <button type="button" class="text-btn" id="btn-open-profile-edit">정보 수정</button>
-            </div>
+
+            <section class="block focus-card" id="my-focus" aria-labelledby="focus-title"></section>
+
+            <section class="block" aria-labelledby="domain-title">
+              <h2 class="section-title" id="domain-title">분야별 오늘</h2>
+              <div class="tablist" role="tablist" aria-labelledby="domain-title" id="domain-tablist">
+                <button type="button" role="tab" id="tab-love" aria-controls="panel-love" aria-selected="true" tabindex="0" data-domain="love">연애</button>
+                <button type="button" role="tab" id="tab-money" aria-controls="panel-money" aria-selected="false" tabindex="-1" data-domain="money">돈</button>
+                <button type="button" role="tab" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" data-domain="work">일</button>
+                <button type="button" role="tab" id="tab-condition" aria-controls="panel-condition" aria-selected="false" tabindex="-1" data-domain="condition">컨디션</button>
+              </div>
+              <div id="domain-panels">
+                <div role="tabpanel" id="panel-love" aria-labelledby="tab-love" data-panel="love" tabindex="0"><div class="tab-inner" id="panel-inner-love"></div></div>
+                <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" data-panel="money" hidden="until-found"><div class="tab-inner" id="panel-inner-money"></div></div>
+                <div role="tabpanel" id="panel-work" aria-labelledby="tab-work" data-panel="work" hidden="until-found"><div class="tab-inner" id="panel-inner-work"></div></div>
+                <div role="tabpanel" id="panel-condition" aria-labelledby="tab-condition" data-panel="condition" hidden="until-found"><div class="tab-inner" id="panel-inner-condition"></div></div>
+              </div>
+            </section>
           </div>
 
-          <section class="block" aria-labelledby="domain-title">
-            <h2 class="section-title" id="domain-title">분야별 오늘</h2>
-            <div class="tablist" role="tablist" aria-labelledby="domain-title" id="domain-tablist">
-              <button type="button" role="tab" id="tab-love" aria-controls="panel-love" aria-selected="true" tabindex="0" data-domain="love">연애</button>
-              <button type="button" role="tab" id="tab-money" aria-controls="panel-money" aria-selected="false" tabindex="-1" data-domain="money">돈</button>
-              <button type="button" role="tab" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" data-domain="work">일</button>
-              <button type="button" role="tab" id="tab-condition" aria-controls="panel-condition" aria-selected="false" tabindex="-1" data-domain="condition">컨디션</button>
-            </div>
-            <div id="domain-panels">
-              <div role="tabpanel" id="panel-love" aria-labelledby="tab-love" data-panel="love" tabindex="0"><div class="tab-inner" id="panel-inner-love"></div></div>
-              <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" data-panel="money" hidden="until-found"><div class="tab-inner" id="panel-inner-money"></div></div>
-              <div role="tabpanel" id="panel-work" aria-labelledby="tab-work" data-panel="work" hidden="until-found"><div class="tab-inner" id="panel-inner-work"></div></div>
-              <div role="tabpanel" id="panel-condition" aria-labelledby="tab-condition" data-panel="condition" hidden="until-found"><div class="tab-inner" id="panel-inner-condition"></div></div>
-            </div>
-          </section>
-        </div>
+          <div class="me-detail">
+            <section class="block" id="my-daewun" aria-labelledby="daewun-title"></section>
+            <section class="block" id="my-character" aria-labelledby="character-title"></section>
 
-        <div class="me-detail">
-          <section class="block" id="my-character" aria-labelledby="character-title"></section>
-
-          <aside class="block cross-link">
-            <p>친구나 연인의 생일을 넣으면 오늘 둘이 어떤 사이인지 볼 수 있어요.</p>
-            <button type="button" class="btn btn-line" data-view="compat">둘의 합 보기<span data-icon="arrow"></span></button>
-          </aside>
+            <aside class="block cross-link">
+              <p>친구나 연인의 생일을 넣으면 오늘 둘이 어떤 사이인지 볼 수 있어요.</p>
+              <button type="button" class="btn btn-line" data-view="compat">둘의 합 보기<span data-icon="arrow"></span></button>
+            </aside>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 3. 오늘 둘의 합 -->
+    <!-- 4. 오늘 둘의 합 -->
     <section id="view-compat" class="view" aria-labelledby="compat-heading" hidden>
       <div class="compat-grid">
         <div class="compat-entry">
@@ -888,27 +1218,63 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
           <form id="compat-form" class="form" novalidate aria-labelledby="compat-heading">
             <fieldset class="person">
               <legend>첫 번째 사람</legend>
-              <div class="field">
-                <label for="compat-birth-a">생년월일</label>
-                <input id="compat-birth-a" name="birthA" type="date" min="1900-01-01" required aria-describedby="compat-error-a">
+              <div class="birth-field" id="compat-a-birth-field">
+                <fieldset class="seg-set">
+                  <legend class="sr-only">생년월일 기준 달력</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-a-calendar" value="solar" checked><span>양력</span></label>
+                    <label><input type="radio" name="compat-a-calendar" value="lunar"><span>음력</span></label>
+                  </div>
+                </fieldset>
+                <div class="field">
+                  <label for="compat-a-birth">생년월일</label>
+                  <span class="hint" id="compat-a-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+                  <input id="compat-a-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="14" required aria-describedby="compat-a-birth-hint compat-a-birth-preview">
+                  <span id="compat-a-birth-error" class="field-error" role="alert" hidden></span>
+                  <span id="compat-a-birth-preview" class="live-preview" aria-live="polite"></span>
+                </div>
+                <fieldset class="seg-set leap" id="compat-a-leap" hidden>
+                  <legend id="compat-a-leap-legend">윤달에 태어났나요?</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-a-leap" value="no" checked><span>평달</span></label>
+                    <label><input type="radio" name="compat-a-leap" value="yes"><span>윤달</span></label>
+                  </div>
+                </fieldset>
               </div>
               <div class="field">
                 <label for="compat-name-a">별명 <span class="label-note">선택</span></label>
-                <input id="compat-name-a" name="nameA" type="text" maxlength="16" placeholder="나" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+                <input id="compat-name-a" name="name-a" type="text" maxlength="16" placeholder="나" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
               </div>
-              <span id="compat-error-a" class="field-error" role="alert" hidden></span>
             </fieldset>
             <fieldset class="person">
               <legend>두 번째 사람</legend>
-              <div class="field">
-                <label for="compat-birth-b">생년월일</label>
-                <input id="compat-birth-b" name="birthB" type="date" min="1900-01-01" required aria-describedby="compat-error-b">
+              <div class="birth-field" id="compat-b-birth-field">
+                <fieldset class="seg-set">
+                  <legend class="sr-only">생년월일 기준 달력</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-b-calendar" value="solar" checked><span>양력</span></label>
+                    <label><input type="radio" name="compat-b-calendar" value="lunar"><span>음력</span></label>
+                  </div>
+                </fieldset>
+                <div class="field">
+                  <label for="compat-b-birth">생년월일</label>
+                  <span class="hint" id="compat-b-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+                  <input id="compat-b-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="14" required aria-describedby="compat-b-birth-hint compat-b-birth-preview">
+                  <span id="compat-b-birth-error" class="field-error" role="alert" hidden></span>
+                  <span id="compat-b-birth-preview" class="live-preview" aria-live="polite"></span>
+                </div>
+                <fieldset class="seg-set leap" id="compat-b-leap" hidden>
+                  <legend id="compat-b-leap-legend">윤달에 태어났나요?</legend>
+                  <div class="seg">
+                    <label><input type="radio" name="compat-b-leap" value="no" checked><span>평달</span></label>
+                    <label><input type="radio" name="compat-b-leap" value="yes"><span>윤달</span></label>
+                  </div>
+                </fieldset>
               </div>
               <div class="field">
                 <label for="compat-name-b">별명 <span class="label-note">선택</span></label>
-                <input id="compat-name-b" name="nameB" type="text" maxlength="16" placeholder="상대" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                <input id="compat-name-b" name="name-b" type="text" maxlength="16" placeholder="상대" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
               </div>
-              <span id="compat-error-b" class="field-error" role="alert" hidden></span>
             </fieldset>
             <button type="submit" class="btn btn-primary btn-block">둘의 합 보기</button>
           </form>
@@ -943,7 +1309,7 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
     <div class="sheet-inner">
       <form method="dialog" class="sheet-close"><button type="submit" value="close" class="icon-btn" aria-label="닫기"><span data-icon="cross"></span></button></form>
       <div id="stem-dialog-body"></div>
-      <button type="button" class="btn btn-primary btn-block" id="btn-stem-to-me">내 생일로 내 기질 찾기</button>
+      <button type="button" class="btn btn-primary btn-block" id="btn-stem-to-me">내 사주에도 대운이 들었나 보기</button>
     </div>
   </dialog>
 
@@ -953,22 +1319,54 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
       <form method="dialog" class="sheet-close"><button type="submit" value="close" class="icon-btn" aria-label="닫기"><span data-icon="cross"></span></button></form>
       <h2 id="profile-dialog-title" class="sheet-title">내 정보 수정</h2>
       <form id="edit-profile-form" class="form" novalidate>
-        <fieldset class="bare-fieldset optional-grid">
-          <legend class="sr-only">내 정보</legend>
-          <div class="field field-wide">
-            <label for="edit-birth">생년월일 <span class="label-note">양력 기준</span></label>
-            <input id="edit-birth" name="birth" type="date" min="1900-01-01" required autocomplete="bday" aria-describedby="edit-error">
-            <span id="edit-error" class="field-error" role="alert" hidden></span>
-          </div>
+        <div class="birth-field" id="edit-birth-field">
+          <fieldset class="seg-set">
+            <legend class="sr-only">생년월일 기준 달력</legend>
+            <div class="seg">
+              <label><input type="radio" name="edit-calendar" value="solar" checked><span>양력</span></label>
+              <label><input type="radio" name="edit-calendar" value="lunar"><span>음력</span></label>
+            </div>
+          </fieldset>
           <div class="field">
-            <label for="edit-name">별명 또는 이름</label>
-            <input id="edit-name" name="name" type="text" maxlength="20" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+            <label for="edit-birth">생년월일</label>
+            <span class="hint" id="edit-birth-hint">숫자만 이어서. 예: 19760512 또는 760512</span>
+            <input id="edit-birth" class="digits" name="birth" type="text" inputmode="numeric" autocomplete="bday" enterkeyhint="done" maxlength="14" required aria-describedby="edit-birth-hint edit-birth-preview">
+            <span id="edit-birth-error" class="field-error" role="alert" hidden></span>
+            <span id="edit-birth-preview" class="live-preview" aria-live="polite"></span>
           </div>
-          <div class="field">
-            <label for="edit-time">태어난 시각</label>
-            <input id="edit-time" name="birthTime" type="time" aria-describedby="edit-time-error">
-            <span id="edit-time-error" class="field-error" role="alert" hidden></span>
+          <fieldset class="seg-set leap" id="edit-leap" hidden>
+            <legend id="edit-leap-legend">윤달에 태어났나요?</legend>
+            <div class="seg">
+              <label><input type="radio" name="edit-leap" value="no" checked><span>평달</span></label>
+              <label><input type="radio" name="edit-leap" value="yes"><span>윤달</span></label>
+            </div>
+          </fieldset>
+        </div>
+        <fieldset class="bare-fieldset">
+          <legend>성별 <span class="label-note">10년 대운 계산에 써요</span></legend>
+          <div class="choice-grid is-two">
+            <label class="choice"><input type="radio" name="edit-gender" value="M"><span>남성</span></label>
+            <label class="choice"><input type="radio" name="edit-gender" value="F"><span>여성</span></label>
           </div>
+        </fieldset>
+        <fieldset class="bare-fieldset edit-group">
+          <legend>태어난 시각</legend>
+          <div class="time-field">
+            <div class="field">
+              <label for="edit-time">시각을 안다면 숫자로</label>
+              <span class="hint" id="edit-time-hint">24시간으로. 예: 1430은 오후 2시 30분</span>
+              <input id="edit-time" class="digits" name="birthTime" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" maxlength="8" aria-describedby="edit-time-hint edit-time-preview">
+              <span id="edit-time-error" class="field-error" role="alert" hidden></span>
+            </div>
+            <fieldset class="shijin">
+              <legend>대충 안다면 골라 주세요</legend>
+              <div class="shijin-grid" id="edit-shijin"></div>
+              <label class="choice is-row"><input type="radio" name="edit-slot" value="unknown"><span>잘 몰라요 <small>시각 없이 보기</small></span></label>
+            </fieldset>
+            <span id="edit-time-preview" class="live-preview" aria-live="polite"></span>
+          </div>
+        </fieldset>
+        <div class="optional-grid">
           <div class="field">
             <label for="edit-birth-city">태어난 곳</label>
             <select id="edit-birth-city" name="birthCity"></select>
@@ -977,7 +1375,12 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
             <label for="edit-current-city">지금 사는 곳</label>
             <select id="edit-current-city" name="currentCity"></select>
           </div>
-        </fieldset>
+        </div>
+        <div id="edit-focus"></div>
+        <div class="field">
+          <label for="edit-name">이름 또는 별명</label>
+          <input id="edit-name" name="name" type="text" maxlength="20" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
         <div class="btn-row">
           <button type="submit" class="btn btn-primary">저장하고 다시 보기</button>
           <button type="button" class="btn btn-line" id="btn-reset-profile">저장 지우기</button>
@@ -1006,7 +1409,9 @@ input:user-invalid, input[aria-invalid="true"] { border-color: var(--hwa); borde
 'use strict';
 (() => {
 // ---- saju.js ----
-// 순수 JavaScript 만세력(사주 3주/4주), 절기 천문 계산, 서머타임·진태양시 보정, 신살·삼재·한글 소리오행 엔진
+// 순수 JavaScript 만세력(사주 3주/4주), 한국 음력 변환, 절기 천문 계산, 서머타임·진태양시 보정,
+// 12시진 버튼, 10년 대운, 신살·삼재·한글 소리오행 엔진
+
 
 const STEMS = ['갑', '을', '병', '정', '무', '기', '경', '신', '임', '계'];
 const STEMS_HANJA = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
@@ -1293,6 +1698,194 @@ function getTodayKstStr(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
+/* ---------- 날짜 도우미 ---------- */
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function toDateStr(year, month, day) {
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+function shiftDateStr(dateStr, deltaDays) {
+  const p = parseDateStr(dateStr);
+  if (!p) return getTodayKstStr();
+  const d = new Date(Date.UTC(p.year, p.month - 1, p.day + deltaDays));
+  return toDateStr(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+
+/* ---------- 한국 음력 (한국천문연구원 1900~2050년 기준 정적 표) ---------- */
+
+// 기준일 1900-01-31 = 음력 1900-01-01.
+// code >> 13 은 윤달 번호(0이면 없음), 비트 i 가 1이면 i번째 달이 30일, 0이면 29일이다(윤달은 본달 바로 뒤 칸).
+const KOREAN_LUNAR_TABLE = [
+  0x116d2, 0x752, 0xea5, 0xb64a, 0x64b, 0xa9b, 0x9556, 0x56a, 0xb59, 0x5752,
+  0x752, 0xdb25, 0xb25, 0xa4b, 0xb29b, 0xaad, 0x56a, 0x4b69, 0xba9, 0xfb52,
+  0xd92, 0xd25, 0xba4d, 0x956, 0x2b5, 0x95ad, 0x6d4, 0xda9, 0x5d92, 0xe92,
+  0xcd26, 0x527, 0xa57, 0xb2b6, 0xada, 0x6d4, 0x6ea9, 0x749, 0xf693, 0xa93,
+  0x52b, 0xca5b, 0x96d, 0xb6a, 0x9b54, 0xba4, 0xb49, 0x5a93, 0xa95, 0xf52b,
+  0x52d, 0xaad, 0xb56a, 0xdb2, 0xda4, 0x7d49, 0xd4a, 0x11a95, 0xa96, 0x556,
+  0xcab5, 0xad5, 0x6d2, 0x8ea5, 0xea5, 0xe4a, 0x6c96, 0xa9b, 0xf556, 0x56a,
+  0xb59, 0xb752, 0x752, 0x725, 0x964b, 0xa4b, 0x112ab, 0x2ad, 0x56b, 0xcb69,
+  0xda9, 0xd92, 0x9b25, 0xd25, 0x15a4d, 0xa56, 0x2b6, 0xd5ad, 0x6d4, 0xda9,
+  0xbd92, 0xe92, 0xd26, 0x6a56, 0xa57, 0x112b6, 0xb5a, 0x6d4, 0xaec9, 0x749,
+  0x693, 0x9527, 0x52b, 0xa5b, 0x555a, 0x36a, 0xfb55, 0xba4, 0xb49, 0xba93,
+  0xa95, 0x52d, 0x6a5d, 0xaad, 0x135aa, 0x5d2, 0xda5, 0xbd49, 0xd4a, 0xa95,
+  0x952d, 0x556, 0xab5, 0x55aa, 0x6d2, 0xcea5, 0xea5, 0xe4a, 0xac96, 0xc9b,
+  0x55a, 0x6ad5, 0xb69, 0x17752, 0x752, 0xb25, 0xd64b, 0xa4b, 0x4ab, 0xa55b,
+  0x56d, 0xb69, 0x5b52, 0xd92, 0xfd25, 0xd25, 0xa4d, 0xb4ad, 0x2b6, 0x5b5,
+  0x6da9,
+];
+const LUNAR_FIRST_YEAR = 1900;
+const LUNAR_LAST_YEAR = LUNAR_FIRST_YEAR + KOREAN_LUNAR_TABLE.length - 1;
+const LUNAR_EPOCH_MS = Date.UTC(1900, 0, 31);
+
+const getLunarCode = (lunarYear) => (Number.isInteger(lunarYear) ? KOREAN_LUNAR_TABLE[lunarYear - LUNAR_FIRST_YEAR] || 0 : 0);
+
+// 그해의 윤달 번호 (0이면 윤달 없음)
+function getLunarLeapMonth(lunarYear) {
+  return getLunarCode(lunarYear) >> 13;
+}
+
+// 음력 한 달의 날수 (없는 달이면 0)
+function getLunarMonthDays(lunarYear, lunarMonth, isLeap = false) {
+  const code = getLunarCode(lunarYear);
+  if (!code || !Number.isInteger(lunarMonth) || lunarMonth < 1 || lunarMonth > 12) return 0;
+  const leap = code >> 13;
+  if (isLeap && leap !== lunarMonth) return 0;
+  const slot = lunarMonth - 1 + (isLeap || (leap && lunarMonth > leap) ? 1 : 0);
+  return code & (1 << slot) ? 30 : 29;
+}
+
+function getLunarYearDays(lunarYear) {
+  const code = getLunarCode(lunarYear);
+  const slots = code >> 13 ? 13 : 12;
+  let days = 0;
+  for (let i = 0; i < slots; i++) days += code & (1 << i) ? 30 : 29;
+  return days;
+}
+
+// 음력 -> 양력. 없는 30일, 없는 윤달, 표 밖의 해는 null
+function lunarToSolar(lunarYear, lunarMonth, lunarDay, isLeap = false) {
+  const monthDays = getLunarMonthDays(lunarYear, lunarMonth, isLeap);
+  if (!monthDays || !Number.isInteger(lunarDay) || lunarDay < 1 || lunarDay > monthDays) return null;
+  let offset = lunarDay - 1;
+  for (let y = LUNAR_FIRST_YEAR; y < lunarYear; y++) offset += getLunarYearDays(y);
+  const leap = getLunarLeapMonth(lunarYear);
+  for (let m = 1; m < lunarMonth; m++) {
+    offset += getLunarMonthDays(lunarYear, m, false);
+    if (m === leap) offset += getLunarMonthDays(lunarYear, m, true);
+  }
+  if (isLeap) offset += getLunarMonthDays(lunarYear, lunarMonth, false);
+  const d = new Date(LUNAR_EPOCH_MS + offset * 86400000);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  return { dateStr: toDateStr(year, month, day), year, month, day };
+}
+
+/* ---------- 생년월일·시각을 숫자로 읽기 ---------- */
+
+function getAge(birthDateStr, todayStr) {
+  const age = Number(todayStr.slice(0, 4)) - Number(birthDateStr.slice(0, 4));
+  return todayStr.slice(5) < birthDateStr.slice(5) ? age - 1 : age;
+}
+
+// 입력을 [연, 월, 일]로 나눈다. 구분자가 있으면 그 자리대로, 없으면 8자리나 6자리로 읽는다
+function splitBirthDigits(src, todayStr, allowAmbiguousSixDigit) {
+  if (/[^\d\s.\-/,년월일]/.test(src)) return { status: 'invalid' };
+  const groups = src.split(/\D+/).filter(Boolean);
+  const pivot = Number(todayStr.slice(2, 4));
+  const fullYear = (yy) => (yy <= pivot ? 2000 + yy : 1900 + yy);
+  if (groups.length === 3) {
+    const [y, m, d] = groups;
+    if ((y.length !== 4 && y.length !== 2) || m.length > 2 || d.length > 2) return { status: 'invalid' };
+    return { status: 'ok', parts: [y.length === 2 ? fullYear(Number(y)) : Number(y), Number(m), Number(d)] };
+  }
+  const digits = groups.join('');
+  if (!digits || groups.length > 3 || digits.length > 8) return { status: 'invalid' };
+  if (groups.length === 2) return { status: 'incomplete' };
+  if (digits.length === 8) return { status: 'ok', parts: [digits.slice(0, 4), digits.slice(4, 6), digits.slice(6)].map(Number) };
+  if (digits.length !== 6) return { status: 'incomplete' };
+  // 19·20으로 시작하는 여섯 자리는 8자리를 치는 중일 수 있어, 입력이 끝났을 때만 여섯 자리로 읽는다
+  // (197605 처럼 여섯 자리로는 없는 날짜면 끝났어도 덜 친 것으로 본다)
+  const [yy, mm, dd] = [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].map(Number);
+  const isRealDate = mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31;
+  if (/^(19|20)/.test(digits) && !(allowAmbiguousSixDigit && isRealDate)) return { status: 'incomplete' };
+  return { status: 'ok', parts: [fullYear(yy), mm, dd] };
+}
+
+// status: 'empty' | 'incomplete' | 'invalid' | 'ok'. ok 가 아니면 message 에 이유가 있다
+function parseFlexibleBirthInput(
+  raw,
+  { calendar = 'solar', isLeap = false, todayStr = getTodayKstStr(), allowAmbiguousSixDigit = false } = {}
+) {
+  const src = String(raw ?? '').normalize('NFKC').trim();
+  const isLunar = calendar === 'lunar';
+  const result = {
+    status: 'empty',
+    message: '생년월일을 숫자로 넣어 주세요.',
+    calendar: isLunar ? 'lunar' : 'solar',
+    year: null,
+    month: null,
+    day: null,
+    solarDateStr: '',
+    lunar: null,
+    hasLeapMonthForInput: false,
+    age: null,
+  };
+  if (!src) return result;
+
+  const { status, parts } = splitBirthDigits(src, todayStr, allowAmbiguousSixDigit);
+  if (status !== 'ok') {
+    result.status = status;
+    result.message = '19760512처럼 숫자 여덟 자리로 넣어 주세요.';
+    return result;
+  }
+  const [y, m, d] = parts;
+  Object.assign(result, { status: 'invalid', year: y, month: m, day: d });
+  const fail = (message) => Object.assign(result, { message });
+
+  const lastYear = Number(todayStr.slice(0, 4));
+  if (y < 1900 || y > lastYear) return fail(`태어난 해는 1900년부터 ${lastYear}년까지 넣을 수 있어요.`);
+  if (m < 1 || m > 12) return fail('태어난 달은 1월부터 12월까지예요.');
+
+  let solarDateStr;
+  if (isLunar) {
+    if (y > LUNAR_LAST_YEAR) return fail(`음력은 ${LUNAR_LAST_YEAR}년까지 바꿀 수 있어요.`);
+    result.hasLeapMonthForInput = getLunarLeapMonth(y) === m;
+    const monthDays = getLunarMonthDays(y, m, isLeap);
+    if (!monthDays) return fail(`${y}년에는 윤${m}월이 없어요.`);
+    if (d < 1 || d > monthDays) return fail(`음력 ${y}년 ${isLeap ? '윤' : ''}${m}월은 ${monthDays}일까지예요.`);
+    solarDateStr = lunarToSolar(y, m, d, isLeap).dateStr;
+    result.lunar = { year: y, month: m, day: d, isLeap: Boolean(isLeap) };
+  } else {
+    const monthDays = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    if (d < 1 || d > monthDays) return fail(`${y}년 ${m}월은 ${monthDays}일까지예요.`);
+    solarDateStr = toDateStr(y, m, d);
+  }
+  if (solarDateStr > todayStr) return fail('아직 오지 않은 날짜예요. 태어난 해를 확인해 주세요.');
+  return Object.assign(result, { status: 'ok', message: '', solarDateStr, age: getAge(solarDateStr, todayStr) });
+}
+
+// '1430', '14:30', '930', '0905', '14시 30분' -> { hour, minute, timeStr }. 읽을 수 없으면 null
+function parseFlexibleTimeInput(raw) {
+  const src = String(raw ?? '').normalize('NFKC').trim();
+  if (!src || /[^\d\s:.시분]/.test(src)) return null;
+  const groups = src.split(/\D+/).filter(Boolean);
+  let hour;
+  let minute;
+  if (groups.length === 2 && groups[0].length <= 2 && groups[1].length <= 2) {
+    [hour, minute] = groups.map(Number);
+  } else if (groups.length === 1 && (groups[0].length === 3 || groups[0].length === 4)) {
+    hour = Number(groups[0].slice(0, -2));
+    minute = Number(groups[0].slice(-2));
+  } else {
+    return null;
+  }
+  if (hour > 23 || minute > 59) return null;
+  return { hour, minute, timeStr: `${pad2(hour)}:${pad2(minute)}` };
+}
+
 function getDayPillarIdx(year, month, day) {
   return mod(toJdn(year, month, day) + 49, 60);
 }
@@ -1326,12 +1919,81 @@ function withTopicParticle(word) {
   return `${word}${hasJongseong(word) ? '은' : '는'}`;
 }
 
-// 연주·월주·일주·시주 계산 (시간 모름 허용: hour === null, 또는 timeStr "HH:MM")
+/* ---------- 태양시와 12시진 ---------- */
+
+// 시계 시각을 그 도시의 태양시로 바꿀 때 더할 분. 서머타임과 경도 차이를 나눠서 돌려준다
+function getSolarOffset(year, month, day, hour, minute, city) {
+  if (city.lon === null) return { meridian: 135, dstMinutes: 0, lonMinutes: 0 };
+  const meridian = getKoreaStandardMeridian(year, month, day, hour, minute);
+  return {
+    meridian,
+    dstMinutes: isKoreaDst(year, month, day, hour, minute) ? -60 : 0,
+    lonMinutes: Math.round((city.lon - meridian) * 4),
+  };
+}
+
+const toHourBranch = (totalMinutes) => Math.floor(mod(totalMinutes + 60, 1440) / 120);
+const toClockStr = (totalMinutes) => `${pad2(Math.floor(mod(totalMinutes, 1440) / 60))}:${pad2(mod(totalMinutes, 60))}`;
+const SHIJIN_MOODS = ['한밤중', '깊은 밤', '새벽', '이른 아침', '아침', '늦은 아침', '한낮', '이른 오후', '늦은 오후', '해 질 녘', '저녁', '늦은 저녁'];
+
+// 태어난 날과 도시에 맞춘 12시진 버튼 13개. 자시는 태어난 날짜의 자정 전과 자정 후로 나눈다.
+// 시각은 그날 실제 벽시계에 찍히던 시각이다(서머타임과 옛 표준시 포함).
+function getShijinSlots(dateStr, birthCityId = 'seoul') {
+  const p = parseDateStr(dateStr);
+  if (!p) return [];
+  const city = CITIES.find((c) => c.id === birthCityId) || CITIES[0];
+  const make = (hourBranchIdx, isNightZi) => ({
+    key: `${hourBranchIdx}${isNightZi ? 'n' : ''}`,
+    hourBranchIdx,
+    isNightZi,
+    name: `${BRANCHES[hourBranchIdx]}시`,
+    label: hourBranchIdx === 0 ? `자정 ${isNightZi ? '전' : '후'} 자시` : `${BRANCHES[hourBranchIdx]}시`,
+    mood: hourBranchIdx === 0 ? `자정 ${isNightZi ? '직전' : '직후'}` : SHIJIN_MOODS[hourBranchIdx],
+    from: null,
+    to: null,
+    isNextDay: false, // 서머타임 때는 해가 정한 자정 전 자시가 다음 날 시계로 넘어간다
+  });
+  const slots = [...BRANCHES.map((_, b) => make(b, false)), make(0, true)];
+  const put = (slot, minute) => {
+    if (slot.from === null) slot.from = minute;
+    slot.to = minute;
+  };
+
+  const last = slots[12];
+  for (let minute = 0; minute < 1440 + 180; minute++) {
+    const isNextDay = minute >= 1440;
+    if (isNextDay && last.from !== null && !last.isNextDay) break;
+    const date = isNextDay ? shiftDateStr(dateStr, 1) : dateStr;
+    const [y, m, d] = date.split('-').map(Number);
+    const clock = minute % 1440;
+    const { dstMinutes, lonMinutes } = getSolarOffset(y, m, d, Math.floor(clock / 60), clock % 60, city);
+    const branch = toHourBranch(clock + dstMinutes + lonMinutes);
+    if (isNextDay) {
+      if (branch === 0 && clock + dstMinutes + lonMinutes < 0) {
+        last.isNextDay = true;
+        put(last, minute);
+      }
+      continue;
+    }
+    if (branch === 0) put(clock < 720 ? slots[0] : last, minute);
+    else if (!(branch === 11 && clock < 720)) put(slots[branch], minute);
+  }
+  return slots.map((s) => {
+    const startStr = toClockStr(s.from);
+    const endStr = toClockStr(s.to);
+    return { ...s, startStr, endStr, rangeText: `${s.isNextDay ? '다음 날 ' : ''}${startStr}~${endStr}` };
+  });
+}
+
+// 연주·월주·일주·시주 계산.
+// 시각은 셋 중 하나로 받는다: 시계 시각(timeStr 또는 hour·minute, 태양시로 보정), 12시진 버튼(hourBranchIdx, 보정 없음), 모름.
 function calculateSaju({
   dateStr,
   timeStr = '',
   hour = null,
   minute = 0,
+  hourBranchIdx = null,
+  isNightZi = false,
   birthCityId = 'seoul',
   currentCityId = '',
   name = '',
@@ -1339,68 +2001,56 @@ function calculateSaju({
   const parsed = parseDateStr(dateStr);
   if (!parsed) throw new Error('올바른 생년월일(YYYY-MM-DD, 1900~2100년)을 입력해 주세요.');
 
-  let hasTime = false;
-  let rawHour = 12;
-  let rawMin = 0;
-  const parsedTime = parseTimeStr(timeStr);
-  if (parsedTime) {
-    hasTime = true;
-    rawHour = parsedTime.hour;
-    rawMin = parsedTime.minute;
-  } else if (hour !== null && hour !== '' && Number.isFinite(Number(hour))) {
-    hasTime = true;
-    rawHour = Math.max(0, Math.min(23, Math.trunc(Number(hour))));
-    rawMin = Math.max(0, Math.min(59, Math.trunc(Number(minute || 0))));
-  }
-
   const birthCity = CITIES.find((c) => c.id === birthCityId) || CITIES[0];
   const currentCity = CITIES.find((c) => c.id === currentCityId) || null;
   const isKoreaBirth = birthCity.lon !== null;
-
-  let dstMinutes = 0;
-  let solarMinutesOffset = 0;
   const notes = [];
 
-  let stdOffsetMinutes = 540; // KST UTC+9
-  if (isKoreaBirth) {
-    const meridian = getKoreaStandardMeridian(parsed.year, parsed.month, parsed.day, rawHour, rawMin);
-    stdOffsetMinutes = meridian * 4;
-    if (hasTime) {
-      if (isKoreaDst(parsed.year, parsed.month, parsed.day, rawHour, rawMin)) {
-        dstMinutes = -60;
-        notes.push(`${parsed.year}년 서머타임 -60분 보정`);
-      }
-      solarMinutesOffset = Math.round((birthCity.lon - meridian) * 4);
-      if (solarMinutesOffset !== 0) {
-        notes.push(`${birthCity.name} 진태양시 ${solarMinutesOffset > 0 ? '+' : ''}${solarMinutesOffset}분 보정`);
-      }
+  // 시진 버튼으로 고른 시각은 이미 태양시 기준이라 다시 보정하지 않는다
+  const slotIdx = Number.isInteger(hourBranchIdx) && hourBranchIdx >= 0 && hourBranchIdx <= 11 ? hourBranchIdx : null;
+  const slotIsNightZi = slotIdx === 0 && isNightZi === true;
+
+  let hasTime = slotIdx !== null;
+  let rawHour = 12;
+  let rawMin = 0;
+  if (slotIdx === null) {
+    const parsedTime = parseTimeStr(timeStr);
+    if (parsedTime) {
+      hasTime = true;
+      rawHour = parsedTime.hour;
+      rawMin = parsedTime.minute;
+    } else if (hour !== null && hour !== '' && Number.isFinite(Number(hour))) {
+      hasTime = true;
+      rawHour = Math.max(0, Math.min(23, Math.trunc(Number(hour))));
+      rawMin = Math.max(0, Math.min(59, Math.trunc(Number(minute || 0))));
     }
+  }
+  const hasClockTime = hasTime && slotIdx === null;
+
+  const offset = getSolarOffset(parsed.year, parsed.month, parsed.day, rawHour, rawMin, birthCity);
+  const dstMinutes = hasClockTime ? offset.dstMinutes : 0;
+  const solarMinutesOffset = hasClockTime ? offset.lonMinutes : 0;
+  if (dstMinutes) notes.push(`${parsed.year}년 서머타임 -60분 보정`);
+  if (solarMinutesOffset) notes.push(`${birthCity.name} 진태양시 ${solarMinutesOffset > 0 ? '+' : ''}${solarMinutesOffset}분 보정`);
+  if (!isKoreaBirth) notes.push('해외 출생은 한국 시각 기준으로 절기를 비교하므로 절기 경계일엔 오차가 있을 수 있어요');
+
+  const birthMidnightMs = Date.UTC(parsed.year, parsed.month - 1, parsed.day);
+  const rawTotalMin = rawHour * 60 + rawMin;
+  let jdUtc;
+  let solarTotalMin; // 태어난 날짜 0시부터 잰 태양시(분). 음수면 전날, 1440 이상이면 다음 날
+  if (slotIdx !== null) {
+    solarTotalMin = slotIdx === 0 ? (slotIsNightZi ? 1410 : 30) : slotIdx * 120; // 고른 시진의 한가운데
+    jdUtc = (birthMidnightMs + (solarTotalMin - (birthCity.lon ?? 135) * 4) * 60000) / 86400000 + 2440587.5;
   } else {
-    notes.push('해외 출생은 한국 시각 기준으로 절기를 비교하므로 절기 경계일엔 오차가 있을 수 있어요');
+    solarTotalMin = rawTotalMin + dstMinutes + solarMinutesOffset;
+    jdUtc = (birthMidnightMs + (rawTotalMin - offset.meridian * 4 + dstMinutes) * 60000) / 86400000 + 2440587.5;
   }
 
-  const baseUtcMs =
-    Date.UTC(parsed.year, parsed.month - 1, parsed.day, rawHour, rawMin) -
-    stdOffsetMinutes * 60000 +
-    dstMinutes * 60000;
-  const jdUtc = baseUtcMs / 86400000 + 2440587.5;
-
-  let adjYear = parsed.year;
-  let adjMonth = parsed.month;
-  let adjDay = parsed.day;
-  let adjHour = rawHour;
-  let adjMin = rawMin;
-
-  if (hasTime && isKoreaBirth) {
-    const totalAdjustMin = dstMinutes + solarMinutesOffset;
-    const adjMs = Date.UTC(parsed.year, parsed.month - 1, parsed.day, rawHour, rawMin) + totalAdjustMin * 60000;
-    const adjDate = new Date(adjMs);
-    adjYear = adjDate.getUTCFullYear();
-    adjMonth = adjDate.getUTCMonth() + 1;
-    adjDay = adjDate.getUTCDate();
-    adjHour = adjDate.getUTCHours();
-    adjMin = adjDate.getUTCMinutes();
-  }
+  const adjDate = new Date(birthMidnightMs + solarTotalMin * 60000);
+  const adjYear = adjDate.getUTCFullYear();
+  const adjMonth = adjDate.getUTCMonth() + 1;
+  const adjDay = adjDate.getUTCDate();
+  const adjHour = adjDate.getUTCHours();
 
   // 1. Year pillar (입춘 기준)
   const lichunJd = getLichunJdUtc(parsed.year);
@@ -1443,11 +2093,10 @@ function calculateSaju({
   // 야자시(23:00~23:59): 일주는 당일 유지, 시주 천간은 다음 날 일간(dayStemIdx + 1) 적용하여 21:30 -> 23:30 -> 00:30 연속성 유지
   let hourPillar = null;
   if (hasTime) {
-    const solarTotalMin = adjHour * 60 + adjMin;
-    const hourBranchIdx = Math.floor(mod(solarTotalMin + 60, 1440) / 120);
     const stemBaseDay = adjHour === 23 ? mod(dayPillar.stemIdx + 1, 10) : dayPillar.stemIdx;
-    const hourStemIdx = mod((stemBaseDay % 5) * 2 + hourBranchIdx, 10);
-    hourPillar = formatPillar(stemBranchToIdx(hourStemIdx, hourBranchIdx));
+    const branchIdx = toHourBranch(solarTotalMin);
+    const hourStemIdx = mod((stemBaseDay % 5) * 2 + branchIdx, 10);
+    hourPillar = formatPillar(stemBranchToIdx(hourStemIdx, branchIdx));
   }
 
   const pillars = [yearPillar, monthPillar, dayPillar, ...(hourPillar ? [hourPillar] : [])];
@@ -1475,10 +2124,12 @@ function calculateSaju({
   return {
     input: {
       dateStr,
-      timeStr: hasTime ? `${String(rawHour).padStart(2, '0')}:${String(rawMin).padStart(2, '0')}` : '',
+      timeStr: hasClockTime ? toClockStr(rawTotalMin) : '',
       hasTime,
-      hour: hasTime ? rawHour : null,
-      minute: hasTime ? rawMin : 0,
+      hour: hasClockTime ? rawHour : null,
+      minute: hasClockTime ? rawMin : 0,
+      hourBranchIdx: slotIdx,
+      isNightZi: slotIsNightZi,
       birthCity,
       currentCity,
       name: safeName,
@@ -1499,6 +2150,72 @@ function calculateSaju({
     sinsal,
     nameSound,
     correctionNotes: notes,
+    birthYear: parsed.year,
+    birthJdUtc: jdUtc,
+    // 시계 시각과 태양시가 시주·일주를 바꿨는지 화면에서 설명할 때 쓴다 (시진 버튼과 모름은 null·false)
+    clockHourBranchIdx: hasClockTime ? toHourBranch(rawTotalMin) : null,
+    solarHourBranchIdx: hasClockTime ? toHourBranch(solarTotalMin) : null,
+    solarTimeStr: hasClockTime ? toClockStr(solarTotalMin) : '',
+    dstApplied: dstMinutes !== 0,
+    dayShiftedBySolarTime: hasClockTime && (solarTotalMin < 0 || solarTotalMin >= 1440),
+    clockDayPillar: formatPillar(getDayPillarIdx(parsed.year, parsed.month, parsed.day)),
+  };
+}
+
+/* ---------- 10년 대운 ---------- */
+
+// 양년생 남성과 음년생 여성은 순행, 나머지는 역행.
+// 출생 시각에서 다음(역행이면 이전) 절입까지의 날수를 3으로 나눠 시작 나이를 정하고, 월주에서 한 칸씩 옮긴다.
+// 연도는 시작 나이를 세는나이로 보고 매긴 '무렵' 값이다. endYear 는 다음 대운이 시작되는 해다.
+function calculateDaewun(saju, gender, targetDateStr) {
+  const target = parseDateStr(targetDateStr);
+  if (!saju || !target || (gender !== 'M' && gender !== 'F')) return null;
+
+  const isYangYear = saju.yearPillar.stemIdx % 2 === 0;
+  const forward = isYangYear === (gender === 'M');
+  const y = saju.birthYear;
+  const terms = [y - 1, y, y + 1].flatMap(getYearJieqiList).map((t) => t.jdUtc).sort((a, b) => a - b);
+  const birth = saju.birthJdUtc;
+  const boundary = forward ? terms.find((jd) => jd > birth) : terms.findLast((jd) => jd <= birth);
+  const daysDiff = Math.abs(boundary - birth);
+  const startAge = Math.max(1, Math.min(10, Math.round(daysDiff / 3)));
+
+  const dayStem = saju.dayPillar.stemIdx;
+  const periods = Array.from({ length: 8 }, (_, i) => {
+    const pillar = formatPillar(saju.monthPillar.idx + (forward ? i + 1 : -(i + 1)));
+    const skyGod = getTenGod(dayStem, pillar.stemIdx);
+    const groundGod = getTenGod(dayStem, BRANCH_MAIN_STEM[pillar.branchIdx]);
+    const sky = DAEWUN_SKY[skyGod.groupIdx];
+    const startYear = y + startAge - 1 + i * 10;
+    return {
+      index: i,
+      pillar,
+      startAge: startAge + i * 10,
+      endAge: startAge + i * 10 + 9,
+      startYear,
+      endYear: startYear + 10,
+      isCurrent: target.year >= startYear && target.year < startYear + 10,
+      skyGod,
+      groundGod,
+      theme: DAEWUN_THEMES[skyGod.groupIdx][groundGod.groupIdx],
+      metaphor: STEM_SCENES[dayStem][pillar.stemIdx].replace(/날$/, '10년'),
+      summary: `${sky.body} ${DAEWUN_GROUND[groundGod.groupIdx].replace('{X}', TWELVE_BRANCH_NATURES[pillar.branchIdx])}`,
+      tip: sky.tip,
+    };
+  });
+
+  const currentIndex = periods.findIndex((p) => p.isCurrent);
+  const phase = currentIndex >= 0 ? 'current' : target.year < periods[0].startYear ? 'before' : 'after';
+  return {
+    gender,
+    forward,
+    daysDiff,
+    startAge,
+    periods,
+    phase,
+    currentIndex,
+    current: periods[currentIndex] || null,
+    next: phase === 'before' ? periods[0] : periods[currentIndex + 1] && currentIndex >= 0 ? periods[currentIndex + 1] : null,
   };
 }
 
@@ -2163,8 +2880,229 @@ const COMPAT_TODAY_NOTES = {
   'rest-rest': '오늘은 둘 다 숨 고를 날이에요. 만남보다 안부 한 줄이 좋아요.',
 };
 
+// 13. 오늘 대운이 든 사주 (홈 주인공)
+// 문장은 '때 + 이야기 + 도움' 순서로 이어진다: '기운으로 치면 한겨울인데, 내 밭에만 볕이 들었어요. …'
+// 실제 날씨로 읽히지 않도록 항상 '기운으로 치면'으로 연다
+const SPOTLIGHT_LEADS = [
+  '한겨울인데', '땅이 꽁꽁 언 날인데', '새벽 숲이 깨어나는 날', '봄 들판이 북적이는 날', '땅이 촉촉하게 풀린 날', '초여름 볕이 쏟아지는 날',
+  '한낮처럼 후끈한 날', '땅이 뜨끈하게 달궈진 날', '가을바람이 선선한 날', '공기가 쨍하게 맑은 날', '들판이 바싹 마른 날', '밤물이 깊게 고인 날',
+].map((x) => `기운으로 치면 ${x}`);
+
+// SPOTLIGHT_STORIES[주인공 일간][오늘 천간]. 60일진에서 실제로 주인공이 되는 31개 조합만 적는다 (test 가 빠진 조합을 잡는다)
+const SPOTLIGHT_STORIES = [
+  {
+    8: '내 뿌리 쪽으로 큰 물길이 났어요. 월급날 아침처럼 시작부터 든든해요.',
+    9: '내 나무에만 단비가 내려요. 물 준 기억도 없는 화분이 하룻밤 새 쑥 자란 것 같은 날이에요.',
+  },
+  {
+    0: '기대어 오를 큰 나무가 옆에 섰어요. 까치발로도 안 닿던 선반을 키 큰 친구가 대신 내려 주는 날이에요.',
+    1: '들꽃끼리 한자리에 모여 피었어요. 혼자 가면 어색할 모임에 단짝이 먼저 와 있는 기분이에요.',
+    8: '꽃밭 옆으로 넉넉한 물가가 생겼어요. 목마를 때마다 누가 얼음물을 쥐여 주는 날이에요.',
+    9: '내 잎끝마다 이슬이 맺혔어요. 푹 자고 일어나 밀린 피로가 싹 지워진 아침 같아요.',
+  },
+  {
+    0: '내 불씨 옆에 마른 장작이 쌓였어요. 배터리가 꺼지기 직전에 충전기를 찾은 기분이에요.',
+    1: '마른 풀에 불이 확 옮겨붙었어요. 농담 한마디에 조용하던 단톡방이 통째로 살아나는 날이에요.',
+    3: '해 옆에 조명까지 켜졌어요. 편의점에 가는 길도 레드카펫처럼 느껴지는 날이에요.',
+  },
+  {
+    0: '내 난로 옆에 장작이 넉넉히 쌓였어요. 열 때마다 먹을 게 있는 냉장고처럼 마음이 느긋해요.',
+    1: '꺼질 듯하던 불씨가 마른 풀을 만났어요. 포기하고 덮어 둔 일이 입김 한 번에 다시 살아나요.',
+    2: '내 촛불 옆에 해가 떴어요. 조용히 해 온 일을 누가 대신 크게 자랑해 주는 날이에요.',
+  },
+  {
+    2: '내 산꼭대기부터 볕이 내려와요. 제일 따뜻한 자리에 먼저 앉은 사람처럼 여유가 생겨요.',
+    3: '깊은 산에 등불이 하나씩 켜져요. 헤매던 골목에서 길 안내 표지판을 만난 기분이에요.',
+    4: '내 산 옆에 든든한 산이 하나 더 섰어요. 무거운 소파를 같이 들어 줄 사람이 생긴 날이에요.',
+  },
+  {
+    2: '내 밭에만 따뜻한 볕이 들었어요. 굳어 있던 일이 버터처럼 스르르 풀려요.',
+    3: '내 온실에 등이 켜졌어요. 전기장판을 미리 켜 둔 이불 속처럼 뭐든 편하게 자라요.',
+    5: '내 밭 옆에 이웃 밭이 이어졌어요. 김장하는 날 옆집이 고무장갑까지 끼고 와 준 것 같아요.',
+  },
+  {
+    4: '큰 산이 나를 든든히 품어 줘요. 무서운 형이 생긴 막내처럼 목소리에 힘이 들어가요.',
+    5: '고운 흙이 내 모난 데를 감싸 줘요. 까칠하게 굴어도 다들 웃으며 받아 주는 날이에요.',
+    7: '투박한 원석 옆에 보석이 놓였어요. 잘 차려입은 친구와 걸었더니 나까지 멋져 보이는 날이에요.',
+  },
+  {
+    4: '큰 산이 나를 금고처럼 지켜 줘요. 귀중품을 맡기고 나온 여행 첫날처럼 어깨가 가벼워요.',
+    5: '부드러운 흙이 나를 받쳐 줘요. 벨벳 방석 위에 올라앉은 듯 어딜 가도 대접받는 하루예요.',
+    6: '거친 돌 옆에 놓이니 내 빛이 더 또렷해요. 긴 줄에서 내 이름만 먼저 불리는 날이에요.',
+  },
+  {
+    6: '바위샘이 터져 내 바다로 흘러들어요. 리필이 무료인 가게처럼 써도 써도 다시 채워져요.',
+    7: '맑은 샘물이 내 바다에 조용히 보태져요. 줄었을 줄 알았던 통장 잔액이 늘어 있는 기분이에요.',
+    9: '빗방울이 하나둘 내 바다로 모여요. 혼자 하려던 일에 손이 자꾸 보태져 금세 판이 커져요.',
+  },
+  {
+    6: '바위에 맺힌 물방울이 모여 물줄기가 됐어요. 한 푼씩 넣은 저금통이 어느새 꽉 찬 걸 발견하는 날이에요.',
+    7: '차가운 보석에 이슬이 맺혔어요. 샤워하다가 며칠 막힌 문제의 답이 떠오르는 날이에요.',
+    8: '내 빗물이 큰 바다를 만났어요. 작은 목소리에 마이크가 쥐어진 듯 말이 멀리까지 가요.',
+    9: '가랑비에 가랑비가 겹쳤어요. 티도 안 나던 노력이 오늘은 멀리서도 보여요.',
+  },
+];
+
+const SPOTLIGHT_HELPS = {
+  guiin: ['게다가 도와줄 손님까지 문을 두드려요.', '마침 딱 필요한 사람이 먼저 연락해 오는 날이기도 해요.', '비 오는 날 옆 사람이 우산을 씌워 주는 운까지 붙었어요.'],
+  plain: ['미뤄 둔 일 하나를 꺼내기에 딱 좋아요.', '망설이던 말이 있다면 오늘 꺼내는 쪽이 유리해요.', '남을 기다리지 않아도 내 힘으로 밀고 갈 수 있어요.'],
+};
+
+// '이런 사람이에요': 기질마다 일상에서 바로 떠오르는 모습 하나
+const STEM_PEOPLE = [
+  '메뉴를 한번 정하면, 식당 문이 닫혀 있어도 그 메뉴 파는 집을 다시 찾는 사람',
+  '웃으면서 양보하는 것 같은데 어느새 창가 자리에 앉아 있는 사람',
+  '비밀을 맡기면 입은 다물어도 표정에서 이미 들키는 사람',
+  '친구가 머리끝만 살짝 다듬어도 제일 먼저 알아보는 사람',
+  '다들 뛰어서 건널 때 혼자 다음 신호를 기다리는 사람',
+  '가방에서 물티슈, 간식, 충전기가 차례로 나오는 사람',
+  '“이거 별로야?”라고 물으면 정말로 별로라고 답하는 사람',
+  '남의 집 액자가 살짝 기울어도 그냥 못 지나가는 사람',
+  '“무슨 생각 해?”라고 물으면 한참 있다 “아무 생각 안 해”라고 하는 사람',
+  '“괜찮아”라는 말투만 듣고도 안 괜찮은 걸 알아채는 사람',
+];
+
+// 14. 10년 대운: 십신 묶음 [비겁, 식상, 재성, 관성, 인성] 을 하늘 × 땅으로 겹쳐 읽는다
+const DAEWUN_THEMES = [
+  ['내 이름 석 자로 서는 10년', '친구와 판을 벌이는 10년', '함께 벌고 똑똑히 나누는 10년', '동료와 큰 고개를 넘는 10년', '든든한 내 편이 생기는 10년'],
+  ['하고 싶은 걸 꺼내 놓는 10년', '재주가 활짝 피는 10년', '재주가 밥이 되는 10년', '할 말은 하고 지킬 건 지키는 10년', '배운 걸 내 식으로 풀어내는 10년'],
+  ['내 몫을 또렷이 챙기는 10년', '솜씨로 곳간을 채우는 10년', '살림이 커지는 10년', '벌이와 책임이 함께 크는 10년', '공부한 만큼 실속이 붙는 10년'],
+  ['부딪치며 단단해지는 10년', '정해진 틀에서 재주를 뽐내는 10년', '자리와 벌이가 같이 오는 10년', '맡은 일로 이름이 서는 10년', '윗사람이 끌어 주는 10년'],
+  ['쉬어 가며 힘을 모으는 10년', '배워서 바로 써먹는 10년', '배움이 재산이 되는 10년', '자격과 자리를 갖추는 10년', '뿌리를 깊이 내리는 10년'],
+];
+
+const DAEWUN_SKY = [
+  { body: '나와 닮은 사람이 곁에 늘어나는 시기예요. 배짱이 붙어 독립하거나 함께 일을 벌이기 좋은 대신, 네 것과 내 것이 헷갈리기 쉬워요.', tip: '돈과 역할은 시작할 때 글로 나눠 적어 두세요.' },
+  { body: '속에 담아 둔 말과 솜씨가 밖으로 나오는 시기예요. 보여 줄수록 기회가 오지만, 쉬지 않고 쏟으면 금방 바닥나요.', tip: '일을 하나 늘릴 때마다 쉬는 날도 하루 정해 두세요.' },
+  { body: '손에 잡히는 결과를 챙기는 시기예요. 돈과 살림을 굴릴 일이 늘어나는 만큼 욕심도 같이 커져요.', tip: '새로 벌이기 전에 지금 가진 것부터 종이 한 장에 정리하세요.' },
+  { body: '맡는 자리와 지킬 약속이 늘어나는 시기예요. 무게만큼 이름값도 올라가지만, 혼자 다 지면 먼저 지쳐요.', tip: '거절할 일의 기준을 세 가지만 미리 정해 두세요.' },
+  { body: '배우고 기대며 힘을 채우는 시기예요. 이끌어 줄 사람이 가까이 오는 대신, 생각만 하다 때를 놓치기 쉬워요.', tip: '배운 것은 일주일 안에 작게라도 한 번 써 보세요.' },
+];
+
+// {X} 자리에 그 대운 땅의 이름이 들어간다
+const DAEWUN_GROUND = [
+  '생활의 바탕에는 ‘{X}’ 기운이 깔려 내 편이 되어 줘요.',
+  '생활의 바탕에는 ‘{X}’ 기운이 깔려 하고 싶은 일을 밖으로 밀어 줘요.',
+  '생활의 바탕에는 ‘{X}’ 기운이 깔려 애쓴 만큼 손에 남는 게 있어요.',
+  '생활의 바탕에는 ‘{X}’ 기운이 깔려 느슨해질 때마다 자세를 잡아 줘요.',
+  '생활의 바탕에는 ‘{X}’ 기운이 깔려 지칠 때 돌아가 쉴 곳이 되어 줘요.',
+];
+
+// 15. 요즘 제일 궁금한 것: 주제와 세부 상황
+const FOCUS_TOPICS = [
+  { key: 'love', label: '연애', hint: '설렘부터 부부 사이까지', ask: '지금은 어느 쪽이에요?', situations: [{ key: 'solo', label: '솔로' }, { key: 'dating', label: '연애 중' }, { key: 'married', label: '기혼' }] },
+  { key: 'money', label: '돈', hint: '모으고 쓰고 불리는 일', ask: '요즘 뭐가 제일 신경 쓰여요?', situations: [{ key: 'save', label: '저축·모으기' }, { key: 'invest', label: '투자·재테크' }, { key: 'spend', label: '지출 관리' }, { key: 'earn', label: '수입 늘리기' }] },
+  { key: 'work', label: '일', hint: '회사, 시험, 내 가게', ask: '지금 하는 일은요?', situations: [{ key: 'employee', label: '직장인' }, { key: 'jobseek', label: '구직·이직' }, { key: 'student', label: '학생·수험' }, { key: 'self', label: '자영업·프리랜서' }] },
+  { key: 'condition', label: '컨디션', hint: '몸과 마음의 배터리', ask: '어디가 제일 신경 쓰여요?', situations: [{ key: 'fatigue', label: '피로·수면' }, { key: 'stress', label: '마음·스트레스' }, { key: 'fitness', label: '체력·운동' }] },
+];
+
+// FOCUS_COPY[주제][상황][분야 흐름]. any 는 주제만 고르고 상황은 건너뛴 경우다. 팁 두 개는 하루씩 번갈아 나온다
+const FOCUS_COPY = {
+  love: {
+    solo: {
+      rise: { title: '오늘은 내 쪽으로 자동문이 열려요', body: '가까이 가기만 해도 문이 스르르 열리는 날이에요. 새로운 사람 앞에서 평소보다 말이 술술 나오고, 별것 아닌 농담도 잘 먹혀요.', tips: ['연락처만 저장해 둔 사람에게 안부 한 줄 보내기', '모임 초대가 오면 일단 간다고 답하기'] },
+      steady: { title: '진열장을 천천히 구경하는 날', body: '마음에 드는 물건을 찾아도 바로 집어 들 필요는 없어요. 누가 괜찮은지 눈으로만 익혀 두면 다음 기회에 덜 떨려요.', tips: ['나와 잘 맞는 사람의 특징 세 가지 적어 보기', '새로 알게 된 사람에게 질문 하나 더 하기'] },
+      rest: { title: '오늘 소개팅 앱은 새벽 편의점이에요', body: '배고플 때 고르면 뭐든 맛있어 보이죠. 외로워서 누른 버튼은 내일 아침에 고개를 갸웃하게 만들어요. 오늘은 나부터 챙기세요.', tips: ['혼자 먹는 저녁을 제일 좋아하는 메뉴로 차리기', '지난 인연의 사진첩은 오늘 열지 않기'] },
+    },
+    dating: {
+      rise: { title: '둘 사이 와이파이가 다섯 칸인 날', body: '한마디만 해도 끊김 없이 전해져요. 미뤄 둔 데이트 약속이나 고맙다는 말을 꺼내면 평소보다 반응이 두 배로 돌아와요.', tips: ['다음 데이트 장소를 내가 먼저 정해서 보내기', '연인의 오늘 모습 하나를 콕 집어 칭찬하기'] },
+      steady: { title: '늘 먹던 김치찌개가 제일 맛있는 날', body: '특별한 이벤트가 없어도 둘 사이가 편안해요. 새로운 맛집을 찾느라 애쓰기보다 자주 가던 곳에서 오래 이야기해 보세요.', tips: ['처음 만난 날 이야기를 다시 꺼내 보기', '답장이 늦어도 이유를 묻지 않고 기다려 주기'] },
+      rest: { title: '말풍선에 가시가 돋는 날', body: '“알아서 해”가 정말 알아서 하라는 뜻으로 들리지 않는 날이에요. 메시지로 따지면 오해가 눈덩이처럼 불어나니 중요한 얘기는 얼굴을 보고 하세요.', tips: ['서운한 말은 “나는 이래서 속상했어”로 시작하기', '오늘 다툼은 저녁을 먹은 뒤에 이야기하기'] },
+    },
+    married: {
+      rise: { title: '집 안에 난로가 켜진 날', body: '같은 집에 살아도 온도가 다른 날이 있는데 오늘은 따뜻한 쪽이에요. 수고했다는 한마디가 잔소리 열 마디보다 멀리 가요.', tips: ['설거지나 분리수거 하나를 말없이 먼저 해 두기', '배우자가 좋아하는 간식 하나 사 들고 들어가기'] },
+      steady: { title: '둘이서 잘 굴리는 두발자전거', body: '한 사람이 페달을 밟으면 한 사람이 방향을 잡아요. 집안일도 돈 얘기도 오늘은 차분하게 나눌 수 있으니 작은 것 하나만 정리해 보세요.', tips: ['이번 주 집안일 하나의 담당을 바꿔 보기', '배우자의 하루를 중간에 끊지 않고 끝까지 들어 주기'] },
+      rest: { title: '양말 한 짝이 전쟁이 되는 날', body: '뒤집어 벗은 양말이 십 년 전 이야기까지 불러올 수 있어요. 오늘 눈에 거슬리는 건 대부분 피곤해서 그래요.', tips: ['지적할 게 보이면 물 한 잔 마시고 다시 보기', '저녁 먹고 삼십 분은 각자 쉬는 시간으로 두기'] },
+    },
+    any: {
+      rise: { title: '마음의 신호등이 초록불이에요', body: '먼저 다가가면 상대도 한 걸음 나오는 날이에요. 거창한 말보다 짧고 솔직한 한마디가 잘 전해져요.', tips: ['고마운 마음을 오늘 안에 말로 꺼내기', '보고 싶은 사람에게 먼저 연락하기'] },
+      steady: { title: '미지근해서 오래 마시기 좋은 차', body: '뜨겁지도 차갑지도 않은 하루예요. 관계를 바꾸려 들기보다 지금의 편안함을 즐기면 돼요.', tips: ['상대의 말을 한 번 되물어 주기', '답장 속도에 의미를 두지 않기'] },
+      rest: { title: '마음에 우산이 필요한 날', body: '작은 말에도 금방 젖는 날이에요. 상대를 시험하지 말고 오늘은 내 기분부터 말려 주세요.', tips: ['서운한 말은 내일 오전에 꺼내기', '혼자 걷는 시간 십 분 만들기'] },
+    },
+  },
+  money: {
+    save: {
+      rise: { title: '저금통이 배부르다고 트림하는 날', body: '모으는 재미가 붙는 날이에요. 작은 돈이라도 오늘 옮겨 두면 다음 달의 내가 큰절을 해요.', tips: ['커피 한 잔 값을 바로 저축 통장으로 옮기기', '자동이체 날짜를 월급 다음 날로 맞추기'] },
+      steady: { title: '티끌이 조용히 줄을 서는 날', body: '눈에 띄게 늘지는 않아도 새지 않는 하루예요. 큰 결심보다 하던 대로 이어 가는 쪽이 이겨요.', tips: ['통장별 잔액을 한 번씩만 확인하기', '모으는 이유를 통장 이름으로 바꿔 적기'] },
+      rest: { title: '저금통에 손이 들어가는 날', body: '“이번 한 번만”이라는 말이 유난히 달콤해요. 오늘 깨면 다시 붙이는 데 석 달이 걸리니 비상금은 못 본 척하세요.', tips: ['저축 앱 알림과 결제 앱을 오늘만 꺼 두기', '꼭 필요한 돈인지 내일 아침에 다시 보기'] },
+    },
+    invest: {
+      rise: { title: '돋보기가 유난히 잘 보이는 날', body: '숫자와 자료가 눈에 잘 들어와요. 다만 잘 보인다고 바로 뛰어들 일은 아니에요. 오늘은 공부한 내용이 오래 남는 날로 쓰세요.', tips: ['관심 있는 곳의 수수료와 조건을 표로 비교하기', '내가 감당할 수 있는 손실 금액부터 적어 두기'] },
+      steady: { title: '낚싯대를 드리우고 기다리는 날', body: '자꾸 건져 올리면 물고기가 놀라 달아나요. 화면을 들여다보는 횟수만 줄여도 오늘은 잘한 거예요.', tips: ['시세 확인은 하루 한 번으로 줄이기', '처음 세운 계획을 다시 읽어 보기'] },
+      rest: { title: '남의 수익 인증이 유난히 빛나는 날', body: '옆집 잔디가 형광 초록으로 보이는 날이에요. 조급해서 누른 버튼은 대개 비싼 수업료가 돼요.', tips: ['새로운 매수나 매도 결정은 하루 미루기', '투자 이야기 단톡방을 저녁까지 무음으로 두기'] },
+    },
+    spend: {
+      rise: { title: '장바구니에 거름망이 달린 날', body: '필요한 것과 갖고 싶은 것이 저절로 갈라져 보여요. 미뤄 둔 구독 정리도 오늘 하면 금방 끝나요.', tips: ['안 쓰는 구독 하나 해지하기', '꼭 필요했던 물건 하나를 할인받아 사기'] },
+      steady: { title: '지갑이 얌전히 앉아 있는 날', body: '큰 지출만 없으면 무난하게 지나가요. 오늘 쓸 돈을 아침에 정해 두면 저녁에 영수증을 봐도 떳떳해요.', tips: ['오늘 쓸 금액을 미리 정해서 적어 두기', '이번 주 카드 내역을 일 분만 훑어보기'] },
+      rest: { title: '배달 앱이 이름을 불러요', body: '피곤한 날의 지갑은 입이 커요. 최소 주문 금액을 채우려고 담은 메뉴가 제일 비싼 메뉴예요.', tips: ['냉장고에 있는 재료로 한 끼 해결하기', '밤 열 시 이후에는 결제하지 않기'] },
+    },
+    earn: {
+      rise: { title: '내 솜씨에 가격표를 붙여 볼 날', body: '늘 공짜로 해 주던 일이 사실은 돈이 되는 재주예요. 값을 부르는 게 어색해도 오늘은 상대가 고개를 끄덕일 확률이 커요.', tips: ['내가 해 줄 수 있는 일을 한 줄로 소개해 보기', '받을 금액을 먼저 숫자로 정해 두기'] },
+      steady: { title: '씨앗에 물 주는 날', body: '당장 열매는 없어도 뿌리가 자라요. 새 부업을 찾기보다 이미 하던 일의 다음 한 칸을 채워 보세요.', tips: ['하루 이십 분만 부수입 준비에 쓰기', '예전에 받은 칭찬에서 팔 만한 재주 찾기'] },
+      rest: { title: '달콤한 제안에 돋보기가 필요한 날', body: '“쉽게 번다”는 말이 유난히 솔깃해요. 정말 쉬우면 나한테까지 올 리가 없어요. 조건부터 천천히 읽으세요.', tips: ['돈을 먼저 내라는 제안은 바로 거절하기', '계약 조건은 믿을 만한 사람에게 한 번 보여 주기'] },
+    },
+    any: {
+      rise: { title: '지갑에 볕이 드는 날', body: '실속을 알아보는 눈이 밝아져요. 미뤄 둔 돈 정리 하나를 끝내면 기분까지 두둑해져요.', tips: ['미뤄 둔 환불이나 포인트부터 챙기기', '고정 지출 하나를 더 싼 조건으로 바꾸기'] },
+      steady: { title: '돈이 제자리에 앉아 있는 날', body: '들어오는 만큼 나가는 하루예요. 큰 결정 없이 평소대로만 쓰면 충분해요.', tips: ['오늘 쓴 돈을 자기 전에 한 줄로 적기', '충동구매는 장바구니까지만 담기'] },
+      rest: { title: '지갑에 작은 구멍이 난 날', body: '큰돈보다 잔돈이 새는 날이에요. 소액 결제가 모이면 저녁에 깜짝 놀라요.', tips: ['만 원 넘는 결제는 한 번 더 생각하기', '자동 결제 알림을 켜 두기'] },
+    },
+  },
+  work: {
+    employee: {
+      rise: { title: '엘리베이터가 층마다 딱 맞춰 와요', body: '보고도 결재도 기다림 없이 풀리는 날이에요. 미뤄 둔 건의나 연차 이야기를 꺼내기에도 좋은 때예요.', tips: ['제일 까다로운 보고를 오전에 끝내기', '내가 한 일은 내 이름으로 정리해서 공유하기'] },
+      steady: { title: '책상 서랍이 정리되는 날', body: '큰 칭찬도 큰 사고도 없는 날이에요. 이럴 때 밀린 메일을 비워 두면 다음 바쁜 날에 숨 쉴 틈이 생겨요.', tips: ['안 읽은 메일 다섯 통만 처리하기', '회의에서 정한 일을 두 줄로 남겨 두기'] },
+      rest: { title: '회의가 회의를 낳는 날', body: '“잠깐만요”로 시작한 일이 퇴근까지 따라와요. 떠넘겨진 일까지 받으면 내 일이 울어요. 순서부터 정하고 움직이세요.', tips: ['새 요청에는 “언제까지 필요하세요?”부터 묻기', '욱하는 메일은 임시 보관함에 넣어 두기'] },
+    },
+    jobseek: {
+      rise: { title: '이력서에 형광펜이 칠해지는 날', body: '내 장점이 다른 사람 눈에 잘 띄는 날이에요. 다듬고 또 다듬던 지원서가 있다면 오늘 보내는 쪽이 유리해요.', tips: ['마음에 둔 공고 하나에 오늘 지원하기', '자기소개 첫 문장을 결론부터 고쳐 쓰기'] },
+      steady: { title: '지도를 펴고 길을 고르는 날', body: '당장 연락이 오지 않아도 멈춘 게 아니에요. 가고 싶은 곳과 갈 수 있는 곳을 나눠 보면 다음 걸음이 또렷해져요.', tips: ['공고 세 개를 같은 기준으로 비교해 보기', '함께 일했던 사람에게 안부 묻기'] },
+      rest: { title: '합격 통보보다 광고 문자가 먼저 오는 날', body: '휴대폰이 울릴 때마다 심장이 먼저 뛰어요. 답이 늦는 건 그쪽 일정 때문이지 내 값어치 때문이 아니에요.', tips: ['메일함 확인은 오전과 오후 한 번씩만 하기', '지원과 상관없는 즐거운 일 하나 하기'] },
+    },
+    student: {
+      rise: { title: '책장이 저절로 넘어가는 날', body: '어제는 외계어 같던 문장이 오늘은 한국어로 보여요. 제일 자신 없던 단원을 펼치면 생각보다 금방 넘어가요.', tips: ['제일 싫은 과목부터 사십 분 하기', '틀린 문제 세 개를 말로 설명해 보기'] },
+      steady: { title: '벽돌을 한 장씩 올리는 날', body: '확 늘었다는 느낌은 없어도 담은 분명히 높아지고 있어요. 새 문제집을 사기보다 풀던 것을 마저 끝내세요.', tips: ['오늘 분량을 반으로 줄이고 반드시 끝내기', '어제 배운 것을 오 분만 다시 보기'] },
+      rest: { title: '같은 줄만 일곱 번 읽는 날', body: '눈은 책에 있는데 마음은 놀이터에 있어요. 억지로 앉아 있기보다 짧게 끊어서 하고 일찍 자는 편이 남아요.', tips: ['이십 분 공부하고 오 분 걷기', '휴대폰을 다른 방에 두고 시작하기'] },
+    },
+    self: {
+      rise: { title: '가게 앞에 저절로 줄이 서는 날', body: '내가 하는 일을 알릴수록 손님이 붙는 날이에요. 미뤄 둔 홍보 글이나 견적서를 오늘 내보내 보세요.', tips: ['대표 작업이나 상품 사진 한 장 새로 올리기', '예전 손님에게 먼저 안부 전하기'] },
+      steady: { title: '장부가 조용히 웃는 날', body: '대박은 없어도 새는 곳을 막기 좋은 날이에요. 매출만 보지 말고 나가는 비용도 같이 들여다보세요.', tips: ['못 받은 돈이 있는지 확인하고 한 건 연락하기', '재료비나 고정비 하나를 다시 비교하기'] },
+      rest: { title: '진상 손님도 단골처럼 오는 날', body: '모든 요구를 들어주면 남는 건 피로뿐이에요. 급한 부탁일수록 조건을 글로 적고 시작하세요.', tips: ['추가 요청에는 추가 금액을 함께 말하기', '쉬는 시간을 안내문으로 써 붙이기'] },
+    },
+    any: {
+      rise: { title: '톱니가 착착 맞는 날', body: '손대는 일마다 속도가 붙어요. 제일 무거운 일부터 치우면 오후가 통째로 내 시간이 돼요.', tips: ['가장 미루던 일을 첫 시간에 시작하기', '막힌 부분은 아는 사람에게 바로 묻기'] },
+      steady: { title: '평평한 길을 걷는 날', body: '오르막도 내리막도 없어서 걷기 좋아요. 욕심내지 말고 정한 만큼만 끝내세요.', tips: ['오늘 끝낼 일 세 개만 적기', '끝낸 일에 줄을 그으며 확인하기'] },
+      rest: { title: '신발 끈이 자꾸 풀리는 날', body: '작은 실수가 발목을 잡는 날이에요. 빨리 가려고 뛰기보다 멈춰서 끈부터 묶으세요.', tips: ['보내기 전에 날짜와 숫자 다시 보기', '새로운 일은 내일부터 시작하기'] },
+    },
+  },
+  condition: {
+    fatigue: {
+      rise: { title: '밤새 충전기가 제대로 꽂힌 날', body: '눈이 알람보다 먼저 떠지는 날이에요. 기운이 남는다고 밤까지 다 쓰지 말고 조금 남겨 두면 내일도 가벼워요.', tips: ['오전에 햇빛을 십 분 쬐기', '평소 자던 시간을 오늘도 지키기'] },
+      steady: { title: '배터리가 반쯤 남은 날', body: '오후까지는 충분하지만 저녁 약속까지 얹으면 깜빡거려요. 중간에 한 번만 충전해 주세요.', tips: ['점심 먹고 십 분 눈 감고 있기', '오후 세 시 이후에는 커피 대신 물 마시기'] },
+      rest: { title: '이불이 나를 놓아주지 않는 날', body: '의지가 약해서가 아니라 잠이 밀린 거예요. 밀린 잠은 이자가 붙으니 오늘은 한 푼이라도 갚으세요.', tips: ['평소보다 한 시간 일찍 불 끄기', '잠들기 전 휴대폰은 손이 안 닿는 곳에 두기'] },
+    },
+    stress: {
+      rise: { title: '마음에 창문이 열린 날', body: '답답하던 생각에 바람이 통해요. 며칠째 맴돌던 걱정도 오늘 종이에 적으면 생각보다 짧아요.', tips: ['걱정거리를 적고 해결할 수 있는 것에 동그라미 치기', '좋아하는 사람에게 시시한 이야기 하기'] },
+      steady: { title: '마음이 잔잔한 호수 같은 날', body: '누가 돌을 던지지만 않으면 고요해요. 시끄러운 소식과 단톡방은 조금 멀리 두세요.', tips: ['뉴스와 SNS 보는 시간을 반으로 줄이기', '따뜻한 차를 아무것도 안 하고 마시기'] },
+      rest: { title: '머릿속에 창이 스무 개 떠 있는 날', body: '느려진 컴퓨터는 혼내지 말고 창부터 닫아야 해요. 오늘 꼭 필요한 걱정 하나만 남기고 나머지는 내일로 넘기세요.', tips: ['숨을 길게 내쉬기 다섯 번 하기', '거절하고 싶은 약속 하나를 정중히 미루기'] },
+    },
+    fitness: {
+      rise: { title: '계단이 평지처럼 느껴지는 날', body: '몸이 먼저 움직이고 싶어 해요. 미뤄 둔 운동을 시작하기 좋은데, 첫날부터 욕심내면 내일 계단이 무서워져요.', tips: ['평소보다 십 분만 더 걷기', '운동복을 미리 꺼내 문 앞에 두기'] },
+      steady: { title: '운동화 끈만 묶어도 성공인 날', body: '기록을 깨는 날이 아니라 이어 가는 날이에요. 짧게라도 하면 내일의 핑계가 하나 줄어요.', tips: ['스트레칭 다섯 분만 하기', '한 정거장 먼저 내려 걷기'] },
+      rest: { title: '근육이 파업한 날', body: '무거운 걸 들수록 몸이 투덜대요. 쉬는 것도 운동 계획의 일부예요. 오늘은 풀어 주는 쪽으로 가세요.', tips: ['따뜻한 물로 씻고 종아리 주무르기', '강한 운동은 내일로 미루고 가볍게 걷기'] },
+    },
+    any: {
+      rise: { title: '몸에 바람이 잘 통하는 날', body: '걸음이 가볍고 밥맛도 좋아요. 이 기세로 미뤄 둔 산책 약속을 잡아 보세요.', tips: ['점심 먹고 십 분 걷기', '물 한 병을 저녁까지 다 마시기'] },
+      steady: { title: '적당히 데운 밥 같은 날', body: '무리하지만 않으면 끝까지 편안해요. 끼니와 잠 시간만 지키면 충분해요.', tips: ['끼니를 거르지 않고 천천히 먹기', '어깨를 크게 세 번 돌리기'] },
+      rest: { title: '절전 모드로 버티는 날', body: '화면이 어두워진 건 고장이 아니라 아끼는 중이에요. 오늘 할 일을 하나 줄여 주세요.', tips: ['약속 하나를 줄이고 일찍 눕기', '자극적인 음식 대신 속 편한 음식 먹기'] },
+    },
+  },
+};
+
+// 16. 태어난 시각을 물어보는 메시지
+const ASK_MOM_MESSAGE = '엄마, 나 몇 시에 태어났어? 사주 보는데 태어난 시각이 필요하대. 정확하지 않아도 되니까 아침이었는지 밤이었는지라도 알려 줘!';
+
 // ---- fortune.js ----
-// 결정적(deterministic) 오늘 운세 엔진: 10일간 기질 흐름 · 60일주 오늘 카드 · 개인 운세 · 오늘 둘의 합
+// 결정적(deterministic) 오늘 운세 엔진: 10일간 기질 흐름 · 오늘 대운이 든 사주 · 60일주 오늘 카드 · 개인 운세 · 오늘 둘의 합
 // 실시간 AI 호출이 없고, 같은 생일·같은 날짜면 어느 기기와 공유 링크에서든 같은 결과가 나온다.
 // 내부 가중치(weight)는 흐름 3단계를 나누는 데만 쓰고 화면에는 숫자로 보여 주지 않는다.
 
@@ -2306,6 +3244,73 @@ function getDailyStemFlow(dateStr) {
   return { dateStr, todayPillar, weather, groups, byStem };
 }
 
+/* ---------- 오늘 대운이 든 사주 ---------- */
+
+// 천을귀인: 일간마다 귀인이 되는 지지 두 개
+const GUIIN_BRANCHES = [[1, 7], [0, 8], [11, 9], [11, 9], [1, 7], [0, 8], [1, 7], [2, 6], [3, 5], [3, 5]];
+const GUIIN_BONUS = 3;
+const REPRESENTATIVE_ORDER = ['yukhap', 'samhap', 'help', 'same', 'output', 'control', 'neutral', 'pressure', 'hae', 'chung'];
+
+const spotlightCache = new Map();
+
+// 그날 힘 받는 기질 가운데 (가중치 + 귀인 가산)이 가장 큰 하나. 동점이면 율리우스일로 돌아가며 고른다.
+// 귀인 가산은 힘 받는 기질 안에서만 순서를 바꾸므로 열 가지 기질 목록의 흐름과 어긋나지 않는다.
+function getTodayDaewunSpotlight(dateStr) {
+  if (spotlightCache.has(dateStr)) return spotlightCache.get(dateStr);
+  const p = requireDate(dateStr);
+  const jdn = toJdn(p.year, p.month, p.day);
+  const board = getDailyStemFlow(dateStr);
+  const { todayPillar, weather } = board;
+
+  const candidates = board.groups[0].items.map((stem) => {
+    const hasGuiin = GUIIN_BRANCHES[stem.stemIdx].includes(todayPillar.branchIdx);
+    return { stem, hasGuiin, score: stem.weight + (hasGuiin ? GUIIN_BONUS : 0) };
+  });
+  const best = Math.max(...candidates.map((c) => c.score));
+  const tied = candidates.filter((c) => c.score === best);
+  const { stem, hasGuiin } = tied[jdn % tied.length];
+
+  // 같은 기질의 여섯 일주 중 오늘 땅 글자와 가장 잘 맞는 하나
+  const pillars = Array.from({ length: 60 }, (_, i) => i)
+    .filter((i) => i % 10 === stem.stemIdx)
+    .map((i) => {
+      const pillar = formatPillar(i);
+      const branchRel = getBranchRelation(pillar.branchIdx, todayPillar.branchIdx);
+      return { pillarIdx: i, pillar, profile: PILLAR_PROFILES[i], branchRel, order: REPRESENTATIVE_ORDER.indexOf(branchRel.type) };
+    });
+  const topOrder = Math.min(...pillars.map((x) => x.order));
+  const topPillars = pillars.filter((x) => x.order === topOrder);
+  const representative = topPillars[jdn % topPillars.length];
+
+  const helps = SPOTLIGHT_HELPS[hasGuiin ? 'guiin' : 'plain'];
+  const story = `${SPOTLIGHT_LEADS[todayPillar.branchIdx]}, ${SPOTLIGHT_STORIES[stem.stemIdx][todayPillar.stemIdx]}`;
+  const spotlight = {
+    dateStr,
+    todayPillar,
+    weather,
+    stem,
+    hasGuiin,
+    representative,
+    headline: stem.scene,
+    story,
+    help: helps[jdn % helps.length],
+    person: STEM_PEOPLE[stem.stemIdx],
+    hook: `열 명 중 한 명이 ${josa(stem.name, '이에요', '예요')}. 혹시 나도?`,
+  };
+  spotlightCache.set(dateStr, spotlight);
+  return spotlight;
+}
+
+// 내 기질이 다음으로 주인공이 되는 날. 60일진이 한 바퀴 도는 동안 모든 기질이 여러 번 나온다
+function getNextSpotlightDate(stemIdx, fromDateStr) {
+  requireDate(fromDateStr);
+  for (let daysLeft = 1; daysLeft <= 60; daysLeft++) {
+    const dateStr = shiftDateStr(fromDateStr, daysLeft);
+    if (parseDateStr(dateStr) && getTodayDaewunSpotlight(dateStr).stem.stemIdx === mod(stemIdx, 10)) return { dateStr, daysLeft };
+  }
+  return null;
+}
+
 // 분야별 가중치: [비겁, 식상, 재성, 관성, 인성]
 const DOMAIN_KEYS = ['love', 'money', 'work', 'condition'];
 const DOMAIN_WEIGHT = {
@@ -2416,13 +3421,42 @@ function buildCityNote(saju, daily) {
   return `${head} 주변 속도에 맞추기 전에 ‘${daily.doAction}’부터 해 보세요.`;
 }
 
+// 내가 고른 관심사와 상황에 맞춘 풀이. 흐름은 daily 의 분야별 흐름을 그대로 쓰고, daily 자체는 건드리지 않는다
+function buildFocusAdvice(daily, topicKey, situationKey) {
+  const topic = FOCUS_TOPICS.find((t) => t.key === topicKey);
+  if (!topic) return null;
+  const situation = topic.situations.find((x) => x.key === situationKey) || null;
+  const { flow, flowLabel } = daily.domains.find((d) => d.key === topic.key);
+  const { title, body, tips } = FOCUS_COPY[topic.key][situation ? situation.key : 'any'][flow];
+  const p = parseDateStr(daily.dateStr);
+  return {
+    topic: topic.key,
+    topicLabel: topic.label,
+    situation: situation ? situation.key : '',
+    situationLabel: situation ? situation.label : '',
+    flow,
+    flowLabel,
+    title,
+    body,
+    tip: tips[toJdn(p.year, p.month, p.day) % tips.length],
+  };
+}
+
 // 3. 개인 맞춤 오늘의 운세
+// daily 는 일주와 날짜만으로 정해져 공유 링크로 연 카드와 항상 같다. 성별·관심사는 daewun·focusAdvice 에만 쓰인다
 function getPersonalFortune(profileInput, dateStr) {
   const saju = calculateSaju(profileInput);
   const daily = getPillarDailyCard(saju.dayPillar.idx, dateStr);
+  const spotlight = getTodayDaewunSpotlight(dateStr);
+  const { stemIdx } = saju.dayPillar;
   return {
     saju,
     daily,
+    spotlight,
+    isSpotlight: spotlight.stem.stemIdx === stemIdx,
+    nextSpotlight: getNextSpotlightDate(stemIdx, dateStr),
+    daewun: calculateDaewun(saju, profileInput.gender, dateStr),
+    focusAdvice: buildFocusAdvice(daily, profileInput.focusTopic, profileInput.focusSituation),
     samjae: checkSamjae(saju.zodiacIdx, dateStr),
     sinsalCards: [
       ['dohwa', '도화살'],
@@ -2574,7 +3608,17 @@ const MARK_SYMBOLS = {
   city: 'M3 21h18M5 21V9l6-3v15M11 21V11h8v10M8 11.5v.01M8 15v.01M15 14.5v.01M15 18v.01',
 };
 
+// 관심사 네 가지 (24 격자)
+const TOPIC_SYMBOLS = {
+  love: 'M12 20C5.5 15.5 3.5 12 3.5 8.8A4.3 4.3 0 0 1 12 7.5a4.3 4.3 0 0 1 8.5 1.3C20.5 12 18.5 15.5 12 20Z',
+  money: `${circlePath(12, 12, 9)}M9 9h6v6H9Z`,
+  work: 'M3.5 8.5h17v11h-17ZM9 8.5V5h6v3.5M3.5 13.5h17M12 12v3',
+  condition: 'M3 8h15.5v9H3ZM18.5 11H21v3h-2.5M6.5 11v3M10 11v3M13.5 11v3',
+};
+
 const ICONS = {
+  ask: 'M4 5h16v11h-9l-4 4v-4H4ZM8 9h8M8 12h5',
+  back: 'M20 12H5M10.5 6.5 5 12l5.5 5.5',
   arrow: 'M4 12h15M13.5 6.5 19 12l-5.5 5.5',
   copy: 'M8.5 8.5h11v11h-11ZM15.5 8.5v-4h-11v11h4',
   save: 'M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15',
@@ -2746,7 +3790,7 @@ function getScenePrims(stemIdx, branchIdx) {
 }
 
 // ---- card.js ----
-// 공유용 포스터 PNG(1080×1350, 4:5) 3종과 개인정보(생년월일·이름) 없는 공유 링크·텍스트 생성기
+// 공유용 포스터 PNG(1080×1350, 4:5) 4종과 개인정보(생년월일·이름) 없는 공유 링크·텍스트 생성기
 
 
 const DISPLAY = '"Gowun Batang", "Noto Serif KR", AppleMyungjo, "Nanum Myeongjo", Batang, serif';
@@ -2970,7 +4014,40 @@ async function ensureCardFonts(sample) {
   await Promise.race([Promise.allSettled(jobs), new Promise((resolve) => setTimeout(resolve, 2500))]);
 }
 
-/* ---------- 1. 내 오늘의 운세 카드 ---------- */
+/* ---------- 1. 오늘 대운이 든 사주 포스터 ---------- */
+
+function renderSpotlightPosterCanvas(spotlight) {
+  const { canvas, ctx } = sheet();
+  const { stem } = spotlight;
+  masthead(ctx, spotlight.dateStr, spotlight.weather);
+
+  // 주인공: 오행 색으로 채운 판 위에 이름과 심볼
+  const top = 214;
+  const height = 424;
+  const left = EDGE + 40;
+  ctx.fillStyle = C[stem.element];
+  ctx.fillRect(EDGE, top, INNER, height);
+  symbol(ctx, STEM_SYMBOLS[stem.stemIdx], 48, CARD_W - EDGE - 40 - 316, top + 42, 316, C.leaf, 6);
+  ctx.fillStyle = C.leaf;
+  ctx.fillRect(left, top + 40, 330, 62);
+  text(ctx, '오늘 대운이 든 사주', left + 165, top + 82, { size: 32, weight: 700, color: C.ink, align: 'center', max: 300 });
+  if (spotlight.hasGuiin) text(ctx, '귀인 오는 날', left, top + 150, { size: 30, weight: 700, color: C.leaf });
+  text(ctx, stem.name, left - 4, top + 316, { size: 156, family: DISPLAY, weight: 700, tracking: -0.07, color: C.leaf, max: 500 });
+  text(ctx, `${stem.hanja} · ${stem.plainElement} 기질`, left, top + 378, { size: 34, family: `${HANJA.split(',')[0]}, ${SANS}`, weight: 500, color: C.leaf });
+
+  bigQuote(ctx, spotlight.headline, { x: EDGE, top: 656, height: 190, width: INNER, max: 78, min: 50, lines: 2 });
+  paragraph(ctx, `${spotlight.story} ${spotlight.help}`, EDGE, 896, { size: 33, width: INNER, lines: 4, leading: 1.5 });
+
+  // 궁금증을 남기는 마지막 줄
+  ctx.fillStyle = C.seal;
+  ctx.fillRect(EDGE, 1084, INNER, 112);
+  text(ctx, spotlight.hook, CARD_W / 2, 1156, { size: 44, family: DISPLAY, weight: 700, tracking: -0.04, color: C.leaf, align: 'center', max: INNER - 60 });
+
+  footer(ctx, '여기서 대운은 하루짜리 큰 운이에요', spotlight.todayPillar.hanja);
+  return canvas;
+}
+
+/* ---------- 2. 내 오늘의 운세 카드 ---------- */
 
 function renderPersonalCardCanvas(fortune, { includeNickname = false } = {}) {
   const { canvas, ctx } = sheet();
@@ -3035,7 +4112,7 @@ function renderPersonalCardCanvas(fortune, { includeNickname = false } = {}) {
   return canvas;
 }
 
-/* ---------- 2. 오늘의 10기질 포스터 ---------- */
+/* ---------- 3. 오늘의 10기질 포스터 ---------- */
 
 function renderStemBoardCanvas(board) {
   const { canvas, ctx } = sheet();
@@ -3072,7 +4149,7 @@ function renderStemBoardCanvas(board) {
   return canvas;
 }
 
-/* ---------- 3. 오늘 둘의 합 카드 ---------- */
+/* ---------- 4. 오늘 둘의 합 카드 ---------- */
 
 function renderCompatCardCanvas(compat, { includeNickname = false } = {}) {
   const { canvas, ctx } = sheet();
@@ -3130,7 +4207,23 @@ function buildSafeShareUrl({ pillarIdx = null, dateStr = '', baseHref }) {
 
 const withLink = (lines, label, url) => (url && /^https?:/i.test(url) ? [...lines, '', `${label} ${url}`] : lines);
 
-// SNS(X·스레드)용 오늘의 10기질 텍스트
+// SNS 용 기본 텍스트: 오늘 대운이 든 사주 + 열 가지 기질의 흐름 요약
+function buildSpotlightShareText(spotlight, board = null, shareUrl = '') {
+  const { stem } = spotlight;
+  const lines = [
+    `${spotlight.dateStr.replaceAll('-', '.')} 오늘 대운이 든 사주: ${stem.name}(${stem.stem})`,
+    spotlight.headline,
+    '',
+    `${spotlight.story} ${spotlight.help}`,
+    '',
+    `이런 사람이에요: ${spotlight.person}`,
+  ];
+  if (board) lines.push('', ...board.groups.map((g) => `${g.label}: ${g.items.map((s) => s.name).join(', ')}`));
+  lines.push('', spotlight.hook);
+  return withLink(lines, '내 사주에도 대운이 들었나 보기:', shareUrl).join('\n');
+}
+
+// 오늘의 10기질 전체 텍스트
 function buildBoardShareText(board, shareUrl = '') {
   const lines = [`${board.dateStr.replaceAll('-', '.')} 오늘은 ${board.weather.title}`, board.weather.description];
   for (const g of board.groups) {
@@ -3184,23 +4277,31 @@ function downloadCanvasPng(canvas, filename) {
 }
 
 // ---- app.js ----
-// 오늘의 럭키 화면 컨트롤러 (XSS 안전 DOM 생성, 접근성 탭·모달, 손상된 저장값 복구, 자정 자동 갱신)
+// 오늘의 럭키 화면 컨트롤러 (XSS 안전 DOM 생성, 다섯 단계 입력과 뒤로 가기, 접근성 탭·모달, 손상된 저장값 복구, 자정 자동 갱신)
 
 
 const STORAGE_PROFILE_KEY = 'lucky:profile';
+const DRAFT_KEY = 'lucky:intake-draft';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const VIEWS = ['home', 'intake', 'me', 'compat'];
+const LAST_STEP = 5;
 
 const state = {
   view: 'home',
+  step: 1,
   dateStr: getTodayKstStr(),
   autoToday: true,
   profile: null,
   fortune: null,
   board: null,
+  spotlight: null,
   compat: null,
   compatInput: null,
   activeDomain: 'love',
+  domainPicked: false,
+  daewunIndex: null,
+  afterBack: null,
   toastTimer: null,
   pendingImage: null,
 };
@@ -3223,6 +4324,11 @@ function el(tag, attrs = {}, ...children) {
       node.setAttribute(k, String(v));
     }
   }
+  return addTo(node, ...children);
+}
+
+// 조건에 안 맞아 빠진 조각(false·null)은 건너뛴다. 기본 append() 는 이 값을 'false' 라는 글자로 찍는다
+function addTo(node, ...children) {
   for (const ch of children.flat()) {
     if (ch === null || ch === undefined || ch === false) continue;
     node.appendChild(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch);
@@ -3232,16 +4338,6 @@ function el(tag, attrs = {}, ...children) {
 
 function clearNode(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
-}
-
-function shiftDateStr(dateStr, deltaDays) {
-  const p = parseDateStr(dateStr);
-  if (!p) return getTodayKstStr();
-  const d = new Date(Date.UTC(p.year, p.month - 1, p.day + deltaDays));
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 /* ---------- SVG ---------- */
@@ -3289,13 +4385,27 @@ function daySceneSvg(pillar) {
 }
 const EL_VAR = { 목: 'mok', 화: 'hwa', 토: 'to', 금: 'geum', 수: 'su' };
 
-/* ---------- 날짜 ---------- */
+/* ---------- 날짜와 시각 글자 ---------- */
+
+const weekdayOf = (p) => WEEKDAYS[new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()];
 
 function formatDate(dateStr) {
   const p = parseDateStr(dateStr);
-  if (!p) return dateStr;
-  const wd = WEEKDAYS[new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()];
-  return `${dateStr.replaceAll('-', '.')} ${wd}`;
+  return p ? `${dateStr.replaceAll('-', '.')} ${weekdayOf(p)}` : dateStr;
+}
+
+function formatMonthDay(dateStr) {
+  const p = parseDateStr(dateStr);
+  return p ? `${p.month}월 ${p.day}일(${weekdayOf(p)})` : dateStr;
+}
+
+function formatKoreanDate({ year, month, day, isLeap = false }) {
+  return `${year}년 ${isLeap ? '윤' : ''}${month}월 ${day}일`;
+}
+
+function formatKoreanTime(timeStr) {
+  const [h, m] = timeStr.split(':').map(Number);
+  return `${h < 12 ? '오전' : '오후'} ${h % 12 || 12}시${m ? ` ${m}분` : ''}`;
 }
 
 function getDayLabel(dateStr) {
@@ -3306,71 +4416,64 @@ function getDayLabel(dateStr) {
 
 /* ---------- 저장과 검증 ---------- */
 
-function validateBirthDate(dateStr) {
-  const parsed = parseDateStr(dateStr);
-  const todayStr = getTodayKstStr();
-  const curYear = todayStr.slice(0, 4);
-  if (!parsed) {
-    return `생년월일을 1900~${curYear}년 사이로 정확히 선택해 주세요.`;
-  }
-  if (dateStr > todayStr) {
-    return '미래 날짜는 생년월일로 입력할 수 없어요.';
-  }
-  return null;
-}
-
-// 손상된 LocalStorage 방어: 모든 필드 타입·범위를 엄격히 검증
+// 손상된 저장값 방어: 모든 필드의 타입과 범위를 다시 확인한다. 예전 버전(성별·음력·관심사 없음)은 빈 값으로 읽는다
 function sanitizeStoredProfile(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-  if (typeof obj.dateStr !== 'string' || validateBirthDate(obj.dateStr)) return null;
-  const name = typeof obj.name === 'string' ? obj.name.slice(0, 20).trim() : '';
-  let timeStr = '';
-  if (typeof obj.timeStr === 'string' && parseTimeStr(obj.timeStr)) {
-    const pt = parseTimeStr(obj.timeStr);
-    timeStr = `${String(pt.hour).padStart(2, '0')}:${String(pt.minute).padStart(2, '0')}`;
-  }
-  const validCities = new Set(CITIES.map((c) => c.id));
-  const birthCityId = typeof obj.birthCityId === 'string' && validCities.has(obj.birthCityId) ? obj.birthCityId : 'seoul';
-  const currentCityId = typeof obj.currentCityId === 'string' && validCities.has(obj.currentCityId) ? obj.currentCityId : '';
-  return { dateStr: obj.dateStr, name, timeStr, birthCityId, currentCityId };
+  const { dateStr } = obj;
+  if (typeof dateStr !== 'string' || !parseDateStr(dateStr) || dateStr > getTodayKstStr()) return null;
+
+  const cityIds = new Set(CITIES.map((c) => c.id));
+  const time = typeof obj.timeStr === 'string' ? parseFlexibleTimeInput(obj.timeStr) : null;
+  const hasSlot = !time && Number.isInteger(obj.hourBranchIdx) && obj.hourBranchIdx >= 0 && obj.hourBranchIdx <= 11;
+  const topic = FOCUS_TOPICS.find((t) => t.key === obj.focusTopic);
+  const situation = topic && topic.situations.find((x) => x.key === obj.focusSituation);
+
+  // 음력 원본은 저장된 양력 날짜와 맞을 때만 믿는다
+  const l = obj.lunar;
+  const solar = l && typeof l === 'object' ? lunarToSolar(l.year, l.month, l.day, l.isLeap === true) : null;
+  const lunar = solar && solar.dateStr === dateStr ? { year: l.year, month: l.month, day: l.day, isLeap: l.isLeap === true } : null;
+
+  return {
+    dateStr,
+    lunar,
+    gender: obj.gender === 'M' || obj.gender === 'F' ? obj.gender : '',
+    timeStr: time ? time.timeStr : '',
+    hourBranchIdx: hasSlot ? obj.hourBranchIdx : null,
+    isNightZi: hasSlot && obj.hourBranchIdx === 0 && obj.isNightZi === true,
+    birthCityId: cityIds.has(obj.birthCityId) ? obj.birthCityId : 'seoul',
+    currentCityId: cityIds.has(obj.currentCityId) ? obj.currentCityId : '',
+    focusTopic: topic ? topic.key : '',
+    focusSituation: situation ? situation.key : '',
+    name: typeof obj.name === 'string' ? obj.name.slice(0, 20).trim() : '',
+  };
 }
 
 function loadProfile() {
   try {
     const raw = localStorage.getItem(STORAGE_PROFILE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    const clean = sanitizeStoredProfile(parsed);
-    if (!clean) {
-      localStorage.removeItem(STORAGE_PROFILE_KEY);
-      return null;
-    }
+    const clean = sanitizeStoredProfile(JSON.parse(raw));
+    if (!clean) localStorage.removeItem(STORAGE_PROFILE_KEY);
     return clean;
   } catch {
-    try {
-      localStorage.removeItem(STORAGE_PROFILE_KEY);
-    } catch {
-      // ignore
-    }
+    saveProfile(null);
     return null;
   }
 }
 
+// profile 이 없으면 lucky: 로 시작하는 저장값을 모두 지운다 (입력 중이던 값 포함)
 function saveProfile(profile) {
   try {
-    if (!profile) {
-      // lucky: 접두사 키 전체 삭제
-      const toRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith('lucky:')) toRemove.push(k);
-      }
-      for (const k of toRemove) localStorage.removeItem(k);
-    } else {
+    if (profile) {
       localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(profile));
+      return;
+    }
+    for (const store of [localStorage, sessionStorage]) {
+      const keys = Array.from({ length: store.length }, (_, i) => store.key(i));
+      for (const k of keys) if (k && k.startsWith('lucky:')) store.removeItem(k);
     }
   } catch {
-    // ignore
+    // 저장소가 막힌 브라우저에서도 화면은 그대로 쓸 수 있다
   }
 }
 
@@ -3416,6 +4519,19 @@ async function copyText(text, okMsg = '복사했어요.') {
   return false;
 }
 
+// 가족에게 태어난 시각을 물어보는 메시지: 공유 시트가 있으면 바로 열고, 없으면 복사한다
+async function askMom() {
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ text: ASK_MOM_MESSAGE });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+  copyText(ASK_MOM_MESSAGE, '물어볼 메시지를 복사했어요. 메신저에 붙여 넣어 보내세요.');
+}
+
 // 카드에 쓸 글꼴을 먼저 받은 뒤 그려서 미리보기로 보여 준다
 async function openImageDialog(button, sample, draw, filename, title) {
   const dialog = $('image-dialog');
@@ -3440,30 +4556,6 @@ async function openImageDialog(button, sample, draw, filename, title) {
   }
 }
 
-function populateCitySelects() {
-  const birthIds = ['input-birth-city', 'edit-birth-city'];
-  const currentIds = ['input-current-city', 'edit-current-city'];
-
-  for (const id of birthIds) {
-    const sel = document.getElementById(id);
-    if (!sel) continue;
-    clearNode(sel);
-    for (const c of CITIES) {
-      sel.appendChild(el('option', { value: c.id, text: c.name }));
-    }
-  }
-
-  for (const id of currentIds) {
-    const sel = document.getElementById(id);
-    if (!sel) continue;
-    clearNode(sel);
-    sel.appendChild(el('option', { value: '', text: '선택 안 함' }));
-    for (const c of CITIES) {
-      sel.appendChild(el('option', { value: c.id, text: c.name }));
-    }
-  }
-}
-
 function parseStrictNonNegInt(raw, maxVal) {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return null;
   const n = Number(raw.trim());
@@ -3483,7 +4575,7 @@ function renderSharedPreviewFromUrl() {
 
   const d = parseDateStr(params.get('d') || '') ? params.get('d') : state.dateStr;
   const card = getPillarDailyCard(pIdx, d);
-  const tryBtn = el('button', { type: 'button', class: 'btn btn-primary' }, state.profile ? '내 영수증 보기' : '내 기질도 찾아보기');
+  const tryBtn = el('button', { type: 'button', class: 'btn btn-seal' }, state.profile ? '내 사주 결과 보기' : '내 사주에도 대운이 들었나 보기');
   const closeBtn = el('button', { type: 'button', class: 'btn btn-line' }, '닫기');
   slot.appendChild(
     el(
@@ -3506,11 +4598,12 @@ function renderSharedPreviewFromUrl() {
   });
 }
 
-/* ---------- 화면 전환 ---------- */
+/* ---------- 화면 전환과 뒤로 가기 ---------- */
 
 function switchView(nextView, moveFocus = false) {
   state.view = nextView;
-  for (const key of ['home', 'me', 'compat']) $(`view-${key}`).hidden = key !== nextView;
+  document.body.dataset.view = nextView;
+  for (const key of VIEWS) $(`view-${key}`).hidden = key !== nextView;
   for (const btn of document.querySelectorAll('.nav-btn')) {
     if (btn.dataset.view === nextView) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
@@ -3523,35 +4616,55 @@ function switchView(nextView, moveFocus = false) {
   if (moveFocus) $(`${nextView}-heading`).focus({ preventScroll: true });
 }
 
+// 사용자가 눌러서 옮긴 화면은 기록에 남겨 휴대폰 뒤로 가기로 돌아올 수 있게 한다
+function navigate(view) {
+  if (state.view !== view) history.pushState({ view }, '');
+  switchView(view, true);
+}
+
 function updateTitle() {
   const titles = {
-    home: `${state.board.weather.title} | 오늘의 럭키`,
-    me: '오늘의 운세 영수증 | 오늘의 럭키',
+    home: `${getDayLabel(state.dateStr)} 대운이 든 사주, ${state.spotlight.stem.name} | 오늘의 럭키`,
+    intake: `내 사주 채우기 ${state.step} / ${LAST_STEP} | 오늘의 럭키`,
+    me: '내 사주 결과 | 오늘의 럭키',
     compat: '오늘 둘의 합 | 오늘의 럭키',
   };
   document.title = titles[state.view];
 }
 
-// 내 결과로 가거나, 아직 생일이 없으면 입력칸으로 간다
 function goToMine() {
-  if (state.fortune) {
-    switchView('me', true);
+  if (state.fortune) navigate('me');
+  else openIntake();
+}
+
+function onPopState(e) {
+  if (state.afterBack) {
+    const done = state.afterBack;
+    state.afterBack = null;
+    done();
     return;
   }
-  switchView('home', false);
-  const input = $('input-birth');
-  input.scrollIntoView({ block: 'center' });
-  input.focus({ preventScroll: true });
+  if (!e.state) return; // 본문 바로가기 같은 # 이동
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  if (e.state.view === 'intake') {
+    restoreDraft();
+    switchView('intake');
+    showStep(e.state.step, true);
+  } else {
+    switchView(VIEWS.includes(e.state.view) ? e.state.view : 'home', true);
+  }
 }
 
 function recomputeData() {
   state.board = getDailyStemFlow(state.dateStr);
+  state.spotlight = getTodayDaewunSpotlight(state.dateStr);
   state.fortune = null;
   if (!state.profile) return;
   try {
     state.fortune = getPersonalFortune(state.profile, state.dateStr);
-    state.activeDomain = state.fortune.daily.focusDomain;
-  } catch {
+    if (!state.domainPicked) state.activeDomain = state.profile.focusTopic || state.fortune.daily.focusDomain;
+  } catch (err) {
+    console.error(err);
     state.profile = null; // 손상된 저장값 자동 복구
     saveProfile(null);
   }
@@ -3571,21 +4684,57 @@ function renderHeader() {
 }
 
 function renderHomeView() {
-  const { board } = state;
+  const { board, spotlight } = state;
+  const { stem, representative: rep } = spotlight;
   const dayLabel = getDayLabel(state.dateStr);
-  const isToday = dayLabel === '오늘';
 
-  $('home-kicker').textContent = `${dayLabel}의 기운`;
-  $('btn-today').setAttribute('aria-pressed', String(isToday));
-  const title = $('home-heading');
-  clearNode(title);
-  title.append(el('span', { text: `${board.weather.titleLines[0]} ` }), el('span', { text: board.weather.titleLines[1] }));
+  $('home-kicker').textContent = `${dayLabel} 대운이 든 사주`;
+  $('btn-today').setAttribute('aria-pressed', String(dayLabel === '오늘'));
+
+  const star = $('hero-star');
+  clearNode(star);
+  star.className = `star el-${stem.element}`;
+  star.append(
+    el(
+      'div',
+      {},
+      el('p', { class: 'star-kind' }, el('span', { class: 'hanja', text: stem.hanja }), ` · ${stem.plainElement} 기질`, spotlight.hasGuiin && el('span', { class: 'guest-tag', text: '귀인 오는 날' })),
+      el('h1', { id: 'home-heading', class: 'star-name', tabindex: '-1' }, el('span', { class: 'sr-only', text: `${dayLabel} 대운이 든 사주, ` }), stem.name)
+    ),
+    stemSym(stem.stemIdx)
+  );
+
   const scene = $('day-scene');
   clearNode(scene);
   scene.appendChild(daySceneSvg(board.todayPillar));
-  $('day-weather').textContent = board.weather.description;
-  $('board-title').textContent = `열 가지 기질의 ${dayLabel}`;
 
+  const story = $('hero-story');
+  clearNode(story);
+  story.append(
+    el('p', { class: 'star-headline', text: spotlight.headline }),
+    el('p', { class: 'star-story', text: `${spotlight.story} ${spotlight.help}` }),
+    el('p', { class: 'fine star-term', text: '여기서 대운은 하루짜리 큰 운이에요. 10년마다 바뀌는 진짜 대운은 내 사주에서 볼 수 있어요.' })
+  );
+
+  const person = $('hero-person');
+  clearNode(person);
+  person.append(
+    el('h2', { class: 'person-title', text: '이런 사람이에요' }),
+    el('p', { class: 'person-line', text: spotlight.person }),
+    el('p', { class: 'person-profile', text: stem.profile }),
+    el(
+      'p',
+      { class: 'person-rep' },
+      `그중에서도 ${dayLabel} 제일 빛나는 조합은 `,
+      el('strong', { text: rep.profile.alias }),
+      `, ${rep.pillar.name} 일주 `,
+      el('span', { class: 'hanja', text: rep.pillar.hanja })
+    )
+  );
+
+  $('hook-line').textContent = spotlight.hook;
+  $('board-title').textContent = `열 가지 기질의 ${dayLabel}`;
+  $('board-count').textContent = board.groups.map((g) => `${g.label} ${g.items.length}`).join(' · ');
   $('start-card').hidden = Boolean(state.fortune);
   renderSummary();
   renderBoard();
@@ -3596,10 +4745,13 @@ function renderSummary() {
   clearNode(box);
   box.hidden = !state.fortune;
   if (!state.fortune) return;
-  const { daily, saju } = state.fortune;
-  const openBtn = el('button', { type: 'button', class: 'btn btn-primary' }, '내 영수증 보기');
+  const { daily, saju, isSpotlight, nextSpotlight } = state.fortune;
+  const dayLabel = getDayLabel(state.dateStr);
+  const openBtn = el('button', { type: 'button', class: 'btn btn-seal' }, '내 사주 결과 보기');
   const editBtn = el('button', { type: 'button', class: 'btn btn-line' }, '정보 수정');
-  box.append(
+  box.classList.toggle('is-star', isSpotlight);
+  addTo(
+    box,
     el(
       'div',
       { class: `summary-top el-${daily.stem.element}` },
@@ -3607,24 +4759,27 @@ function renderSummary() {
       el(
         'div',
         {},
-        el('h2', { class: 'summary-name', text: saju.input.name ? `${saju.input.name}, ${daily.profile.alias}` : daily.profile.alias }),
-        flowTag(daily.flow, `${getDayLabel(state.dateStr)} ${daily.flowLabel}`)
+        el('p', { class: 'summary-kind', text: `${saju.input.name ? `${saju.input.name}, ` : ''}${daily.stem.name} 기질` }),
+        el('h2', { class: 'summary-name', text: isSpotlight ? `${dayLabel} 대운 주인공이 바로 나예요!` : daily.profile.alias })
       )
     ),
-    el('p', { class: 'summary-quote', text: daily.headline }),
+    el('div', { class: 'summary-flow' }, flowTag(daily.flow, `${dayLabel} ${daily.flowLabel}`), el('p', { text: daily.headline })),
+    nextSpotlight &&
+      el('p', { class: 'summary-next' }, `내 기질이 ${isSpotlight ? '다시 ' : ''}대운 주인공이 되는 다음 날은 `, el('strong', { text: formatMonthDay(nextSpotlight.dateStr) }), '이에요.'),
     el('div', { class: 'btn-row' }, openBtn, editBtn)
   );
-  openBtn.addEventListener('click', () => switchView('me', true));
-  editBtn.addEventListener('click', openEditProfileDialog);
+  openBtn.addEventListener('click', () => navigate('me'));
+  editBtn.addEventListener('click', () => openEditProfileDialog());
 }
 
 function renderBoard() {
   const root = $('stem-board');
   clearNode(root);
+  const star = state.spotlight.stem.stemIdx;
   const mine = state.fortune ? state.fortune.daily.stem.stemIdx : -1;
 
   for (const g of state.board.groups) {
-    const list = el('ul', { class: `stem-list${g.flow === 'rise' ? ' is-feature' : ''}` });
+    const list = el('ul', { class: 'stem-list' });
     for (const s of g.items) {
       const btn = el(
         'button',
@@ -3638,6 +4793,7 @@ function renderBoard() {
             { class: 'stem-name' },
             s.name,
             el('small', {}, el('span', { class: 'hanja', text: s.hanja }), ` ${s.plainElement}`),
+            s.stemIdx === star && el('span', { class: 'star-tag', text: '대운' }),
             s.stemIdx === mine && el('span', { class: 'mine-tag', text: '나' })
           ),
           el('span', { class: 'stem-scene', text: s.scene })
@@ -3712,7 +4868,7 @@ function openStemDialog(s) {
     luckyGrid(s)
   );
   const cta = $('btn-stem-to-me');
-  cta.textContent = state.fortune ? '내 영수증 보기' : '내 생일로 내 기질 찾기';
+  cta.textContent = state.fortune ? '내 사주 결과 보기' : '내 사주에도 대운이 들었나 보기';
   $('stem-dialog').showModal();
   $('stem-dialog').scrollTop = 0;
 }
@@ -3724,16 +4880,53 @@ function renderMeView() {
   $('me-empty-state').hidden = has;
   $('me-content').hidden = !has;
   if (!has) return;
+  renderAnswer();
   renderReceipt();
+  renderFocus();
   renderDomains();
+  renderDaewun();
   renderCharacter();
+}
+
+// 홈에서 던진 질문 "내 사주에도 대운이 들었나"에 대한 답
+function renderAnswer() {
+  const { daily, spotlight, isSpotlight, nextSpotlight } = state.fortune;
+  const dayLabel = getDayLabel(state.dateStr);
+  const box = $('my-answer');
+  clearNode(box);
+  box.className = `answer el-${daily.stem.element}${isSpotlight ? ' is-star' : ''}`;
+  const next = nextSpotlight && formatMonthDay(nextSpotlight.dateStr);
+  const left = nextSpotlight && (nextSpotlight.daysLeft === 1 ? '바로 다음 날이에요.' : `${nextSpotlight.daysLeft}일 남았어요.`);
+  if (isSpotlight) {
+    box.append(
+      stemSym(daily.stem.stemIdx),
+      el(
+        'div',
+        {},
+        el('h2', { id: 'answer-title', class: 'answer-title', text: `맞아요, ${dayLabel} 대운이 든 사주가 바로 당신이에요!` }),
+        el('p', { text: `${spotlight.story} ${spotlight.help}` }),
+        next && el('p', { class: 'answer-meta', text: `다음 차례는 ${next}이에요.` })
+      )
+    );
+    return;
+  }
+  box.append(
+    stemSym(daily.stem.stemIdx),
+    el(
+      'div',
+      {},
+      el('p', { class: 'answer-meta', text: `${dayLabel} 대운은 ${spotlight.stem.name}에게 갔어요. 나는 ${josa(daily.stem.name, '이고', '고')}, ${josa(daily.flowLabel, '이에요', '예요')}.` }),
+      el('h2', { id: 'answer-title', class: 'answer-title' }, '내 차례는 ', el('span', { class: 'nowrap', text: next }), '이에요'),
+      el('p', { text: `${josa(daily.stem.name, '이', '가')} 대운 주인공이 되는 가장 가까운 날이에요. ${left}` })
+    )
+  );
 }
 
 function renderReceipt() {
   const { saju, daily } = state.fortune;
   const card = $('my-receipt-card');
-  const dayLabel = getDayLabel(daily.dateStr);
   clearNode(card);
+  // 영수증은 캡처해서 올리는 자리라 생년월일은 넣지 않고, 이름도 '별명 넣기'를 켰을 때만 넣는다
   card.append(
     el(
       'div',
@@ -3741,14 +4934,14 @@ function renderReceipt() {
       el(
         'div',
         {},
-        el('strong', { text: `${dayLabel}의 운세 영수증` }),
+        el('strong', { text: `${getDayLabel(daily.dateStr)}의 운세 영수증` }),
         el('span', { class: 'mono', text: formatDate(daily.dateStr) }),
         el('br'),
         el('span', { class: 'mono', text: `No. ${daily.issueNo}` })
       ),
       el('span', { class: 'day-stamp', 'aria-hidden': 'true', text: daily.todayPillar.hanja })
     ),
-    whoBlock(daily, saju.input.name),
+    whoBlock(daily, $('chk-share-nickname').checked ? saju.input.name : ''),
     el('p', { class: 'punch', text: daily.headline }),
     el('div', { class: 'relation' }, flowTag(daily.flow, daily.flowLabel), el('p', { text: daily.relationLine })),
     el('div', { class: 'perforation', 'aria-hidden': 'true' }),
@@ -3770,6 +4963,60 @@ function printReceipt() {
   card.addEventListener('animationend', () => card.classList.remove('is-printing'), { once: true });
 }
 
+// 결과 화면 안에서 한 번 눌러 채우는 값(성별, 관심사). 누른 자리의 새 제목으로 초점을 옮긴다
+function patchProfile(patch, focusId) {
+  state.profile = { ...state.profile, ...patch };
+  if (patch.focusTopic) state.domainPicked = false;
+  saveProfile(state.profile);
+  refreshAll();
+  $(focusId).focus({ preventScroll: true });
+}
+
+function quickButtons(options, onPick) {
+  return el(
+    'div',
+    { class: 'quick-row' },
+    options.map((o) => {
+      const btn = el('button', { type: 'button', class: 'btn btn-line' }, o.label);
+      btn.addEventListener('click', () => onPick(o.key));
+      return btn;
+    })
+  );
+}
+
+function renderFocus() {
+  const { focusAdvice: f } = state.fortune;
+  const box = $('my-focus');
+  clearNode(box);
+  if (!f) {
+    box.append(
+      el('h2', { id: 'focus-title', class: 'section-title', tabindex: '-1', text: '요즘 뭐가 제일 궁금해요?' }),
+      el('p', { class: 'section-lede', text: '하나만 고르면 내 상황에 맞춘 풀이가 여기에 나와요.' }),
+      quickButtons(FOCUS_TOPICS, (key) => patchProfile({ focusTopic: key, focusSituation: '' }, 'focus-title'))
+    );
+    return;
+  }
+  const topic = FOCUS_TOPICS.find((t) => t.key === f.topic);
+  box.append(
+    el(
+      'p',
+      { class: 'focus-kicker' },
+      sym(TOPIC_SYMBOLS[f.topic], 24, 'sym-mark'),
+      el('span', { text: `내가 고른 관심사: ${f.topicLabel}${f.situationLabel ? `, ${f.situationLabel}` : ''}` }),
+      flowTag(f.flow, f.flowLabel)
+    ),
+    el('h2', { id: 'focus-title', class: 'focus-title', tabindex: '-1', text: f.title }),
+    el('p', { text: f.body }),
+    el('p', { class: 'tip' }, el('strong', { text: '오늘 해 볼 일' }), f.tip)
+  );
+  if (!f.situation) {
+    box.append(
+      el('p', { class: 'fine focus-more', text: `상황까지 고르면 더 딱 맞게 풀어 드려요. ${topic.ask}` }),
+      quickButtons(topic.situations, (key) => patchProfile({ focusSituation: key }, 'focus-title'))
+    );
+  }
+}
+
 function renderDomains() {
   const { daily } = state.fortune;
   for (const dom of daily.domains) {
@@ -3788,6 +5035,75 @@ function renderDomains() {
   }
   selectDomainTab(state.activeDomain, false);
 }
+
+/* ---------- 10년 대운 ---------- */
+
+function renderDaewun() {
+  const { daewun } = state.fortune;
+  const box = $('my-daewun');
+  clearNode(box);
+  box.append(el('h2', { id: 'daewun-title', class: 'section-title', tabindex: '-1', text: '나의 10년 대운' }));
+  if (!daewun) {
+    box.append(
+      el('p', { class: 'section-lede', text: '성별만 알려 주면 10년마다 바뀌는 나의 큰 운(대운)이 바로 열려요.' }),
+      quickButtons([{ key: 'M', label: '남성' }, { key: 'F', label: '여성' }], (gender) => patchProfile({ gender }, 'daewun-title'))
+    );
+    return;
+  }
+
+  const shown = state.daewunIndex ?? (daewun.currentIndex >= 0 ? daewun.currentIndex : daewun.phase === 'before' ? 0 : daewun.periods.length - 1);
+  const detail = el('div', { class: 'dw-detail', id: 'daewun-detail', 'aria-live': 'polite' });
+  const buttons = daewun.periods.map((p) => {
+    const btn = el(
+      'button',
+      { type: 'button', class: `dw-item el-${p.pillar.stemElement}${p.isCurrent ? ' is-now' : ''}`, 'aria-controls': 'daewun-detail' },
+      el('span', { class: 'dw-year', text: `${p.startYear}년 무렵` }),
+      el('span', { class: 'dw-glyph hanja', 'aria-hidden': 'true', text: p.pillar.hanja }),
+      el('span', { class: 'dw-name', text: p.pillar.name }),
+      p.isCurrent && el('span', { class: 'dw-now', text: '지금' })
+    );
+    btn.addEventListener('click', () => {
+      state.daewunIndex = p.index;
+      select(p.index);
+    });
+    return btn;
+  });
+  const select = (index) => {
+    buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === index)));
+    clearNode(detail);
+    detail.append(...daewunDetail(daewun, daewun.periods[index]));
+  };
+
+  const track = el('ol', { class: 'dw-track', 'aria-label': '10년 대운 여덟 구간' }, buttons.map((b) => el('li', {}, b)));
+  box.append(
+    el('p', {
+      class: 'section-lede',
+      text: `10년마다 삶의 계절이 바뀌어요. 내 대운은 태어난 달에서 ${daewun.forward ? '앞으로 나아가는 순행' : '거슬러 올라가는 역행'}이에요.`,
+    }),
+    track,
+    detail,
+    el('p', { class: 'fine', text: '10년 대운은 무조건 대박이라는 뜻이 아니라, 10년 동안 이어지는 삶의 계절을 뜻해요. 해마다 자로 자르듯 바뀌지 않아 ‘무렵’으로 적었어요.' })
+  );
+  select(shown);
+  // 페이지는 움직이지 않고 가로 목록만 지금 구간이 가운데 오도록 민다
+  const item = buttons[shown].parentElement;
+  track.scrollLeft = item.offsetLeft - (track.clientWidth - item.offsetWidth) / 2;
+}
+
+function daewunDetail(daewun, p) {
+  const next = daewun.periods[p.index + 1];
+  const lead = p.isCurrent ? '지금 지나는 계절' : daewun.phase === 'before' && p.index === 0 ? '곧 시작될 첫 대운' : p.index < daewun.currentIndex || daewun.phase === 'after' ? '지나온 계절' : '앞으로 올 계절';
+  return [
+    el('p', { class: 'dw-when' }, el('strong', { text: lead }), ` ${p.startYear}년 무렵 ~ ${p.endYear}년 무렵`),
+    el('h3', { class: 'dw-theme', text: p.theme }),
+    el('p', { class: 'dw-meta', text: `${p.metaphor}, ${p.pillar.name} 대운(${p.skyGod.name}·${p.groundGod.name})` }),
+    el('p', { text: p.summary }),
+    el('p', { class: 'tip' }, el('strong', { text: '이렇게 지내 보세요' }), p.tip),
+    p.isCurrent && next && el('p', { class: 'dw-next', text: `다음 대운은 ${next.startYear}년 무렵, ‘${next.theme}’이에요.` }),
+  ].filter(Boolean);
+}
+
+/* ---------- 타고난 사주 ---------- */
 
 const plainEl = (e) => ELEMENT_LABELS[e].split('(')[0];
 
@@ -3842,38 +5158,92 @@ function elementChart(saju) {
   );
 }
 
+// 출생지의 해 위치로 고친 시각이 시주나 일주를 실제로 바꿨을 때만 눈에 띄게 알린다
+function correctionLines(saju) {
+  const { input } = saju;
+  const lines = [];
+  if (saju.clockHourBranchIdx !== null && saju.clockHourBranchIdx !== saju.solarHourBranchIdx) {
+    lines.push(
+      `시계로는 ${input.timeStr} ${BRANCHES[saju.clockHourBranchIdx]}시지만, ${saju.dstApplied ? '서머타임을 빼고 ' : ''}${input.birthCity.name} 해 위치로는 ${saju.solarTimeStr} ${BRANCHES[saju.solarHourBranchIdx]}시로 계산했어요.`
+    );
+  }
+  if (saju.dayShiftedBySolarTime) {
+    lines.push(`해 위치로 보면 날짜가 바뀌어 ${saju.dayPillar.name} 일주로 계산했어요. 시계 날짜 그대로 보면 ${saju.clockDayPillar.name} 일주예요. 자정 무렵이라 보는 방식에 따라 일주가 달라질 수 있어요.`);
+  } else if (saju.hourPillar && saju.hourPillar.branchIdx === 0) {
+    lines.push('자정 무렵에 태어나서 보는 방식에 따라 일주가 달라질 수 있어요.');
+  }
+  return lines;
+}
+
+function birthMetaText(profile, saju) {
+  const solar = formatDate(profile.dateStr).slice(0, 10);
+  const l = profile.lunar;
+  const date = l ? `음력 ${l.year}.${l.isLeap ? '윤' : ''}${String(l.month).padStart(2, '0')}.${String(l.day).padStart(2, '0')} → 양력 ${solar} 기준` : `양력 ${solar}`;
+  const time = saju.input.timeStr ? formatKoreanTime(saju.input.timeStr) : saju.hourPillar ? `${saju.input.isNightZi ? '자정 전 ' : ''}${saju.hourPillar.branch}시` : '시각 모름';
+  return `${date} · ${time} · ${saju.input.birthCity.name}`;
+}
+
+function fold(icon, title, badge, present, ...body) {
+  return el(
+    'details',
+    { class: 'fold note-fold' },
+    el('summary', { class: present ? 'is-present' : null }, sym(MARK_SYMBOLS[icon], 24, 'sym-mark'), el('h3', { text: title }), badge && el('span', { class: 'fold-note', text: badge })),
+    el('div', { class: 'fold-body' }, ...body)
+  );
+}
+
 function renderCharacter() {
   const { saju, daily, samjae, sinsalCards, cityNote, nameNote } = state.fortune;
   const box = $('my-character');
   clearNode(box);
 
-  const note = (icon, title, sub, body, present = false) =>
-    el(
-      'li',
-      { class: present ? 'is-present' : null },
-      sym(MARK_SYMBOLS[icon], 24, 'sym-mark'),
-      el('div', {}, el('h3', {}, title, sub && el('span', { text: sub })), el('p', { text: body }))
-    );
+  const fixes = correctionLines(saju);
+  const askBtn = el('button', { type: 'button', class: 'btn btn-line' }, uiSym('ask'), '엄마에게 물어보기');
+  const addBtn = el('button', { type: 'button', class: 'btn btn-line' }, uiSym('edit'), '시각 추가하기');
+  askBtn.addEventListener('click', askMom);
+  addBtn.addEventListener('click', () => openEditProfileDialog('edit-time'));
+  const found = sinsalCards.filter((s) => s.status === 'present').map((s) => s.name);
 
-  box.append(
+  addTo(
+    box,
     el('h2', { class: 'section-title', id: 'character-title', text: '타고난 사주' }),
     el('p', { class: 'char-line', text: `${daily.profile.analogy}.`.replace('..', '.') }),
     el('p', { class: 'char-trait', text: daily.profile.trait }),
     pillarTable(saju),
+    el('p', { class: 'fine birth-meta', text: birthMetaText(state.profile, saju) }),
+    fixes.length > 0 && el('div', { class: 'callout' }, fixes.map((t) => el('p', { text: t }))),
+    !saju.hourPillar &&
+      el(
+        'div',
+        { class: 'callout' },
+        el('p', { text: '태어난 시각을 넣으면 비어 있는 두 칸이 채워지고, 숨은 기운도 확실해져요.' }),
+        el('div', { class: 'btn-row' }, askBtn, addBtn)
+      ),
     elementChart(saju),
+    el('p', { class: 'today-link' }, el('strong', { text: '오늘과 내 태어난 날 ' }), daily.branchLine),
     el(
-      'ul',
-      { class: 'notes' },
-      note('meet', '오늘과 내 태어난 날', '', daily.branchLine),
-      sinsalCards.map((sc) => note(sc.key, sc.name, sc.badge.replace(`${sc.name} `, ''), sc.summary, sc.status === 'present')),
+      'div',
+      { class: 'folds' },
+      nameNote && fold('name', '이름 소리 풀이', nameNote.elements.map(plainEl).join(' · '), nameNote.matchedNeeds.length > 0, el('p', { text: nameNote.summary }), el('p', { class: 'fine', text: nameNote.standard })),
+      fold(
+        found.length ? sinsalCards.find((s) => s.status === 'present').key : 'hwagae',
+        '도화·역마·화개',
+        found.length ? found.join(' · ') : saju.hourPillar ? '눈에 띄는 것 없음' : '시각을 넣으면 확실해져요',
+        found.length > 0,
+        sinsalCards.map((s) => el('div', { class: `sinsal${s.status === 'present' ? ' is-present' : ''}` }, sym(MARK_SYMBOLS[s.key], 24, 'sym-mark'), el('div', {}, el('h4', {}, s.name, el('span', { text: s.badge.replace(`${s.name} `, '') })), el('p', { text: s.summary }))))
+      ),
       samjae &&
-        samjae.active &&
-        note('samjae', `${samjae.targetYear}년 삼재`, samjae.phase, `${saju.zodiacAnimal}띠는 올해 삼재에 들어요. 큰 계약과 무리한 일정만 한 번 더 살피면 됩니다.`),
-      nameNote && note('name', '이름 소리', nameNote.standard, nameNote.summary),
-      cityNote && note('city', '지금 사는 곳', '', cityNote)
-    ),
-    saju.correctionNotes.length > 0 && el('p', { class: 'fine calc-note', text: `계산 참고: ${saju.correctionNotes.join(', ')}` }) || ''
+        fold(
+          'samjae',
+          `${samjae.targetYear}년 삼재`,
+          samjae.active ? samjae.phase : '올해는 아니에요',
+          samjae.active,
+          el('p', { text: samjae.active ? `${saju.zodiacAnimal}띠는 올해 삼재에 들어요. 큰 계약과 무리한 일정만 한 번 더 살피면 됩니다.` : `${saju.zodiacAnimal}띠는 올해 삼재에 들지 않아요.` })
+        ),
+      cityNote && fold('city', '지금 사는 곳', saju.input.currentCity.name, false, el('p', { text: cityNote }))
+    )
   );
+  if (saju.correctionNotes.length > 0) box.append(el('p', { class: 'fine calc-note', text: `계산 참고: ${saju.correctionNotes.join(', ')}` }));
 }
 
 /* ---------- 탭과 모달 ---------- */
@@ -3904,6 +5274,12 @@ function selectDomainTab(domainKey, focusTab = false) {
   }
 }
 
+// 직접 고른 탭은 날짜를 옮겨도 그대로 둔다
+function pickDomainTab(domainKey, focusTab) {
+  state.domainPicked = true;
+  selectDomainTab(domainKey, focusTab);
+}
+
 function setupDomainTabs() {
   const tablist = document.getElementById('domain-tablist');
   if (!tablist) return;
@@ -3911,7 +5287,7 @@ function setupDomainTabs() {
 
   tablist.addEventListener('click', (e) => {
     const btn = e.target.closest('[role="tab"]');
-    if (btn && btn.dataset.domain) selectDomainTab(btn.dataset.domain, false);
+    if (btn && btn.dataset.domain) pickDomainTab(btn.dataset.domain, false);
   });
 
   tablist.addEventListener('keydown', (e) => {
@@ -3924,7 +5300,7 @@ function setupDomainTabs() {
     else if (e.key === 'End') next = tabs.length - 1;
     if (next !== -1) {
       e.preventDefault();
-      selectDomainTab(tabs[next].dataset.domain, true);
+      pickDomainTab(tabs[next].dataset.domain, true);
     }
   });
 
@@ -3957,39 +5333,237 @@ function setupDialogFallbacks() {
   }
 }
 
-/* ---------- 폼 ---------- */
+/* ---------- 입력 부품: 생년월일 · 시각 · 관심사 ---------- */
+// 다섯 단계 입력(intake), 정보 수정(edit), 둘의 합(compat-a, compat-b)이 같은 부품을 px 접두사만 바꿔 쓴다
+
+const checkedValue = (name) => (document.querySelector(`input[name="${name}"]:checked`) || {}).value || '';
+
+function setRadio(name, value) {
+  for (const input of document.querySelectorAll(`input[name="${name}"]`)) input.checked = input.value === value;
+}
 
 function setFieldError(input, errorEl, message) {
+  const refs = new Set((input.getAttribute('aria-describedby') || '').split(' ').filter(Boolean));
   if (message) {
     input.setAttribute('aria-invalid', 'true');
     errorEl.textContent = message;
-    errorEl.hidden = false;
+    refs.add(errorEl.id);
   } else {
     input.removeAttribute('aria-invalid');
-    errorEl.hidden = true;
+    refs.delete(errorEl.id);
+  }
+  errorEl.hidden = !message;
+  input.setAttribute('aria-describedby', [...refs].join(' '));
+}
+
+// 지금 칸에 있는 값을 읽고, 윤달 선택과 미리보기를 맞춘다. final 은 입력을 마쳤을 때(칸을 벗어남, 제출)
+function syncBirth(px, final = false) {
+  const read = (isLeap) =>
+    parseFlexibleBirthInput($(`${px}-birth`).value, { calendar: checkedValue(`${px}-calendar`), isLeap, todayStr: getTodayKstStr(), allowAmbiguousSixDigit: final });
+  let birth = read(false);
+  const leapBox = $(`${px}-leap`);
+  leapBox.hidden = !birth.hasLeapMonthForInput;
+  if (birth.hasLeapMonthForInput) {
+    $(`${px}-leap-legend`).textContent = `윤${birth.month}월생인가요?`;
+    if (checkedValue(`${px}-leap`) === 'yes') birth = read(true);
+  } else {
+    setRadio(`${px}-leap`, 'no');
+  }
+  let text = '';
+  if (birth.status === 'ok') {
+    const solar = formatKoreanDate(parseDateStr(birth.solarDateStr));
+    text = `${birth.lunar ? `음력 ${formatKoreanDate(birth.lunar)} → 양력 ${solar}` : solar} · 만 ${birth.age}세`;
+  }
+  $(`${px}-birth-preview`).textContent = text;
+  return birth;
+}
+
+function checkBirth(px) {
+  const birth = syncBirth(px, true);
+  setFieldError($(`${px}-birth`), $(`${px}-birth-error`), birth.status === 'ok' ? null : birth.message);
+  return birth.status === 'ok' ? birth : null;
+}
+
+function bindBirth(px, onChange = () => {}) {
+  const input = $(`${px}-birth`);
+  const refresh = () => {
+    setFieldError(input, $(`${px}-birth-error`), null);
+    syncBirth(px);
+    onChange();
+  };
+  input.addEventListener('input', refresh);
+  input.addEventListener('blur', () => {
+    if (!input.value.trim()) return;
+    checkBirth(px);
+    onChange();
+  });
+  for (const radio of document.querySelectorAll(`input[name="${px}-calendar"], input[name="${px}-leap"]`)) {
+    radio.addEventListener('change', () => {
+      refresh();
+      if (input.value.trim()) checkBirth(px);
+      onChange();
+    });
   }
 }
 
-const TIME_ERROR = '태어난 시각을 시:분 형식으로 넣어 주세요.';
+// 저장된 생일을 입력칸에 되돌린다 (음력으로 넣었으면 음력 그대로)
+function fillBirth(px, profile) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const l = profile && profile.lunar;
+  $(`${px}-birth`).value = !profile ? '' : l ? `${l.year}${pad(l.month)}${pad(l.day)}` : profile.dateStr.replaceAll('-', '');
+  setRadio(`${px}-calendar`, l ? 'lunar' : 'solar');
+  setRadio(`${px}-leap`, l && l.isLeap ? 'yes' : 'no');
+  setFieldError($(`${px}-birth`), $(`${px}-birth-error`), null);
+  syncBirth(px, true);
+}
 
-// 칸을 벗어나거나 제출할 때 검사하고, 다시 입력하면 바로 오류를 지운다
-function bindFieldCheck(inputId, errorId, check) {
-  const input = $(inputId);
-  const errorEl = $(errorId);
-  input.addEventListener('blur', () => {
-    if (input.value) setFieldError(input, errorEl, check(input.value));
+// 시각은 숫자, 12시진 버튼, 모름 가운데 하나만 살아 있다
+function readTime(px) {
+  const raw = $(`${px}-time`).value.trim();
+  const none = { timeStr: '', hourBranchIdx: null, isNightZi: false };
+  if (raw) {
+    const time = parseFlexibleTimeInput(raw);
+    return time ? { ...none, status: 'ok', timeStr: time.timeStr } : { ...none, status: 'invalid' };
+  }
+  const slot = checkedValue(`${px}-slot`);
+  if (!slot || slot === 'unknown') return { ...none, status: slot || 'empty' };
+  return { ...none, status: 'ok', hourBranchIdx: parseInt(slot, 10), isNightZi: slot.endsWith('n') };
+}
+
+const timeErrorText = '1430처럼 24시간 숫자 네 자리로 넣어 주세요.';
+
+function syncTime(px) {
+  const birth = syncBirth(px, true);
+  const cityId = $(`${px}-birth-city`).value || 'seoul';
+  const slots = getShijinSlots(birth.status === 'ok' ? birth.solarDateStr : '2000-06-15', cityId);
+  const picked = checkedValue(`${px}-slot`);
+  const grid = $(`${px}-shijin`);
+  const signature = slots.map((s) => s.rangeText).join('|');
+  if (grid.dataset.signature !== signature) {
+    grid.dataset.signature = signature;
+    clearNode(grid);
+    for (const s of slots) {
+      const input = el('input', { type: 'radio', name: `${px}-slot`, value: s.key });
+      input.checked = s.key === picked;
+      grid.appendChild(
+        el('label', { class: 'choice shijin-item' }, input, el('span', {}, el('b', { text: s.name }), el('small', { text: s.mood }), el('small', { class: 'mono', text: s.rangeText })))
+      );
+    }
+  }
+
+  const time = readTime(px);
+  let text = '';
+  if (time.status === 'unknown') text = '시각 없이 여섯 글자로 볼게요. 나중에 언제든 넣을 수 있어요.';
+  if (time.status === 'ok' && birth.status === 'ok') {
+    const saju = calculateSaju({ dateStr: birth.solarDateStr, birthCityId: cityId, ...time });
+    if (time.timeStr) {
+      const sun = saju.solarTimeStr !== time.timeStr ? ` ${saju.input.birthCity.name} 해 위치로는 ${formatKoreanTime(saju.solarTimeStr)},` : '';
+      text = `${formatKoreanTime(time.timeStr)}.${sun} ${saju.hourPillar.branch}시예요.`;
+    } else {
+      const slot = slots.find((s) => s.hourBranchIdx === time.hourBranchIdx && s.isNightZi === time.isNightZi);
+      text = `${slot.label}, 시계로는 ${slot.rangeText} 사이예요.`;
+    }
+    if (saju.hourPillar.branchIdx === 0) text += ' 자정 무렵은 보는 방식에 따라 일주가 달라질 수 있어요.';
+  }
+  $(`${px}-time-preview`).textContent = text;
+  return time;
+}
+
+function checkTimeField(px) {
+  const time = syncTime(px);
+  setFieldError($(`${px}-time`), $(`${px}-time-error`), time.status === 'invalid' ? timeErrorText : null);
+  return time.status === 'invalid' ? null : time;
+}
+
+function bindTime(px, onChange = () => {}) {
+  const input = $(`${px}-time`);
+  input.addEventListener('input', () => {
+    if (input.value.trim()) setRadio(`${px}-slot`, '');
+    setFieldError(input, $(`${px}-time-error`), null);
+    syncTime(px);
+    onChange();
   });
-  input.addEventListener('input', () => setFieldError(input, errorEl, null));
+  input.addEventListener('blur', () => checkTimeField(px));
+  input.closest('.time-field').addEventListener('change', (e) => {
+    if (e.target.name !== `${px}-slot`) return;
+    input.value = '';
+    checkTimeField(px);
+    onChange();
+  });
+  $(`${px}-birth-city`).addEventListener('change', () => {
+    syncTime(px);
+    onChange();
+  });
 }
 
-function checkOnSubmit(inputId, errorId, check) {
-  const input = $(inputId);
-  const message = check(input.value.trim());
-  setFieldError(input, $(errorId), message);
-  return message ? input : null;
+function fillTime(px, profile) {
+  $(`${px}-birth-city`).value = profile.birthCityId || 'seoul';
+  $(`${px}-time`).value = profile.timeStr ? profile.timeStr.replace(':', '') : '';
+  syncTime(px); // 시진 버튼을 먼저 그린 뒤 고른다
+  setRadio(`${px}-slot`, Number.isInteger(profile.hourBranchIdx) ? `${profile.hourBranchIdx}${profile.isNightZi ? 'n' : ''}` : '');
+  checkTimeField(px);
 }
 
-const checkTime = (v) => (v && !parseTimeStr(v) ? TIME_ERROR : null);
+// 주제를 고르면 바로 아래에 세부 상황이 열린다
+function mountFocus(px, { withNone = false, onChange = () => {} } = {}) {
+  const options = withNone ? [...FOCUS_TOPICS, { key: '', label: '고르지 않음' }] : FOCUS_TOPICS;
+  const topicBox = el(
+    'fieldset',
+    { class: 'bare-fieldset' },
+    el('legend', { class: withNone ? null : 'sr-only', text: '요즘 제일 궁금한 주제' }),
+    el(
+      'div',
+      { class: 'choice-grid is-two' },
+      options.map((t) =>
+        el(
+          'label',
+          { class: `choice${t.key ? ' is-topic' : ' is-row'}` },
+          el('input', { type: 'radio', name: `${px}-topic`, value: t.key }),
+          el('span', {}, t.key && sym(TOPIC_SYMBOLS[t.key], 24, 'sym-mark'), el('b', { text: t.label }), t.hint && !withNone && el('small', { text: t.hint }))
+        )
+      )
+    )
+  );
+  const situationBox = el('fieldset', { class: 'bare-fieldset situation', id: `${px}-situation`, hidden: true });
+  $(`${px}-focus`).append(topicBox, situationBox);
+  topicBox.addEventListener('change', () => {
+    renderSituations(px, '');
+    onChange();
+  });
+  situationBox.addEventListener('change', onChange);
+}
+
+function renderSituations(px, picked) {
+  const topic = FOCUS_TOPICS.find((t) => t.key === checkedValue(`${px}-topic`));
+  const box = $(`${px}-situation`);
+  clearNode(box);
+  box.hidden = !topic;
+  if (!topic) return;
+  box.append(
+    el('legend', { text: topic.ask }),
+    el(
+      'div',
+      { class: 'choice-grid is-two' },
+      topic.situations.map((s) => {
+        const input = el('input', { type: 'radio', name: `${px}-situation`, value: s.key });
+        input.checked = s.key === picked;
+        return el('label', { class: 'choice' }, input, el('span', { text: s.label }));
+      })
+    )
+  );
+}
+
+function fillFocus(px, topic, situation) {
+  setRadio(`${px}-topic`, topic || '');
+  renderSituations(px, situation);
+}
+
+const readFocus = (px) => ({ focusTopic: checkedValue(`${px}-topic`), focusSituation: checkedValue(`${px}-situation`) });
+
+function populateCitySelects() {
+  for (const id of ['intake-birth-city', 'edit-birth-city']) $(id).append(...CITIES.map((c) => el('option', { value: c.id, text: c.name })));
+  $('edit-current-city').append(el('option', { value: '', text: '선택 안 함' }), ...CITIES.map((c) => el('option', { value: c.id, text: c.name })));
+}
 
 // 한글 조합 중에 누른 Enter 로 폼이 제출되지 않게 한다
 function guardComposition(form) {
@@ -3998,61 +5572,322 @@ function guardComposition(form) {
   });
 }
 
-function readProfile(prefix, birthErrorId, timeErrorId) {
-  const badTime = checkOnSubmit(`${prefix}-time`, timeErrorId, checkTime);
-  const badBirth = checkOnSubmit(`${prefix}-birth`, birthErrorId, validateBirthDate);
-  const bad = badBirth || badTime;
-  if (bad) {
-    const details = bad.closest('details');
-    if (details) details.open = true;
-    bad.focus();
-    return null;
-  }
-  return {
-    dateStr: $(`${prefix}-birth`).value.trim(),
-    name: $(`${prefix}-name`).value.trim(),
-    timeStr: $(`${prefix}-time`).value.trim(),
-    birthCityId: $(`${prefix}-birth-city`).value || 'seoul',
-    currentCityId: $(`${prefix}-current-city`).value || '',
+/* ---------- 다섯 단계 입력 ---------- */
+
+function saveDraft() {
+  const time = readTime('intake');
+  const draft = {
+    birth: $('intake-birth').value,
+    calendar: checkedValue('intake-calendar'),
+    leap: checkedValue('intake-leap'),
+    gender: checkedValue('intake-gender'),
+    time: $('intake-time').value,
+    slot: checkedValue('intake-slot'),
+    city: $('intake-birth-city').value,
+    topic: checkedValue('intake-topic'),
+    situation: checkedValue('intake-situation'),
+    name: $('intake-name').value,
+    hasTime: time.status === 'ok',
   };
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    // 저장소가 막혀 있으면 화면에 넣은 값만으로 진행한다
+  }
 }
+
+function restoreDraft() {
+  let d = null;
+  try {
+    d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
+  } catch {
+    d = null;
+  }
+  if (!d || typeof d !== 'object') d = {};
+  const str = (v) => (typeof v === 'string' ? v.slice(0, 20) : '');
+  $('intake-birth').value = str(d.birth);
+  setRadio('intake-calendar', d.calendar === 'lunar' ? 'lunar' : 'solar');
+  setRadio('intake-leap', d.leap === 'yes' ? 'yes' : 'no');
+  setRadio('intake-gender', str(d.gender));
+  $('intake-birth-city').value = CITIES.some((c) => c.id === d.city) ? d.city : 'seoul';
+  $('intake-time').value = str(d.time);
+  syncTime('intake');
+  setRadio('intake-slot', str(d.slot));
+  fillFocus('intake', str(d.topic), str(d.situation));
+  $('intake-name').value = str(d.name);
+  syncTime('intake');
+}
+
+function clearDraft() {
+  try {
+    sessionStorage.removeItem(DRAFT_KEY);
+  } catch {
+    // 지울 것이 없다
+  }
+}
+
+// 지금까지 넣은 값으로 만든 프로필. 생일이 아직 없으면 null
+function readIntakeProfile() {
+  const birth = syncBirth('intake', true);
+  if (birth.status !== 'ok') return null;
+  const { status, ...time } = readTime('intake');
+  return sanitizeStoredProfile({
+    dateStr: birth.solarDateStr,
+    lunar: birth.lunar,
+    gender: checkedValue('intake-gender'),
+    ...time,
+    birthCityId: $('intake-birth-city').value,
+    currentCityId: state.profile ? state.profile.currentCityId : '',
+    ...readFocus('intake'),
+    name: $('intake-name').value,
+  });
+}
+
+// 위쪽 여덟 칸: 생일을 넣으면 여섯 글자, 시각까지 넣으면 여덟 글자가 찬다
+function renderSlots() {
+  const typed = parseFlexibleBirthInput($('intake-birth').value, { calendar: checkedValue('intake-calendar'), todayStr: getTodayKstStr() });
+  const profile = state.step === 1 && typed.status === 'incomplete' && document.activeElement === $('intake-birth') ? null : readIntakeProfile();
+  const saju = profile ? calculateSaju(profile) : null;
+  const cols = [
+    ['해', saju && saju.yearPillar],
+    ['달', saju && saju.monthPillar],
+    ['날', saju && saju.dayPillar],
+    ['시', saju && saju.hourPillar],
+  ];
+  const box = $('intake-slots');
+  const before = [...box.querySelectorAll('.slot')].map((n) => n.textContent);
+  clearNode(box);
+  let i = 0;
+  for (const [label, p] of cols) {
+    const cell = (glyph, element) => {
+      const isNew = glyph && before[i] !== glyph;
+      i += 1;
+      return el('span', { class: `slot${glyph ? ` is-filled el-${element}` : ''}${isNew ? ' is-new' : ''}` }, glyph || '');
+    };
+    box.appendChild(
+      el('span', { class: `slot-col${label === '날' ? ' is-me' : ''}` }, el('span', { class: 'slot-label', text: label }), cell(p && p.stemHanja, p && p.stemElement), cell(p && p.branchHanja, p && p.branchElement))
+    );
+  }
+  const count = saju ? (saju.hourPillar ? 8 : 6) : 0;
+  box.setAttribute('aria-label', count ? `사주 여덟 칸 중 ${count === 8 ? '여덟' : '여섯'} 칸이 찼어요: ${cols.filter(([, p]) => p).map(([, p]) => p.name).join(', ')}` : '사주 여덟 칸이 비어 있어요');
+
+  const note = $('intake-slots-note');
+  const stemIdx = saju ? saju.dayPillar.stemIdx : -1;
+  const text = saju ? `${formatKoreanDate(parseDateStr(profile.dateStr))}생, 타고난 기질은 ${TEN_STEM_NATURES[stemIdx].name}` : '숫자를 넣으면 이 여덟 칸이 내 사주로 채워져요.';
+  if (note.dataset.text !== text) {
+    note.dataset.text = text;
+    clearNode(note);
+    note.className = `slots-note${saju ? ` is-found el-${TEN_STEM_NATURES[stemIdx].element}` : ''}`;
+    if (saju) {
+      note.append(
+        stemSym(stemIdx),
+        el('span', {}, el('small', { text: `${formatKoreanDate(parseDateStr(profile.dateStr))}생` }), el('strong', { text: `${TEN_STEM_NATURES[stemIdx].name} 기질이네요` }), el('small', { text: STEM_PROFILES[stemIdx] }))
+      );
+    } else {
+      note.append(text);
+    }
+  }
+  return { profile, saju };
+}
+
+function renderIntake() {
+  const { profile, saju } = renderSlots();
+
+  const daewun = saju && calculateDaewun(saju, profile.gender, getTodayKstStr());
+  const now = daewun && (daewun.current ? ` 지금은 ‘${daewun.current.theme}’을 지나고 있어요.` : daewun.phase === 'before' ? ` 첫 대운은 ${daewun.next.startYear}년 무렵에 시작해요.` : '');
+  $('intake-gender-reward').textContent = daewun ? `10년 대운이 ${daewun.forward ? '순행' : '역행'}으로 열렸어요.${now}` : '';
+
+  const timeBtn = document.querySelector('[data-step="3"] [data-next]');
+  timeBtn.textContent = ['empty', 'unknown'].includes(readTime('intake').status) ? '시각 없이 다음' : '다음';
+
+  const name = $('intake-name').value.trim();
+  const sound = analyzeHangulName(name);
+  $('intake-name-preview').textContent = sound ? `${sound.name} → ${sound.elements.map(plainEl).join(' · ')}` : name ? '한글 이름이면 소리 풀이도 볼 수 있어요.' : '';
+  $('btn-intake-finish').textContent = name ? `${name}님의 사주 결과 보기` : '내 사주 결과 보기';
+}
+
+function showStep(step, focusTitle = false) {
+  // 앞 단계가 비어 있으면(기록에 남은 주소로 건너뛴 경우) 빈 단계부터 다시 묻는다
+  let target = Math.max(1, Math.min(LAST_STEP, Number(step) || 1));
+  if (target > 1 && syncBirth('intake', true).status !== 'ok') target = 1;
+  else if (target > 2 && !checkedValue('intake-gender')) target = 2;
+  state.step = target;
+  for (const box of document.querySelectorAll('.step')) box.hidden = Number(box.dataset.step) !== target;
+  document.querySelectorAll('.steps > li').forEach((li, i) => {
+    if (i + 1 === target) li.setAttribute('aria-current', 'step');
+    else li.removeAttribute('aria-current');
+    li.classList.toggle('is-done', i + 1 < target);
+  });
+  $('intake-count').textContent = `${target} / ${LAST_STEP}`;
+  if (target === 3) syncTime('intake');
+  renderIntake();
+  updateTitle();
+  window.scrollTo({ top: 0, behavior: 'auto' });
+  const first = { 1: 'intake-birth', 5: 'intake-name' }[target];
+  $(first && !focusTitle ? first : `step-title-${target}`).focus({ preventScroll: true });
+}
+
+// 누른 순간에 입력칸으로 초점을 옮겨야 아이폰에서 숫자 키패드가 바로 올라온다
+function openIntake() {
+  restoreDraft();
+  history.pushState({ view: 'intake', step: 1 }, '');
+  switchView('intake');
+  showStep(1);
+}
+
+function goNextStep() {
+  saveDraft();
+  history.pushState({ view: 'intake', step: state.step + 1 }, '');
+  showStep(state.step + 1);
+}
+
+function submitStep() {
+  if (state.step === 1) {
+    if (checkBirth('intake')) goNextStep();
+    else $('intake-birth').focus();
+  } else if (state.step === 2) {
+    const ok = Boolean(checkedValue('intake-gender'));
+    showGenderError(!ok);
+    if (ok) goNextStep();
+    else document.querySelector('input[name="intake-gender"]').focus();
+  } else if (state.step === 3) {
+    if (checkTimeField('intake')) goNextStep();
+    else $('intake-time').focus();
+  } else if (state.step === 4) {
+    goNextStep();
+  } else {
+    finishIntake();
+  }
+}
+
+function showGenderError(show) {
+  for (const input of document.querySelectorAll('input[name="intake-gender"]')) {
+    setFieldError(input, $('intake-gender-error'), show ? '남성과 여성 중 하나를 골라 주세요. 10년 대운의 방향이 달라져요.' : null);
+  }
+}
+
+function finishIntake() {
+  const profile = readIntakeProfile();
+  if (!profile) {
+    showStep(1);
+    return;
+  }
+  clearDraft();
+  applyProfile(profile);
+  // 입력 단계들을 기록에서 걷어 내, 결과에서 뒤로 가면 입력이 아니라 홈으로 돌아가게 한다
+  const depth = history.state && history.state.view === 'intake' ? history.state.step : 0;
+  const push = () => history.pushState({ view: 'me' }, '');
+  if (depth) {
+    state.afterBack = push;
+    history.go(-depth);
+  } else {
+    push();
+  }
+  switchView('me', true);
+  printReceipt();
+}
+
+function bindIntake() {
+  const form = $('intake-form');
+  const onChange = () => {
+    saveDraft();
+    renderIntake();
+  };
+  bindBirth('intake', onChange);
+  bindTime('intake', onChange);
+  mountFocus('intake', { onChange });
+  $('intake-name').addEventListener('input', onChange);
+  for (const input of document.querySelectorAll('input[name="intake-gender"]')) {
+    input.addEventListener('change', () => {
+      showGenderError(false);
+      onChange();
+    });
+  }
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitStep();
+  });
+  $('btn-intake-back').addEventListener('click', () => history.back());
+  form.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-skip]')) return;
+    if (state.step === 4) {
+      fillFocus('intake', '', '');
+      goNextStep();
+    } else {
+      $('intake-name').value = '';
+      finishIntake();
+    }
+  });
+}
+
+/* ---------- 정보 수정 ---------- */
 
 function applyProfile(profile) {
   state.profile = profile;
+  state.domainPicked = false;
+  state.daewunIndex = null;
   saveProfile(profile);
   syncCompatFromProfile(true);
   clearCompatResult();
   refreshAll();
 }
 
-function openEditProfileDialog() {
+function openEditProfileDialog(focusId = '') {
   const p = state.profile;
-  if (p) {
-    $('edit-birth').value = p.dateStr;
-    $('edit-name').value = p.name || '';
-    $('edit-time').value = p.timeStr || '';
-    $('edit-birth-city').value = p.birthCityId || 'seoul';
-    $('edit-current-city').value = p.currentCityId || '';
+  if (!p) return;
+  fillBirth('edit', p);
+  setRadio('edit-gender', p.gender);
+  fillTime('edit', p);
+  $('edit-current-city').value = p.currentCityId;
+  fillFocus('edit', p.focusTopic, p.focusSituation);
+  $('edit-name').value = p.name;
+  const dialog = $('profile-dialog');
+  dialog.showModal();
+  dialog.scrollTop = 0;
+  if (focusId) $(focusId).focus();
+}
+
+function submitEdit() {
+  const birth = checkBirth('edit');
+  const time = checkTimeField('edit');
+  if (!birth || !time) {
+    $(birth ? 'edit-time' : 'edit-birth').focus();
+    return;
   }
-  setFieldError($('edit-birth'), $('edit-error'), null);
-  setFieldError($('edit-time'), $('edit-time-error'), null);
-  $('profile-dialog').showModal();
+  const { status, ...timeFields } = time;
+  const profile = sanitizeStoredProfile({
+    dateStr: birth.solarDateStr,
+    lunar: birth.lunar,
+    gender: checkedValue('edit-gender'),
+    ...timeFields,
+    birthCityId: $('edit-birth-city').value,
+    currentCityId: $('edit-current-city').value,
+    ...readFocus('edit'),
+    name: $('edit-name').value,
+  });
+  $('profile-dialog').close();
+  applyProfile(profile);
+  showToast('정보를 저장했어요.');
 }
 
 function syncCompatFromProfile(forceOverwrite) {
   if (!state.profile) return;
-  const birthA = $('compat-birth-a');
   const nameA = $('compat-name-a');
-  if (forceOverwrite || !birthA.value) birthA.value = state.profile.dateStr;
-  if (forceOverwrite || !nameA.value) nameA.value = state.profile.name || '';
+  if (forceOverwrite || !$('compat-a-birth').value) fillBirth('compat-a', state.profile);
+  if (forceOverwrite || !nameA.value) nameA.value = state.profile.name.slice(0, 16);
 }
 
 function resetAllUserState() {
   state.profile = null;
+  state.domainPicked = false;
+  state.daewunIndex = null;
   saveProfile(null);
-  for (const id of ['profile-form', 'edit-profile-form', 'compat-form']) $(id).reset();
-  for (const input of document.querySelectorAll('[aria-invalid]')) input.removeAttribute('aria-invalid');
-  for (const err of document.querySelectorAll('.field-error')) err.hidden = true;
+  for (const id of ['intake-form', 'edit-profile-form', 'compat-form']) $(id).reset();
+  for (const px of ['intake', 'edit', 'compat-a', 'compat-b']) fillBirth(px, null);
+  for (const px of ['intake', 'edit']) {
+    renderSituations(px, '');
+    checkTimeField(px);
+  }
   $('chk-share-nickname').checked = false;
   clearCompatResult();
 }
@@ -4071,15 +5906,6 @@ function clearCompatResult() {
 function renderCompatIdle() {
   const ring = (idx, e) => el('span', { class: `duo-ring el-${e}` }, stemSym(idx));
   $('compat-idle').appendChild(el('div', { class: 'duo' }, ring(2, '화'), ring(9, '수')));
-}
-
-function readCompatInput() {
-  return {
-    dateStrA: $('compat-birth-a').value,
-    nameA: $('compat-name-a').value,
-    dateStrB: $('compat-birth-b').value,
-    nameB: $('compat-name-b').value,
-  };
 }
 
 function computeCompat(input) {
@@ -4122,15 +5948,11 @@ function renderCompatResult(compat) {
 
 /* ---------- 자정 갱신 ---------- */
 
-function updateBirthMaxDate(todayStr) {
-  for (const id of ['input-birth', 'edit-birth', 'compat-birth-a', 'compat-birth-b']) $(id).max = todayStr;
-}
-
 function syncTodayIfMidnightPassed() {
   const realToday = getTodayKstStr();
-  updateBirthMaxDate(realToday);
   if (state.autoToday && state.dateStr !== realToday) {
     state.dateStr = realToday;
+    state.daewunIndex = null;
     refreshAll();
   }
 }
@@ -4143,8 +5965,9 @@ function moveDay(delta) {
 
 function bindEvents() {
   for (const btn of document.querySelectorAll('[data-view]')) {
-    btn.addEventListener('click', () => switchView(btn.dataset.view, true));
+    btn.addEventListener('click', () => navigate(btn.dataset.view));
   }
+  window.addEventListener('popstate', onPopState);
   $('btn-prev-day').addEventListener('click', () => moveDay(-1));
   $('btn-today').addEventListener('click', () => moveDay(0));
   $('btn-next-day').addEventListener('click', () => moveDay(1));
@@ -4155,48 +5978,39 @@ function bindEvents() {
   window.addEventListener('pageshow', syncTodayIfMidnightPassed);
 
   for (const form of document.querySelectorAll('.form')) guardComposition(form);
-  bindFieldCheck('input-birth', 'birth-error', validateBirthDate);
-  bindFieldCheck('input-time', 'time-error', checkTime);
-  bindFieldCheck('edit-birth', 'edit-error', validateBirthDate);
-  bindFieldCheck('edit-time', 'edit-time-error', checkTime);
-  bindFieldCheck('compat-birth-a', 'compat-error-a', validateBirthDate);
-  bindFieldCheck('compat-birth-b', 'compat-error-b', validateBirthDate);
+  for (const btn of document.querySelectorAll('[data-ask-mom]')) btn.addEventListener('click', askMom);
 
-  $('profile-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const profile = readProfile('input', 'birth-error', 'time-error');
-    if (!profile) return;
-    applyProfile(profile);
-    switchView('me', true);
-    printReceipt();
-  });
+  bindIntake();
+  $('btn-start-intake').addEventListener('click', openIntake);
+  $('btn-go-input').addEventListener('click', openIntake);
 
+  bindBirth('edit', () => syncTime('edit'));
+  bindTime('edit');
+  mountFocus('edit', { withNone: true });
   $('edit-profile-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const profile = readProfile('edit', 'edit-error', 'edit-time-error');
-    if (!profile) return;
-    $('profile-dialog').close();
-    applyProfile(profile);
-    showToast('정보를 저장했어요.');
+    submitEdit();
   });
-
+  $('btn-open-profile-edit').addEventListener('click', () => openEditProfileDialog());
   $('btn-reset-profile').addEventListener('click', () => {
     resetAllUserState();
     $('profile-dialog').close();
     refreshAll();
-    switchView('home', true);
+    navigate('home');
     showToast('저장된 정보를 모두 지웠어요.');
   });
 
+  bindBirth('compat-a');
+  bindBirth('compat-b');
   $('compat-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const badA = checkOnSubmit('compat-birth-a', 'compat-error-a', validateBirthDate);
-    const badB = checkOnSubmit('compat-birth-b', 'compat-error-b', validateBirthDate);
-    if (badA || badB) {
-      (badA || badB).focus();
+    const a = checkBirth('compat-a');
+    const b = checkBirth('compat-b');
+    if (!a || !b) {
+      $(a ? 'compat-b-birth' : 'compat-a-birth').focus();
       return;
     }
-    state.compatInput = readCompatInput();
+    state.compatInput = { dateStrA: a.solarDateStr, nameA: $('compat-name-a').value, dateStrB: b.solarDateStr, nameB: $('compat-name-b').value };
     renderCompatResult(computeCompat(state.compatInput));
     const card = $('compat-result-card');
     card.focus({ preventScroll: true });
@@ -4209,18 +6023,24 @@ function bindEvents() {
     $('stem-dialog').close();
     goToMine();
   });
-  $('btn-go-input').addEventListener('click', goToMine);
-  $('btn-open-profile-edit').addEventListener('click', openEditProfileDialog);
 
-  $('btn-copy-board').addEventListener('click', () => {
-    copyText(buildBoardShareText(state.board, buildSafeShareUrl({})), '열 가지 기질 텍스트를 복사했어요.');
+  $('btn-save-spotlight').addEventListener('click', (e) => {
+    const { spotlight } = state;
+    const sample = `${buildSpotlightShareText(spotlight)}${STEMS_HANJA.join('')}${spotlight.todayPillar.hanja}${spotlight.weather.title}귀인 오는 날여기서 하루짜리 큰 운`;
+    openImageDialog(e.currentTarget, sample, () => renderSpotlightPosterCanvas(spotlight), `lucky-star-${spotlight.dateStr}.png`, '오늘 대운이 든 사주 포스터');
   });
   $('btn-save-board').addEventListener('click', (e) => {
     const { board } = state;
     const sample = buildBoardShareText(board) + board.byStem.map((s) => s.hanja).join('') + board.todayPillar.hanja;
-    openImageDialog(e.currentTarget, sample, () => renderStemBoardCanvas(board), `lucky-10-${board.dateStr}.png`, '열 가지 기질 포스터 카드');
+    openImageDialog(e.currentTarget, sample, () => renderStemBoardCanvas(board), `lucky-10-${board.dateStr}.png`, '열 가지 기질 포스터');
+  });
+  $('btn-copy-board').addEventListener('click', () => {
+    copyText(buildSpotlightShareText(state.spotlight, state.board, buildSafeShareUrl({})), '오늘 대운이 든 사주 이야기를 복사했어요.');
   });
 
+  $('chk-share-nickname').addEventListener('change', () => {
+    if (state.fortune) renderReceipt();
+  });
   const myUrl = () => buildSafeShareUrl({ pillarIdx: state.fortune.daily.pillarIdx, dateStr: state.dateStr });
   const myOpts = () => ({ includeNickname: $('chk-share-nickname').checked });
   $('btn-save-my-card').addEventListener('click', (e) => {
@@ -4277,9 +6097,23 @@ function refreshAll() {
   updateTitle();
 }
 
+// 새로고침하면 보던 화면과 입력 단계로 돌아온다. 공유 링크로 처음 들어온 경우는 항상 홈이다
+function restoreFromHistory() {
+  const saved = history.state;
+  if (saved && saved.view === 'intake') {
+    restoreDraft();
+    switchView('intake');
+    showStep(saved.step, true);
+  } else if (saved && VIEWS.includes(saved.view)) {
+    switchView(saved.view);
+  } else {
+    history.replaceState({ view: 'home' }, '');
+    switchView('home');
+  }
+}
+
 function init() {
   for (const slot of document.querySelectorAll('[data-icon]')) slot.appendChild(uiSym(slot.dataset.icon));
-  updateBirthMaxDate(getTodayKstStr());
   populateCitySelects();
   setupDomainTabs();
   setupDialogFallbacks();
@@ -4289,6 +6123,7 @@ function init() {
   state.profile = loadProfile();
   refreshAll();
   renderSharedPreviewFromUrl();
+  restoreFromHistory();
 }
 
 if (typeof document !== 'undefined') {

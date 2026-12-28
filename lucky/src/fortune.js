@@ -1,4 +1,4 @@
-// 결정적(deterministic) 오늘 운세 엔진: 10일간 기질 흐름 · 60일주 오늘 카드 · 개인 운세 · 오늘 둘의 합
+// 결정적(deterministic) 오늘 운세 엔진: 10일간 기질 흐름 · 오늘 대운이 든 사주 · 60일주 오늘 카드 · 개인 운세 · 오늘 둘의 합
 // 실시간 AI 호출이 없고, 같은 생일·같은 날짜면 어느 기기와 공유 링크에서든 같은 결과가 나온다.
 // 내부 가중치(weight)는 흐름 3단계를 나누는 데만 쓰고 화면에는 숫자로 보여 주지 않는다.
 
@@ -12,6 +12,7 @@ import {
   STEM_ELEMENT_IDX,
   TEN_STEM_NATURES,
   TWELVE_BRANCH_NATURES,
+  calculateDaewun,
   calculateSaju,
   checkSamjae,
   formatPillar,
@@ -22,6 +23,7 @@ import {
   josa,
   mod,
   parseDateStr,
+  shiftDateStr,
   toJdn,
 } from './saju.js';
 import {
@@ -35,6 +37,8 @@ import {
   ELEMENT_DIGITS,
   ELEMENT_PAIR_NOTES,
   FLOW_META,
+  FOCUS_COPY,
+  FOCUS_TOPICS,
   GROUND_LINES,
   GROUND_WEATHER,
   LUCKY_ACTIONS,
@@ -44,7 +48,11 @@ import {
   PILLAR_PROFILES,
   SINSAL_COPY,
   SKY_WEATHER,
+  SPOTLIGHT_HELPS,
+  SPOTLIGHT_LEADS,
+  SPOTLIGHT_STORIES,
   STEM_EFFECTS,
+  STEM_PEOPLE,
   STEM_PROFILES,
   STEM_SCENES,
 } from './content.js';
@@ -186,6 +194,73 @@ export function getDailyStemFlow(dateStr) {
   return { dateStr, todayPillar, weather, groups, byStem };
 }
 
+/* ---------- 오늘 대운이 든 사주 ---------- */
+
+// 천을귀인: 일간마다 귀인이 되는 지지 두 개
+const GUIIN_BRANCHES = [[1, 7], [0, 8], [11, 9], [11, 9], [1, 7], [0, 8], [1, 7], [2, 6], [3, 5], [3, 5]];
+const GUIIN_BONUS = 3;
+const REPRESENTATIVE_ORDER = ['yukhap', 'samhap', 'help', 'same', 'output', 'control', 'neutral', 'pressure', 'hae', 'chung'];
+
+const spotlightCache = new Map();
+
+// 그날 힘 받는 기질 가운데 (가중치 + 귀인 가산)이 가장 큰 하나. 동점이면 율리우스일로 돌아가며 고른다.
+// 귀인 가산은 힘 받는 기질 안에서만 순서를 바꾸므로 열 가지 기질 목록의 흐름과 어긋나지 않는다.
+export function getTodayDaewunSpotlight(dateStr) {
+  if (spotlightCache.has(dateStr)) return spotlightCache.get(dateStr);
+  const p = requireDate(dateStr);
+  const jdn = toJdn(p.year, p.month, p.day);
+  const board = getDailyStemFlow(dateStr);
+  const { todayPillar, weather } = board;
+
+  const candidates = board.groups[0].items.map((stem) => {
+    const hasGuiin = GUIIN_BRANCHES[stem.stemIdx].includes(todayPillar.branchIdx);
+    return { stem, hasGuiin, score: stem.weight + (hasGuiin ? GUIIN_BONUS : 0) };
+  });
+  const best = Math.max(...candidates.map((c) => c.score));
+  const tied = candidates.filter((c) => c.score === best);
+  const { stem, hasGuiin } = tied[jdn % tied.length];
+
+  // 같은 기질의 여섯 일주 중 오늘 땅 글자와 가장 잘 맞는 하나
+  const pillars = Array.from({ length: 60 }, (_, i) => i)
+    .filter((i) => i % 10 === stem.stemIdx)
+    .map((i) => {
+      const pillar = formatPillar(i);
+      const branchRel = getBranchRelation(pillar.branchIdx, todayPillar.branchIdx);
+      return { pillarIdx: i, pillar, profile: PILLAR_PROFILES[i], branchRel, order: REPRESENTATIVE_ORDER.indexOf(branchRel.type) };
+    });
+  const topOrder = Math.min(...pillars.map((x) => x.order));
+  const topPillars = pillars.filter((x) => x.order === topOrder);
+  const representative = topPillars[jdn % topPillars.length];
+
+  const helps = SPOTLIGHT_HELPS[hasGuiin ? 'guiin' : 'plain'];
+  const story = `${SPOTLIGHT_LEADS[todayPillar.branchIdx]}, ${SPOTLIGHT_STORIES[stem.stemIdx][todayPillar.stemIdx]}`;
+  const spotlight = {
+    dateStr,
+    todayPillar,
+    weather,
+    stem,
+    hasGuiin,
+    representative,
+    headline: stem.scene,
+    story,
+    help: helps[jdn % helps.length],
+    person: STEM_PEOPLE[stem.stemIdx],
+    hook: `열 명 중 한 명이 ${josa(stem.name, '이에요', '예요')}. 혹시 나도?`,
+  };
+  spotlightCache.set(dateStr, spotlight);
+  return spotlight;
+}
+
+// 내 기질이 다음으로 주인공이 되는 날. 60일진이 한 바퀴 도는 동안 모든 기질이 여러 번 나온다
+export function getNextSpotlightDate(stemIdx, fromDateStr) {
+  requireDate(fromDateStr);
+  for (let daysLeft = 1; daysLeft <= 60; daysLeft++) {
+    const dateStr = shiftDateStr(fromDateStr, daysLeft);
+    if (parseDateStr(dateStr) && getTodayDaewunSpotlight(dateStr).stem.stemIdx === mod(stemIdx, 10)) return { dateStr, daysLeft };
+  }
+  return null;
+}
+
 // 분야별 가중치: [비겁, 식상, 재성, 관성, 인성]
 const DOMAIN_KEYS = ['love', 'money', 'work', 'condition'];
 const DOMAIN_WEIGHT = {
@@ -296,13 +371,42 @@ function buildCityNote(saju, daily) {
   return `${head} 주변 속도에 맞추기 전에 ‘${daily.doAction}’부터 해 보세요.`;
 }
 
+// 내가 고른 관심사와 상황에 맞춘 풀이. 흐름은 daily 의 분야별 흐름을 그대로 쓰고, daily 자체는 건드리지 않는다
+function buildFocusAdvice(daily, topicKey, situationKey) {
+  const topic = FOCUS_TOPICS.find((t) => t.key === topicKey);
+  if (!topic) return null;
+  const situation = topic.situations.find((x) => x.key === situationKey) || null;
+  const { flow, flowLabel } = daily.domains.find((d) => d.key === topic.key);
+  const { title, body, tips } = FOCUS_COPY[topic.key][situation ? situation.key : 'any'][flow];
+  const p = parseDateStr(daily.dateStr);
+  return {
+    topic: topic.key,
+    topicLabel: topic.label,
+    situation: situation ? situation.key : '',
+    situationLabel: situation ? situation.label : '',
+    flow,
+    flowLabel,
+    title,
+    body,
+    tip: tips[toJdn(p.year, p.month, p.day) % tips.length],
+  };
+}
+
 // 3. 개인 맞춤 오늘의 운세
+// daily 는 일주와 날짜만으로 정해져 공유 링크로 연 카드와 항상 같다. 성별·관심사는 daewun·focusAdvice 에만 쓰인다
 export function getPersonalFortune(profileInput, dateStr) {
   const saju = calculateSaju(profileInput);
   const daily = getPillarDailyCard(saju.dayPillar.idx, dateStr);
+  const spotlight = getTodayDaewunSpotlight(dateStr);
+  const { stemIdx } = saju.dayPillar;
   return {
     saju,
     daily,
+    spotlight,
+    isSpotlight: spotlight.stem.stemIdx === stemIdx,
+    nextSpotlight: getNextSpotlightDate(stemIdx, dateStr),
+    daewun: calculateDaewun(saju, profileInput.gender, dateStr),
+    focusAdvice: buildFocusAdvice(daily, profileInput.focusTopic, profileInput.focusSituation),
     samjae: checkSamjae(saju.zodiacIdx, dateStr),
     sinsalCards: [
       ['dohwa', '도화살'],

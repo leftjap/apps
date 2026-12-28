@@ -73,7 +73,17 @@ export const MARK_SYMBOLS = {
   city: 'M3 21h18M5 21V9l6-3v15M11 21V11h8v10M8 11.5v.01M8 15v.01M15 14.5v.01M15 18v.01',
 };
 
+// 관심사 네 가지 (24 격자)
+export const TOPIC_SYMBOLS = {
+  love: 'M12 20C5.5 15.5 3.5 12 3.5 8.8A4.3 4.3 0 0 1 12 7.5a4.3 4.3 0 0 1 8.5 1.3C20.5 12 18.5 15.5 12 20Z',
+  money: `${circlePath(12, 12, 9)}M9 9h6v6H9Z`,
+  work: 'M3.5 8.5h17v11h-17ZM9 8.5V5h6v3.5M3.5 13.5h17M12 12v3',
+  condition: 'M3 8h15.5v9H3ZM18.5 11H21v3h-2.5M6.5 11v3M10 11v3M13.5 11v3',
+};
+
 export const ICONS = {
+  ask: 'M4 5h16v11h-9l-4 4v-4H4ZM8 9h8M8 12h5',
+  back: 'M20 12H5M10.5 6.5 5 12l5.5 5.5',
   arrow: 'M4 12h15M13.5 6.5 19 12l-5.5 5.5',
   copy: 'M8.5 8.5h11v11h-11ZM15.5 8.5v-4h-11v11h4',
   save: 'M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15',
