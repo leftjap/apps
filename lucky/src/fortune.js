@@ -1,9 +1,8 @@
-// 결정적(deterministic) 오늘 운세 엔진: 10일간 기질 흐름 · 오늘 대운이 든 사주 · 60일주 오늘 카드 · 개인 운세 · 오늘 둘의 합
+// 결정적(deterministic) 운세 엔진: 열 기질의 오늘 · 오늘 대운이 든 사주 · 오늘의 운세 · 타고난 사주 풀이 · 오늘 둘의 합
 // 실시간 AI 호출이 없고, 같은 생일·같은 날짜면 어느 기기와 공유 링크에서든 같은 결과가 나온다.
 // 내부 가중치(weight)는 흐름 3단계를 나누는 데만 쓰고 화면에는 숫자로 보여 주지 않는다.
 
 import {
-  BRANCH_ELEMENT_IDX,
   BRANCH_MAIN_STEM,
   ELEMENTS,
   ELEMENT_LABELS,
@@ -12,6 +11,7 @@ import {
   STEM_ELEMENT_IDX,
   TEN_STEM_NATURES,
   TWELVE_BRANCH_NATURES,
+  analyzeChart,
   calculateDaewun,
   calculateSaju,
   checkSamjae,
@@ -27,35 +27,37 @@ import {
   toJdn,
 } from './saju.js';
 import {
-  BRANCH_RELATION_COPY,
-  CAUTION_PAIRS,
   COMPAT_BRANCH_NOTES,
   COMPAT_KEYWORDS,
   COMPAT_TODAY_NOTES,
-  DAILY_QUOTES,
-  DOMAIN_COPY,
   ELEMENT_DIGITS,
   ELEMENT_PAIR_NOTES,
   FLOW_META,
-  FOCUS_COPY,
   FOCUS_TOPICS,
-  GROUND_LINES,
   GROUND_WEATHER,
-  LUCKY_ACTIONS,
   LUCKY_COLORS,
   LUCKY_ITEMS,
   LUCKY_REASON,
   PILLAR_PROFILES,
   SINSAL_COPY,
   SKY_WEATHER,
-  SPOTLIGHT_HELPS,
-  SPOTLIGHT_LEADS,
-  SPOTLIGHT_STORIES,
-  STEM_EFFECTS,
   STEM_PEOPLE,
   STEM_PROFILES,
-  STEM_SCENES,
 } from './content.js';
+import {
+  BRANCH_KEYWORDS,
+  GOD_MEANINGS,
+  LOVE_NATAL,
+  MONEY_HABIT,
+  MONEY_WAY,
+  REST_NATAL,
+  SITUATION_LEADS,
+  SITUATION_TIPS,
+  STEM_KEYWORDS,
+  STEM_SELF,
+  TODAY_THEMES,
+  WORK_NATAL,
+} from './readings.js';
 
 export function hashStr(str) {
   let h = 2166136261;
@@ -98,35 +100,26 @@ export function getDayWeather(dateStr) {
   };
 }
 
-// 십신별 가중치 [비견, 겁재, 식신, 상관, 편재, 정재, 편관, 정관, 편인, 정인]
-// 인성(나를 채움) > 비겁(내 편) > 식상·재성(내가 쓰고 거둠) > 관성(나를 누름) 순서를 지키면서,
+// 하늘은 십신 10가지, 땅은 십신 묶음 5가지로 가중치를 준다. 오늘의 주제(TODAY_THEMES)를 고르는 기준과 같아서
+// 주제 하나에는 항상 판정 하나만 붙는다. 값을 바꾸면 주제 문구의 좋음·무난·조심도 함께 고쳐야 한다.
 // 60일진 어느 날에도 세 그룹이 2~6개로 나뉘도록 맞춘 값이다 (test/fortune.test.mjs 가 60일진을 모두 검사).
-const SKY_WEIGHT = [5, 4, 1, -1, -1, -1, -4, -1, 6, 6];
-const GROUND_WEIGHT = [4, 2, 3, 0, 0, 1, -8, -5, 4, 5];
+const SKY_WEIGHT = [5, 4, 1, -1, -1, -1, -4, -1, 6, 6]; // 비견 겁재 식신 상관 편재 정재 편관 정관 편인 정인
+const GROUND_WEIGHT = [4, 2, 0, -7, 5]; // 비겁 식상 재성 관성 인성
 const RISE_MIN = 6;
 const REST_MAX = -1;
 
 export function getStemFlow(stemIdx, todayPillar) {
   const skyGod = getTenGod(stemIdx, todayPillar.stemIdx);
   const groundGod = getTenGod(stemIdx, BRANCH_MAIN_STEM[todayPillar.branchIdx]);
-  const weight = SKY_WEIGHT[skyGod.idx] + GROUND_WEIGHT[groundGod.idx];
+  const weight = SKY_WEIGHT[skyGod.idx] + GROUND_WEIGHT[groundGod.groupIdx];
   const flow = weight >= RISE_MIN ? 'rise' : weight <= REST_MAX ? 'rest' : 'steady';
   return { flow, weight, skyGod, groundGod };
 }
 
-function getGroundLine(stemIdx, branchIdx) {
-  const x = TWELVE_BRANCH_NATURES[branchIdx];
-  return GROUND_LINES[STEM_ELEMENT_IDX[stemIdx]][BRANCH_ELEMENT_IDX[branchIdx]]
-    .replace('{X이}', josa(x, '이', '가'))
-    .replace('{X은}', josa(x, '은', '는'))
-    .replace('{X을}', josa(x, '을', '를'))
-    .replace('{X}', x);
-}
-
-// 행운 요소: 힘 받는 날은 식상, 균형 잡힌 날은 재성, 숨 고를 날은 인성에 해당하는 오행에서 고른다
+// 행운 요소: 좋은 날은 식상, 무난한 날은 재성, 조심할 날은 인성에 해당하는 오행에서 고른다
 const LUCKY_ELEMENT_STEP = { rise: 1, steady: 2, rest: 4 };
 
-function getLuckyExtras(seedKey, stemIdx, flow, cautionIdx = null) {
+function getLuckyExtras(seedKey, stemIdx, flow) {
   const h = hashStr(seedKey);
   const h2 = hashStr(`${seedKey}:b`);
   const element = ELEMENTS[mod(STEM_ELEMENT_IDX[stemIdx] + LUCKY_ELEMENT_STEP[flow], 5)];
@@ -137,30 +130,24 @@ function getLuckyExtras(seedKey, stemIdx, flow, cautionIdx = null) {
   const second = (first + 1 + (h2 % (numberPool.length - 1))) % numberPool.length;
   const colors = LUCKY_COLORS[element];
   const items = LUCKY_ITEMS[element];
-  const action = LUCKY_ACTIONS[(h2 >>> 8) % LUCKY_ACTIONS.length];
-  const cautions = CAUTION_PAIRS[flow];
   return {
     luckyElement: element,
     luckyReason: `${LUCKY_REASON[flow]} ${ELEMENT_LABELS[element].split('(')[0]} 기운`,
     color: colors[(h >>> 6) % colors.length],
     item: items[(h >>> 12) % items.length],
     numbers: [numberPool[first], numberPool[second]].sort((a, b) => a - b),
-    doAction: action.do,
-    dontAction: action.dont,
-    caution: cautions[cautionIdx === null ? (h2 >>> 16) % cautions.length : cautionIdx % cautions.length],
   };
 }
 
+const josaQuoted = (word, withFinal, withoutFinal) => `‘${word}’${josa(word, withFinal, withoutFinal).slice(word.length)}`;
+
 // 1. 오늘의 10기질 흐름 (생일을 넣지 않아도 보이는 홈 화면의 본문)
 export function getDailyStemFlow(dateStr) {
-  const p = requireDate(dateStr);
-  const jdn = toJdn(p.year, p.month, p.day);
   const weather = getDayWeather(dateStr);
   const todayPillar = weather.pillar;
 
   const all = TEN_STEM_NATURES.map((nature, stemIdx) => {
     const { flow, weight, skyGod, groundGod } = getStemFlow(stemIdx, todayPillar);
-    const scene = STEM_SCENES[stemIdx][todayPillar.stemIdx];
     return {
       stemIdx,
       stem: STEMS[stemIdx],
@@ -174,9 +161,8 @@ export function getDailyStemFlow(dateStr) {
       weight,
       skyGod,
       groundGod,
-      scene,
-      relationLine: `${scene}이라 ${STEM_EFFECTS[skyGod.groupIdx][flow]}`,
-      groundLine: getGroundLine(stemIdx, todayPillar.branchIdx),
+      theme: TODAY_THEMES[skyGod.idx][groundGod.groupIdx],
+      whyLine: `오늘 하늘에서는 ${josaQuoted(GOD_MEANINGS[skyGod.idx], '이', '가')}, 땅에서는 ${josaQuoted(GOD_MEANINGS[groundGod.idx], '이', '가')} 나에게 들어와요.`,
     };
   });
 
@@ -185,7 +171,7 @@ export function getDailyStemFlow(dateStr) {
     ...FLOW_META[flow],
     items: all
       .filter((x) => x.flow === flow)
-      .map((x, i) => ({ ...x, ...getLuckyExtras(`stem:${dateStr}:${x.stemIdx}`, x.stemIdx, flow, jdn + i) })),
+      .map((x) => ({ ...x, ...getLuckyExtras(`stem:${dateStr}:${x.stemIdx}`, x.stemIdx, flow) })),
   }));
 
   const byStem = new Array(10);
@@ -203,8 +189,8 @@ const REPRESENTATIVE_ORDER = ['yukhap', 'samhap', 'help', 'same', 'output', 'con
 
 const spotlightCache = new Map();
 
-// 그날 힘 받는 기질 가운데 (가중치 + 귀인 가산)이 가장 큰 하나. 동점이면 율리우스일로 돌아가며 고른다.
-// 귀인 가산은 힘 받는 기질 안에서만 순서를 바꾸므로 열 가지 기질 목록의 흐름과 어긋나지 않는다.
+// 그날 '좋은 날'인 기질 가운데 (가중치 + 귀인 가산)이 가장 큰 하나. 동점이면 율리우스일로 돌아가며 고른다.
+// 귀인 가산은 '좋은 날'인 기질 안에서만 순서를 바꾸므로 열 가지 기질 목록의 흐름과 어긋나지 않는다.
 export function getTodayDaewunSpotlight(dateStr) {
   if (spotlightCache.has(dateStr)) return spotlightCache.get(dateStr);
   const p = requireDate(dateStr);
@@ -232,8 +218,6 @@ export function getTodayDaewunSpotlight(dateStr) {
   const topPillars = pillars.filter((x) => x.order === topOrder);
   const representative = topPillars[jdn % topPillars.length];
 
-  const helps = SPOTLIGHT_HELPS[hasGuiin ? 'guiin' : 'plain'];
-  const story = `${SPOTLIGHT_LEADS[todayPillar.branchIdx]}, ${SPOTLIGHT_STORIES[stem.stemIdx][todayPillar.stemIdx]}`;
   const spotlight = {
     dateStr,
     todayPillar,
@@ -241,9 +225,8 @@ export function getTodayDaewunSpotlight(dateStr) {
     stem,
     hasGuiin,
     representative,
-    headline: stem.scene,
-    story,
-    help: helps[jdn % helps.length],
+    headline: stem.theme.t,
+    story: `${stem.theme.w}${hasGuiin ? ' 게다가 도와줄 사람까지 가까이 있어요.' : ''}`,
     person: STEM_PEOPLE[stem.stemIdx],
     hook: `열 명 중 한 명이 ${josa(stem.name, '이에요', '예요')}. 혹시 나도?`,
   };
@@ -261,63 +244,12 @@ export function getNextSpotlightDate(stemIdx, fromDateStr) {
   return null;
 }
 
-// 분야별 가중치: [비겁, 식상, 재성, 관성, 인성]
-const DOMAIN_KEYS = ['love', 'money', 'work', 'condition'];
-const DOMAIN_WEIGHT = {
-  love: [-1, 2, 1, -1, 1],
-  money: [-2, 1, 3, -1, 0],
-  work: [0, 1, 1, 1, 2],
-  condition: [2, -1, -1, -3, 2],
-};
-const DOMAIN_FLOWS_ALLOWED = {
-  rise: ['rise', 'steady'],
-  steady: ['rise', 'steady', 'rest'],
-  rest: ['steady', 'rest'],
-};
-
-function getDomainFlows(stemFlow, branchRel) {
-  const rows = DOMAIN_KEYS.map((key) => {
-    const w = DOMAIN_WEIGHT[key];
-    let score = w[stemFlow.skyGod.groupIdx] * 2 + w[stemFlow.groundGod.groupIdx];
-    if (key === 'love' && (branchRel.type === 'yukhap' || branchRel.type === 'samhap')) score += 2;
-    if (key === 'love' && (branchRel.type === 'chung' || branchRel.type === 'hae')) score -= 2;
-    if (key === 'condition' && branchRel.type === 'chung') score -= 2;
-    return { key, score };
-  });
-
-  const { flow } = stemFlow;
-  const strength = (r) => (flow === 'rise' ? r.score : flow === 'rest' ? -r.score : Math.abs(r.score));
-  const focus = rows.reduce((best, r) => (strength(r) > strength(best) ? r : best), rows[0]);
-
-  return rows.map((r) => {
-    const isFocus = r === focus;
-    let label = r.score >= 3 ? 'rise' : r.score <= -2 ? 'rest' : 'steady';
-    if (isFocus) label = flow === 'steady' ? (r.score >= 0 ? 'rise' : 'rest') : flow;
-    if (!DOMAIN_FLOWS_ALLOWED[flow].includes(label)) label = 'steady';
-    return { key: r.key, isFocus, flow: label };
-  });
-}
-
-// 2. 60일주 유형의 오늘 카드. 흐름은 홈의 10기질 흐름과 항상 같고, 일지는 해설·분야별 흐름에 반영한다.
-// 문구는 (율리우스일 + 유형 오프셋) % 20 으로 골라, 저장소 없이도 20일 동안 겹치지 않고 모든 기기에서 같다.
+// 2. 일주와 날짜만으로 정해지는 오늘의 카드. 공유 링크로 연 카드도 이 값을 그대로 쓴다
 export function getPillarDailyCard(pillarIdx, dateStr) {
   const pIdx = mod(Number(pillarIdx) || 0, 60);
-  const p = requireDate(dateStr);
-  const jdn = toJdn(p.year, p.month, p.day);
   const pillar = formatPillar(pIdx);
   const board = getDailyStemFlow(dateStr);
   const stem = board.byStem[pillar.stemIdx];
-  const branchRel = getBranchRelation(pillar.branchIdx, board.todayPillar.branchIdx);
-
-  const quotes = DAILY_QUOTES[stem.flow];
-  const quoteIdx = mod(jdn + hashStr(`qoff:${pIdx}`), quotes.length);
-
-  const domains = getDomainFlows(stem, branchRel).map((d) => {
-    const pool = DOMAIN_COPY[d.key][d.flow];
-    const copy = pool[mod(jdn + hashStr(`dom:${pIdx}:${d.key}`), pool.length)];
-    return { ...d, flowLabel: FLOW_META[d.flow].short, ...copy };
-  });
-
   return {
     dateStr,
     todayPillar: board.todayPillar,
@@ -328,16 +260,69 @@ export function getPillarDailyCard(pillarIdx, dateStr) {
     stem,
     flow: stem.flow,
     flowLabel: stem.flowLabel,
-    relationLine: stem.relationLine,
-    groundLine: stem.groundLine,
-    branchRel,
-    branchLine: BRANCH_RELATION_COPY[branchRel.type],
-    quoteId: `${stem.flow}:${quoteIdx}`,
-    headline: quotes[quoteIdx],
-    issueNo: `${dateStr.slice(5, 7)}${dateStr.slice(8, 10)}-${String(pIdx + 1).padStart(2, '0')}`,
-    domains,
-    focusDomain: domains.find((d) => d.isFocus).key,
+    headline: stem.theme.t,
+    why: stem.theme.w,
     ...getLuckyExtras(`pcard:${dateStr}:${pIdx}`, pillar.stemIdx, stem.flow),
+  };
+}
+
+// 연애·돈·일·컨디션 한 줄씩. 고른 관심사가 맨 앞에 오고, 연애 상황을 모르면 솔로와 커플을 둘 다 준다
+export function getThemeLines(theme, topicKey = '', situationKey = '') {
+  const love =
+    topicKey === 'love' && situationKey
+      ? [{ label: '연애', text: theme.l[situationKey === 'solo' ? 0 : 1] }]
+      : [{ label: '솔로', text: theme.l[0] }, { label: '커플', text: theme.l[1] }];
+  const rows = [
+    ...love.map((x) => ({ key: 'love', ...x })),
+    { key: 'money', label: '돈', text: theme.m },
+    { key: 'work', label: '일', text: theme.k },
+    { key: 'condition', label: '컨디션', text: theme.b },
+  ];
+  return [...rows.filter((r) => r.key === topicKey), ...rows.filter((r) => r.key !== topicKey)];
+}
+
+// 일주만으로 정해지는 성격 카드 (타고난 사주를 공유한 링크로 들어온 화면과 결과 화면이 함께 쓴다)
+export function getPillarSelfCard(pillarIdx) {
+  const pIdx = mod(Number(pillarIdx) || 0, 60);
+  const pillar = formatPillar(pIdx);
+  const branchGod = getTenGod(pillar.stemIdx, BRANCH_MAIN_STEM[pillar.branchIdx]);
+  return {
+    pillarIdx: pIdx,
+    pillar,
+    profile: PILLAR_PROFILES[pIdx],
+    nature: TEN_STEM_NATURES[pillar.stemIdx],
+    stemIdx: pillar.stemIdx,
+    keywords: [...STEM_KEYWORDS[pillar.stemIdx], BRANCH_KEYWORDS[branchGod.idx]],
+  };
+}
+
+// 3. 타고난 사주: 성격, 연애, 돈, 일, 지쳤을 때. 용어와 계산 값은 내보내지 않고 문장만 고른다
+const EXPRESSIVE_MIN = 0.2; // 식상 비율. 넘으면 표현이 많은 편
+const WEALTH_LEVELS = [0.1, 0.26]; // 재성 비율로 돈 쓰는 버릇을 셋으로 나눈다
+
+export function getNatalReading(saju, topicKey = '', situationKey = '') {
+  const { share, isStrong, topGroup, monthGod, dayGod } = analyzeChart(saju);
+  const wealth = WEALTH_LEVELS.filter((x) => share[2] >= x).length;
+  const way = MONEY_WAY[topGroup];
+  const areas = [
+    { key: 'love', label: '연애', pick: dayGod.groupIdx, ...LOVE_NATAL[dayGod.groupIdx][share[1] >= EXPRESSIVE_MIN ? 1 : 0] },
+    { key: 'money', label: '돈', pick: wealth, title: way.title, body: `${way.body} ${MONEY_HABIT[wealth][isStrong ? 1 : 0]}` },
+    { key: 'work', label: '일', pick: monthGod.groupIdx, ...WORK_NATAL[monthGod.idx] },
+    { key: 'condition', label: '지쳤을 때', pick: topGroup, ...REST_NATAL[topGroup] },
+  ].map(({ pick, ...area }) => {
+    const topic = FOCUS_TOPICS.find((t) => t.key === area.key && t.key === topicKey);
+    const situation = topic && topic.situations.find((x) => x.key === situationKey);
+    return {
+      ...area,
+      isFocus: Boolean(topic),
+      tipLead: situation ? SITUATION_LEADS[situation.key] : '',
+      tip: situation ? SITUATION_TIPS[area.key][situation.key][pick] : '',
+    };
+  });
+  return {
+    ...getPillarSelfCard(saju.dayPillar.idx),
+    self: STEM_SELF[saju.dayPillar.stemIdx][isStrong ? 1 : 0],
+    areas: [...areas.filter((a) => a.isFocus), ...areas.filter((a) => !a.isFocus)],
   };
 }
 
@@ -361,39 +346,16 @@ function buildNameNote(saju) {
   return { ...ns, summary };
 }
 
-function buildCityNote(saju, daily) {
+function buildCityNote(saju) {
   const c = saju.input.currentCity;
   if (!c) return null;
   const birth = saju.input.birthCity;
   const moved = birth && birth.id !== c.id && c.id !== 'overseas';
-  const lead = moved ? `${birth.name}에서 태어나 지금은 ${c.name}에서 지내고 있어요. ` : '';
-  const head = `${lead}${josa(c.name, '은', '는')} ${c.vibe}을 가진 곳이에요.`;
-  return `${head} 주변 속도에 맞추기 전에 ‘${daily.doAction}’부터 해 보세요.`;
+  return `${moved ? `${birth.name}에서 태어나 지금은 ${c.name}에서 지내고 있어요. ` : ''}${josa(c.name, '은', '는')} ${c.vibe}을 가진 곳이에요.`;
 }
 
-// 내가 고른 관심사와 상황에 맞춘 풀이. 흐름은 daily 의 분야별 흐름을 그대로 쓰고, daily 자체는 건드리지 않는다
-function buildFocusAdvice(daily, topicKey, situationKey) {
-  const topic = FOCUS_TOPICS.find((t) => t.key === topicKey);
-  if (!topic) return null;
-  const situation = topic.situations.find((x) => x.key === situationKey) || null;
-  const { flow, flowLabel } = daily.domains.find((d) => d.key === topic.key);
-  const { title, body, tips } = FOCUS_COPY[topic.key][situation ? situation.key : 'any'][flow];
-  const p = parseDateStr(daily.dateStr);
-  return {
-    topic: topic.key,
-    topicLabel: topic.label,
-    situation: situation ? situation.key : '',
-    situationLabel: situation ? situation.label : '',
-    flow,
-    flowLabel,
-    title,
-    body,
-    tip: tips[toJdn(p.year, p.month, p.day) % tips.length],
-  };
-}
-
-// 3. 개인 맞춤 오늘의 운세
-// daily 는 일주와 날짜만으로 정해져 공유 링크로 연 카드와 항상 같다. 성별·관심사는 daewun·focusAdvice 에만 쓰인다
+// 4. 내 결과 전체. daily 는 일주와 날짜만으로 정해져 공유 링크로 연 카드와 항상 같다.
+// 성별은 daewun, 관심사는 lines 와 natal 의 순서와 덧붙는 문장에만 쓰인다
 export function getPersonalFortune(profileInput, dateStr) {
   const saju = calculateSaju(profileInput);
   const daily = getPillarDailyCard(saju.dayPillar.idx, dateStr);
@@ -406,14 +368,17 @@ export function getPersonalFortune(profileInput, dateStr) {
     isSpotlight: spotlight.stem.stemIdx === stemIdx,
     nextSpotlight: getNextSpotlightDate(stemIdx, dateStr),
     daewun: calculateDaewun(saju, profileInput.gender, dateStr),
-    focusAdvice: buildFocusAdvice(daily, profileInput.focusTopic, profileInput.focusSituation),
+    lines: getThemeLines(daily.stem.theme, profileInput.focusTopic, profileInput.focusSituation),
+    natal: getNatalReading(saju, profileInput.focusTopic, profileInput.focusSituation),
     samjae: checkSamjae(saju.zodiacIdx, dateStr),
     sinsalCards: [
       ['dohwa', '도화살'],
       ['yeokma', '역마살'],
       ['hwagae', '화개살'],
-    ].map(([key, name]) => ({ key, name, status: saju.sinsal[key], ...SINSAL_COPY[key][saju.sinsal[key]] })),
-    cityNote: buildCityNote(saju, daily),
+    ]
+      .filter(([key]) => saju.sinsal[key] === 'present')
+      .map(([key, name]) => ({ key, name, text: SINSAL_COPY[key] })),
+    cityNote: buildCityNote(saju),
     nameNote: buildNameNote(saju),
   };
 }
@@ -427,7 +392,7 @@ function getCompatKeyword(branchType, stemDiff, isStemHap) {
   return branchType === 'sangsaeng' ? 'calm' : 'tension';
 }
 
-// 4. 오늘 둘의 합 (A와 B를 바꿔도 키워드·문구·라벨이 같다. 시간 보정된 일주를 넘길 수 있다)
+// 5. 오늘 둘의 합 (A와 B를 바꿔도 키워드·문구·라벨이 같다. 시간 보정된 일주를 넘길 수 있다)
 export function getTodayCompatibility({
   dateStrA,
   pillarIdxA = null,

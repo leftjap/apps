@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const here = (p) => new URL(p, import.meta.url);
-const ORDER = ['saju.js', 'content.js', 'fortune.js', 'symbols.js', 'card.js', 'app.js'];
+const ORDER = ['saju.js', 'content.js', 'readings.js', 'fortune.js', 'symbols.js', 'card.js', 'app.js'];
 
 function stripEsm(source) {
   return source

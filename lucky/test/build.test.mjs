@@ -75,6 +75,15 @@ test('화면 조각: 네이티브 append() 에 조건식을 직접 넘기지 않
   }
 });
 
+test('내 사주 두 탭: 타고난 사주와 오늘의 운세가 나뉘고, 결과 화면에서는 대운을 하루 주인공에만 씀', () => {
+  const page = readFileSync(path.join(root, 'src/page.html'), 'utf8');
+  assert.deepEqual([...page.matchAll(/role="tab" id="([^"]+)"/g)].map((m) => m[1]), ['tab-base', 'tab-today']);
+  assert.match(page, /id="panel-today"[^>]*hidden="until-found"/);
+  const app = readFileSync(path.join(root, 'src/app.js'), 'utf8');
+  assert.match(app, /state\.meTab = 'base'; \/\/ 방금 입력한 사람/);
+  assert.doesNotMatch(page + app, /10년 대운/);
+});
+
 test('배포 파일에 이모지, 12띠 순위, 점수판, 금지된 dialog 속성이 남아 있지 않음', () => {
   const html = readFileSync(path.join(root, 'dist/index.html'), 'utf8');
   assert.deepEqual(html.match(/\p{Extended_Pictographic}/gu), null);
@@ -88,7 +97,7 @@ test('배포 파일에 이모지, 12띠 순위, 점수판, 금지된 dialog 속�
   const markup = html.slice(html.indexOf('<body>'), html.lastIndexOf('<script>'));
   // app.js 가 그리는 id: 목록에만 있고 실제로는 그리지 않는 일이 없는지도 함께 본다
   const app = readFileSync(path.join(root, 'src/app.js'), 'utf8');
-  const dynamic = new Set(['home-heading', 'answer-title', 'focus-title', 'daewun-title', 'character-title', 'stem-dialog-title']);
+  const dynamic = new Set(['home-heading', 'daewun-title', 'character-title', 'stem-dialog-title']);
   for (const id of dynamic) {
     assert.ok(app.includes(`id: '${id}'`), `app.js 가 그리지 않는 id: ${id}`);
     assert.ok(!ids.has(id), `page.html 과 겹치는 id: ${id}`);
@@ -134,6 +143,4 @@ test('모달·동작 줄이기·강제 색상·입력 오류 스타일이 모두
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^}]*animation: none !important/);
   assert.match(css, /@media \(forced-colors: active\)/);
   assert.match(css, /input:user-invalid/);
-  // 대운 목록은 li.offsetLeft 로 지금 구간을 가운데에 놓으므로 기준 상자가 되어야 한다
-  assert.match(css, /\.dw-track \{[^}]*position: relative;[^}]*scroll-snap-type: x/);
 });

@@ -370,8 +370,7 @@ test('10년 대운: 구간이 10년씩 빈틈없이 이어지고, 시작 전과 
       d.periods.forEach((p, n) => {
         assert.equal(p.endYear - p.startYear, 10);
         if (n) assert.equal(p.startYear, d.periods[n - 1].endYear);
-        assert.ok(p.theme.endsWith('10년') && p.metaphor.endsWith('10년') && p.tip);
-        assert.doesNotMatch(p.summary, /\{X|undefined/);
+        assert.ok(p.theme.endsWith('10년') && p.body && p.pace);
       });
       assert.ok(d.periods.filter((p) => p.isCurrent).length <= 1);
     }

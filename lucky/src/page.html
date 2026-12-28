@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>오늘의 럭키 | 오늘 대운이 든 사주</title>
-  <meta name="description" content="오늘 대운이 든 사주는 누구일까요? 생일 숫자만 넣으면 오늘의 운세와 10년 대운을 쉬운 비유로 읽어 드립니다. 로그인 없이 무료입니다.">
+  <meta name="description" content="오늘 대운이 든 사주는 누구일까요? 생일 숫자만 넣으면 타고난 사주와 오늘의 운세를 쉬운 말로 풀어 드려요. 로그인 없이 무료예요.">
   <meta name="theme-color" content="#F4EFE6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23B83B2A' d='M1 1h22v22H1z'/%3E%3Cpath fill='none' stroke='%23FBF9F4' stroke-width='1.8' d='M6 5.5h6.5V9H6v3.5h7M17.5 4.5v9M14.5 8.8h3M6.5 16.5h11v4'/%3E%3C/svg%3E">
@@ -89,7 +89,7 @@
           <h2 id="board-title" class="section-title">열 가지 기질의 오늘</h2>
           <span class="fold-note" id="board-count"></span>
         </summary>
-        <p class="section-lede">사주에서는 태어난 날의 첫 글자를 타고난 기질로 봅니다. 그 열 가지가 오늘의 기운을 만난 모습입니다.</p>
+        <p class="section-lede">사주에서는 태어난 날의 첫 글자를 타고난 기질로 봐요. 기질마다 오늘이 어떤 날인지 모았어요.</p>
         <div id="stem-board"></div>
       </details>
     </section>
@@ -188,7 +188,7 @@
 
         <div class="step" data-step="4" hidden>
           <h2 class="step-title" id="step-title-4" tabindex="-1">요즘 제일 궁금한 건요?</h2>
-          <p class="section-lede">고른 주제를 결과 맨 앞에서 내 상황에 맞춰 풀어 드려요.</p>
+          <p class="section-lede">고른 주제를 풀이 맨 앞에 놓고, 내 상황에 맞춘 말도 하나 더 드려요.</p>
           <div id="intake-focus"></div>
           <button type="submit" class="btn btn-primary btn-block" data-next>다음</button>
           <button type="button" class="text-btn skip-btn" data-skip>건너뛰기</button>
@@ -208,61 +208,78 @@
       </form>
     </section>
 
-    <!-- 3. 내 사주: 오늘의 답 + 영수증 + 관심사 + 10년 대운 + 타고난 사주 -->
+    <!-- 3. 내 사주: 타고난 사주(입력 직후 먼저 열림)와 오늘의 운세(다시 왔을 때 먼저 열림) -->
     <section id="view-me" class="view" aria-labelledby="me-heading" hidden>
       <h1 id="me-heading" class="sr-only" tabindex="-1">내 사주 결과</h1>
 
       <div id="me-empty-state" class="stub empty" hidden>
         <h2 class="stub-title">아직 생년월일이 없어요</h2>
-        <p>생일부터 차례로 다섯 가지만 답하면 오늘의 운세와 10년 대운이 바로 나옵니다.</p>
+        <p>생일부터 차례로 다섯 가지만 답하면 타고난 사주와 오늘의 운세가 바로 나와요.</p>
         <button type="button" class="btn btn-seal" id="btn-go-input">내 사주 여덟 칸 채우기</button>
       </div>
 
       <div id="me-content" hidden>
-        <section class="answer" id="my-answer" aria-labelledby="answer-title"></section>
+        <div class="me-top">
+          <p id="me-owner" class="me-owner"></p>
+          <button type="button" class="text-btn" id="btn-open-profile-edit">정보 수정</button>
+        </div>
+        <div class="tablist" role="tablist" aria-labelledby="me-heading" id="me-tablist">
+          <button type="button" role="tab" id="tab-base" aria-controls="panel-base" aria-selected="true" tabindex="0" data-tab="base">타고난 사주</button>
+          <button type="button" role="tab" id="tab-today" aria-controls="panel-today" aria-selected="false" tabindex="-1" data-tab="today">오늘의 운세</button>
+        </div>
 
-        <div class="me-grid">
-          <div class="me-receipt">
-            <article class="ticket" id="my-receipt-card" aria-label="오늘의 운세 영수증"></article>
-
+        <div role="tabpanel" id="panel-base" class="me-grid" aria-labelledby="tab-base" data-panel="base" tabindex="0">
+          <div>
+            <article class="ticket" id="my-self-card" aria-label="타고난 사주 카드"></article>
             <div class="share-box">
               <div class="btn-row">
-                <button type="button" class="btn btn-primary" id="btn-save-my-card"><span data-icon="save"></span>카드 이미지 저장</button>
-                <button type="button" class="btn btn-line" id="btn-copy-my-text"><span data-icon="copy"></span>텍스트 복사</button>
-                <button type="button" class="btn btn-line" id="btn-copy-my-link"><span data-icon="link"></span>링크 복사</button>
+                <button type="button" class="btn btn-primary" id="btn-save-base-card"><span data-icon="save"></span>내 사주 카드 저장</button>
+                <button type="button" class="btn btn-line" id="btn-copy-base-text"><span data-icon="copy"></span>텍스트 복사</button>
+                <button type="button" class="btn btn-line" id="btn-copy-base-link"><span data-icon="link"></span>링크 복사</button>
               </div>
-              <div class="share-foot">
-                <label class="check"><input type="checkbox" id="chk-share-nickname" name="shareNickname"><span>공유할 때 내 별명 넣기</span></label>
-                <button type="button" class="text-btn" id="btn-open-profile-edit">정보 수정</button>
-              </div>
+              <label class="check"><input type="checkbox" id="chk-nickname-base" name="shareNickname" data-share-nickname><span>공유할 때 내 별명 넣기</span></label>
             </div>
+            <button type="button" class="banner" id="btn-to-today"></button>
 
-            <section class="block focus-card" id="my-focus" aria-labelledby="focus-title"></section>
-
-            <section class="block" aria-labelledby="domain-title">
-              <h2 class="section-title" id="domain-title">분야별 오늘</h2>
-              <div class="tablist" role="tablist" aria-labelledby="domain-title" id="domain-tablist">
-                <button type="button" role="tab" id="tab-love" aria-controls="panel-love" aria-selected="true" tabindex="0" data-domain="love">연애</button>
-                <button type="button" role="tab" id="tab-money" aria-controls="panel-money" aria-selected="false" tabindex="-1" data-domain="money">돈</button>
-                <button type="button" role="tab" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" data-domain="work">일</button>
-                <button type="button" role="tab" id="tab-condition" aria-controls="panel-condition" aria-selected="false" tabindex="-1" data-domain="condition">컨디션</button>
-              </div>
-              <div id="domain-panels">
-                <div role="tabpanel" id="panel-love" aria-labelledby="tab-love" data-panel="love" tabindex="0"><div class="tab-inner" id="panel-inner-love"></div></div>
-                <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" data-panel="money" hidden="until-found"><div class="tab-inner" id="panel-inner-money"></div></div>
-                <div role="tabpanel" id="panel-work" aria-labelledby="tab-work" data-panel="work" hidden="until-found"><div class="tab-inner" id="panel-inner-work"></div></div>
-                <div role="tabpanel" id="panel-condition" aria-labelledby="tab-condition" data-panel="condition" hidden="until-found"><div class="tab-inner" id="panel-inner-condition"></div></div>
-              </div>
+            <section class="block" aria-labelledby="areas-title">
+              <h2 class="section-title" id="areas-title" tabindex="-1">연애할 때, 돈 앞에서, 일할 때</h2>
+              <div id="my-focus"></div>
+              <div id="my-areas"></div>
             </section>
           </div>
 
           <div class="me-detail">
             <section class="block" id="my-daewun" aria-labelledby="daewun-title"></section>
             <section class="block" id="my-character" aria-labelledby="character-title"></section>
-
             <aside class="block cross-link">
               <p>친구나 연인의 생일을 넣으면 오늘 둘이 어떤 사이인지 볼 수 있어요.</p>
               <button type="button" class="btn btn-line" data-view="compat">둘의 합 보기<span data-icon="arrow"></span></button>
+            </aside>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-today" class="me-grid" aria-labelledby="tab-today" data-panel="today" hidden="until-found">
+          <div>
+            <div id="my-star"></div>
+            <article class="ticket" id="my-today-card" aria-label="오늘의 운세"></article>
+            <div class="share-box">
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="btn-save-today-card"><span data-icon="save"></span>오늘 카드 저장</button>
+                <button type="button" class="btn btn-line" id="btn-copy-today-text"><span data-icon="copy"></span>텍스트 복사</button>
+                <button type="button" class="btn btn-line" id="btn-copy-today-link"><span data-icon="link"></span>링크 복사</button>
+              </div>
+              <label class="check"><input type="checkbox" id="chk-nickname-today" name="shareNickname" data-share-nickname><span>공유할 때 내 별명 넣기</span></label>
+            </div>
+          </div>
+
+          <div class="me-detail">
+            <div id="my-today-more"></div>
+            <aside class="block cross-link">
+              <p>오늘 만날 사람이 있다면 둘의 합도 보고 가세요.</p>
+              <div class="btn-row">
+                <button type="button" class="btn btn-line" data-view="compat">둘의 합 보기<span data-icon="arrow"></span></button>
+                <button type="button" class="btn btn-line" id="btn-to-base">타고난 사주 보기<span data-icon="arrow"></span></button>
+              </div>
             </aside>
           </div>
         </div>
@@ -274,7 +291,7 @@
       <div class="compat-grid">
         <div class="compat-entry">
           <h1 id="compat-heading" class="page-title" tabindex="-1">오늘 둘의 합</h1>
-          <p class="section-lede">두 사람의 생년월일로 타고난 기질이 만나는 방식을 봅니다. 누구를 먼저 넣어도 결과는 같습니다.</p>
+          <p class="section-lede">두 사람의 생년월일로 오늘 어떤 사이인지 봐요. 누구를 먼저 넣어도 결과는 같아요.</p>
 
           <form id="compat-form" class="form" novalidate aria-labelledby="compat-heading">
             <fieldset class="person">
@@ -350,7 +367,7 @@
                 <button type="button" class="btn btn-primary" id="btn-save-compat"><span data-icon="save"></span>카드 이미지 저장</button>
                 <button type="button" class="btn btn-line" id="btn-copy-compat"><span data-icon="copy"></span>텍스트 복사</button>
               </div>
-              <div class="share-foot">
+              <div>
                 <label class="check"><input type="checkbox" id="chk-compat-nickname" name="compatNickname"><span>공유할 때 별명 넣기</span></label>
               </div>
             </div>
@@ -404,7 +421,7 @@
           </fieldset>
         </div>
         <fieldset class="bare-fieldset">
-          <legend>성별 <span class="label-note">10년 대운 계산에 써요</span></legend>
+          <legend>성별 <span class="label-note">10년마다 바뀌는 운을 볼 때 써요</span></legend>
           <div class="choice-grid is-two">
             <label class="choice"><input type="radio" name="edit-gender" value="M"><span>남성</span></label>
             <label class="choice"><input type="radio" name="edit-gender" value="F"><span>여성</span></label>

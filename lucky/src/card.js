@@ -1,4 +1,4 @@
-// 공유용 포스터 PNG(1080×1350, 4:5) 4종과 개인정보(생년월일·이름) 없는 공유 링크·텍스트 생성기
+// 공유용 포스터 PNG(1080×1350, 4:5) 5종과 개인정보(생년월일·이름) 없는 공유 링크·텍스트 생성기
 
 import { FLOW_SYMBOLS, SEAL_GLYPH, STEM_SYMBOLS } from './symbols.js';
 
@@ -118,6 +118,14 @@ function paragraph(ctx, str, x, y, { size, family = SANS, weight = 400, tracking
   return y + (rows.length - 1) * size * leading;
 }
 
+// 쉼표나 마침표에서 한 번 끊으면 두 줄에 다 들어가는 문구는 뜻이 이어지는 자리에서 나눈다
+export function phraseLines(ctx, str, maxWidth) {
+  if (ctx.measureText(str).width <= maxWidth) return null;
+  const cuts = [...str.matchAll(/[,.?!”] /g)].map((m) => [str.slice(0, m.index + 1), str.slice(m.index + 2)]);
+  const fits = cuts.map((rows) => ({ rows, widest: Math.max(...rows.map((r) => ctx.measureText(r).width)) })).filter((x) => x.widest <= maxWidth);
+  return fits.length ? fits.sort((a, b) => a.widest - b.widest)[0].rows : null;
+}
+
 // 큰 문구: 주어진 상자 안에 들어가는 가장 큰 크기를 찾아 세로 가운데에 놓는다
 function bigQuote(ctx, str, { x, top, height, width, max, min, lines, align = 'left' }) {
   const leading = 1.26;
@@ -125,7 +133,7 @@ function bigQuote(ctx, str, { x, top, height, width, max, min, lines, align = 'l
   let rows = [];
   for (; size >= min; size -= 2) {
     setFont(ctx, size, DISPLAY, 700, -0.05);
-    rows = balanceKoreanLines(ctx, str, width, lines);
+    rows = phraseLines(ctx, str, width) || balanceKoreanLines(ctx, str, width, lines);
     if (rows.length * size * leading <= height && !rows[rows.length - 1].endsWith('…')) break;
   }
   const block = (rows.length - 1) * size * leading;
@@ -190,8 +198,8 @@ function masthead(ctx, dateStr, weather) {
   ctx.stroke(new Path2D(SEAL_GLYPH));
   ctx.restore();
   text(ctx, '오늘의 럭키', EDGE + 72, 138, { size: 38, family: DISPLAY, weight: 700, tracking: -0.03 });
-  text(ctx, dateStr.replaceAll('-', '.'), CARD_W - EDGE, 120, { size: 25, family: MONO, weight: 500, align: 'right' });
-  text(ctx, weather.title, CARD_W - EDGE, 154, { size: 24, color: C.ink2, align: 'right' });
+  if (dateStr) text(ctx, dateStr.replaceAll('-', '.'), CARD_W - EDGE, 120, { size: 25, family: MONO, weight: 500, align: 'right' });
+  text(ctx, weather.title, CARD_W - EDGE, dateStr ? 154 : 138, { size: 24, color: C.ink2, align: 'right' });
   line(ctx, EDGE, 180, CARD_W - EDGE, 180, { width: 2 });
   line(ctx, EDGE, 187, CARD_W - EDGE, 187, { width: 1 });
 }
@@ -244,8 +252,8 @@ export function renderSpotlightPosterCanvas(spotlight) {
   text(ctx, stem.name, left - 4, top + 316, { size: 156, family: DISPLAY, weight: 700, tracking: -0.07, color: C.leaf, max: 500 });
   text(ctx, `${stem.hanja} · ${stem.plainElement} 기질`, left, top + 378, { size: 34, family: `${HANJA.split(',')[0]}, ${SANS}`, weight: 500, color: C.leaf });
 
-  bigQuote(ctx, spotlight.headline, { x: EDGE, top: 656, height: 190, width: INNER, max: 78, min: 50, lines: 2 });
-  paragraph(ctx, `${spotlight.story} ${spotlight.help}`, EDGE, 896, { size: 33, width: INNER, lines: 4, leading: 1.5 });
+  bigQuote(ctx, spotlight.headline, { x: EDGE, top: 656, height: 190, width: INNER, max: 72, min: 44, lines: 2 });
+  paragraph(ctx, spotlight.story, EDGE, 896, { size: 33, width: INNER, lines: 4, leading: 1.5 });
 
   // 궁금증을 남기는 마지막 줄
   ctx.fillStyle = C.seal;
@@ -256,68 +264,97 @@ export function renderSpotlightPosterCanvas(spotlight) {
   return canvas;
 }
 
-/* ---------- 2. 내 오늘의 운세 카드 ---------- */
+/* ---------- 2. 내 카드: 오늘의 운세, 타고난 사주 ---------- */
 
-export function renderPersonalCardCanvas(fortune, { includeNickname = false } = {}) {
-  const { canvas, ctx } = sheet();
-  const { daily, saju } = fortune;
-  const elColor = C[daily.stem.element];
-  masthead(ctx, daily.dateStr, daily.weather);
-
-  // 누구의 카드인가
-  symbol(ctx, STEM_SYMBOLS[daily.stem.stemIdx], 48, CARD_W - EDGE - 196, 222, 196, elColor, 4);
-  drawFlowTag(ctx, daily.flow, daily.flowLabel, EDGE, 262, 34);
-  const nick = includeNickname && saju.input.name ? saju.input.name : '';
-  text(ctx, daily.profile.alias, EDGE, 334, { size: 58, family: DISPLAY, weight: 700, tracking: -0.045, max: INNER - 230 });
-  const kindW = text(ctx, `${daily.stem.name}, ${daily.stem.plainElement} 기질`, EDGE, 386, { size: 28, weight: 600, color: elColor });
-  text(ctx, nick ? `${nick}의 카드` : `${daily.pillar.name} 일주`, EDGE + kindW + 22, 386, { size: 26, color: C.ink2, max: INNER - 230 - kindW });
-
-  // 한 줄
-  bigQuote(ctx, daily.headline, { x: EDGE, top: 430, height: 350, width: INNER, max: 98, min: 54, lines: 4 });
-
-  // 절취선
-  const cut = 822;
-  line(ctx, 80, cut, CARD_W - 80, cut, { dash: [10, 9], width: 2 });
+// 위 칸과 아래 칸을 나누는 절취선
+function tearLine(ctx, y) {
+  line(ctx, 80, y, CARD_W - 80, y, { dash: [10, 9], width: 2 });
   for (const [x, a, b] of [[48, -Math.PI / 2, Math.PI / 2], [CARD_W - 48, Math.PI / 2, (Math.PI * 3) / 2]]) {
     ctx.beginPath();
-    ctx.arc(x, cut, 25, a, b);
+    ctx.arc(x, y, 25, a, b);
     ctx.fillStyle = C.paper;
     ctx.fill();
-    ctx.fillRect(x - 13, cut - 25, 26, 50);
+    ctx.fillRect(x - 13, y - 25, 26, 50);
     ctx.beginPath();
-    ctx.arc(x, cut, 25, a, b);
+    ctx.arc(x, y, 25, a, b);
     ctx.strokeStyle = C.ink;
     ctx.lineWidth = 2;
     ctx.stroke();
   }
+}
 
-  // 조심할 점과 대처법
-  const half = INNER / 2;
-  text(ctx, '조심할 점', EDGE, 890, { size: 26, weight: 700, color: C.화 });
-  paragraph(ctx, daily.caution.watch, EDGE, 932, { size: 28, width: half - 40, lines: 3, balance: true });
-  line(ctx, EDGE + half, 866, EDGE + half, 1022, { width: 1, color: C.rule });
-  text(ctx, '바로 해 볼 대처법', EDGE + half + 36, 890, { size: 26, weight: 700, color: C.목 });
-  paragraph(ctx, daily.caution.fix, EDGE + half + 36, 932, { size: 28, width: half - 40, lines: 3, balance: true });
+export function renderTodayCardCanvas(fortune, { includeNickname = false } = {}) {
+  const { canvas, ctx } = sheet();
+  const { daily, lines, saju } = fortune;
+  masthead(ctx, daily.dateStr, daily.weather);
+
+  // 판정 먼저, 그다음 누구의 카드인지
+  drawFlowTag(ctx, daily.flow, `오늘은 ${daily.flowLabel}`, EDGE, 266, 46);
+  symbol(ctx, STEM_SYMBOLS[daily.stem.stemIdx], 48, CARD_W - EDGE - 116, 212, 116, C[daily.stem.element], 3.4);
+  const nick = includeNickname && saju.input.name ? `${saju.input.name}, ` : '';
+  text(ctx, `${nick}${daily.profile.alias} (${daily.stem.name})`, EDGE, 318, { size: 28, color: C.ink2, max: INNER - 150 });
+
+  bigQuote(ctx, daily.headline, { x: EDGE, top: 346, height: 268, width: INNER, max: 88, min: 52, lines: 3 });
+  paragraph(ctx, daily.why, EDGE, 660, { size: 32, width: INNER, lines: 4, leading: 1.5 });
+
+  tearLine(ctx, 836);
+  const rowH = lines.length > 4 ? 42 : 51;
+  lines.forEach((r, i) => {
+    const y = 886 + i * rowH;
+    text(ctx, r.label, EDGE, y, { size: 26, weight: 700, color: C[daily.stem.element] });
+    text(ctx, r.text, EDGE + 104, y, { size: 27, max: INNER - 104 });
+  });
 
   // 행운 요소
-  line(ctx, EDGE, 1056, CARD_W - EDGE, 1056, { width: 1.5 });
+  line(ctx, EDGE, 1086, CARD_W - EDGE, 1086, { width: 1.5 });
   const col = INNER / 3;
-  const cells = ['행운 색', '행운 숫자', '행운 아이템'];
-  cells.forEach((label, i) => {
+  ['행운 색', '행운 숫자', '행운 아이템'].forEach((label, i) => {
     const x = EDGE + i * col + (i ? 30 : 0);
-    if (i) line(ctx, EDGE + i * col, 1076, EDGE + i * col, 1196, { width: 1, color: C.rule });
-    text(ctx, label, x, 1100, { size: 24, color: C.ink2 });
+    if (i) line(ctx, EDGE + i * col, 1102, EDGE + i * col, 1206, { width: 1, color: C.rule });
+    text(ctx, label, x, 1124, { size: 23, color: C.ink2 });
   });
   ctx.fillStyle = daily.color.hex;
-  ctx.fillRect(EDGE, 1124, 72, 64);
+  ctx.fillRect(EDGE, 1144, 62, 54);
   ctx.strokeStyle = C.rule;
   ctx.lineWidth = 1;
-  ctx.strokeRect(EDGE, 1124, 72, 64);
-  text(ctx, daily.color.name, EDGE + 90, 1167, { size: 32, weight: 600, max: col - 110 });
-  text(ctx, daily.numbers.join(', '), EDGE + col + 30, 1175, { size: 54, family: DISPLAY, weight: 700, tracking: -0.02, max: col - 50 });
-  text(ctx, daily.item, EDGE + col * 2 + 30, 1167, { size: 32, weight: 600, max: col - 34 });
+  ctx.strokeRect(EDGE, 1144, 62, 54);
+  text(ctx, daily.color.name, EDGE + 80, 1182, { size: 32, weight: 600, max: col - 100 });
+  text(ctx, daily.numbers.join(', '), EDGE + col + 30, 1190, { size: 50, family: DISPLAY, weight: 700, tracking: -0.02, max: col - 50 });
+  text(ctx, daily.item, EDGE + col * 2 + 30, 1182, { size: 32, weight: 600, max: col - 34 });
 
-  footer(ctx, '태어난 날의 기질로 읽는 하루', `No. ${daily.issueNo}`);
+  footer(ctx, '나는 오늘 어떤 날일까요?', daily.todayPillar.hanja);
+  return canvas;
+}
+
+export function renderSelfCardCanvas(natal, { nickname = '' } = {}) {
+  const { canvas, ctx } = sheet();
+  const color = C[natal.nature.element];
+  masthead(ctx, '', { title: '타고난 사주' });
+
+  const top = 214;
+  const height = 330;
+  ctx.fillStyle = color;
+  ctx.fillRect(EDGE, top, INNER, height);
+  symbol(ctx, STEM_SYMBOLS[natal.stemIdx], 48, CARD_W - EDGE - 40 - 250, top + 40, 250, C.leaf, 5);
+  text(ctx, nickname ? `${nickname}의 타고난 사주` : '나는 이런 사람', EDGE + 40, top + 82, { size: 32, weight: 700, color: C.leaf, max: 520 });
+  text(ctx, natal.nature.name, EDGE + 36, top + 204, { size: 112, family: DISPLAY, weight: 700, tracking: -0.07, color: C.leaf, max: 510 });
+  text(ctx, natal.profile.alias, EDGE + 40, top + 276, { size: 32, weight: 500, color: C.leaf, max: 520 });
+
+  bigQuote(ctx, natal.profile.analogy, { x: EDGE, top: 566, height: 250, width: INNER, max: 74, min: 46, lines: 3 });
+
+  // 낱말 세 개
+  const gap = 16;
+  const w = (INNER - gap * 2) / 3;
+  natal.keywords.forEach((word, i) => {
+    const x = EDGE + i * (w + gap);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, 846, w, 78);
+    text(ctx, word, x + w / 2, 895, { size: 30, weight: 700, color, align: 'center', max: w - 24 });
+  });
+
+  paragraph(ctx, natal.self, EDGE, 992, { size: 35, width: INNER, lines: 5, leading: 1.48 });
+  footer(ctx, '너는 어떤 사람이야?', `${natal.pillar.name} 일주`);
   return canvas;
 }
 
@@ -347,8 +384,7 @@ export function renderStemBoardCanvas(board) {
       const pad = g.flow === 'rise' ? 14 : 0;
       symbol(ctx, STEM_SYMBOLS[s.stemIdx], 48, EDGE + pad, y + 8, 50, g.flow === 'rise' ? C.leaf : C[s.element], 2.4);
       const w = text(ctx, s.name, EDGE + 82, y + 44, { size: 32, family: DISPLAY, weight: 700, tracking: -0.03, color: on });
-      text(ctx, s.hanja, EDGE + 82 + w + 12, y + 43, { size: 23, family: HANJA, weight: 500, color: g.flow === 'rise' ? C.leaf : C.ink2 });
-      text(ctx, s.scene, CARD_W - EDGE - pad, y + 43, { size: 27, color: on, align: 'right', max: 570 });
+      text(ctx, s.theme.t, CARD_W - EDGE - pad, y + 43, { size: 27, color: on, align: 'right', max: INNER - 82 - w - pad - 24 });
       y += rowH;
     });
     y += 14;
@@ -406,7 +442,7 @@ export function buildSafeShareUrl({ pillarIdx = null, dateStr = '', baseHref }) 
     if (Number.isInteger(pillarIdx)) {
       url.searchParams.set('v', '60');
       url.searchParams.set('p', String(pillarIdx));
-      url.searchParams.set('d', dateStr);
+      if (dateStr) url.searchParams.set('d', dateStr); // 날짜가 없으면 타고난 사주 카드 링크다
     }
     return url.toString();
   } catch {
@@ -423,7 +459,7 @@ export function buildSpotlightShareText(spotlight, board = null, shareUrl = '') 
     `${spotlight.dateStr.replaceAll('-', '.')} 오늘 대운이 든 사주: ${stem.name}(${stem.stem})`,
     spotlight.headline,
     '',
-    `${spotlight.story} ${spotlight.help}`,
+    spotlight.story,
     '',
     `이런 사람이에요: ${spotlight.person}`,
   ];
@@ -436,26 +472,29 @@ export function buildSpotlightShareText(spotlight, board = null, shareUrl = '') 
 export function buildBoardShareText(board, shareUrl = '') {
   const lines = [`${board.dateStr.replaceAll('-', '.')} 오늘은 ${board.weather.title}`, board.weather.description];
   for (const g of board.groups) {
-    lines.push('', `[${g.label}]`, ...g.items.map((s) => `${s.name}(${s.stem}): ${s.scene}`));
+    lines.push('', `[${g.label}]`, ...g.items.map((s) => `${s.name}(${s.stem}): ${s.theme.t}`));
   }
   lines.push('', '내 기질은 태어난 날로 정해져요.');
   return withLink(lines, '내 기질 찾기:', shareUrl).join('\n');
 }
 
-export function buildMyShareText(fortune, shareUrl = '', { includeNickname = false } = {}) {
+export function buildTodayShareText(fortune, shareUrl = '', { includeNickname = false } = {}) {
   const { daily, saju } = fortune;
   const owner = includeNickname && saju.input.name ? `${saju.input.name}, ` : '';
   const lines = [
-    `${daily.dateStr.replaceAll('-', '.')} 오늘의 운세 영수증`,
-    `${owner}${daily.profile.alias} (${daily.stem.name}) · ${daily.flowLabel}`,
-    '',
+    `${daily.dateStr.replaceAll('-', '.')} ${owner}오늘은 ${daily.flowLabel}`,
     `“${daily.headline}”`,
     '',
-    `조심할 점: ${daily.caution.watch}`,
-    `대처법: ${daily.caution.fix}`,
+    daily.why,
+    '',
     `행운: ${daily.color.name}, ${daily.numbers.join('·')}, ${daily.item}`,
   ];
   return withLink(lines, '나도 보기:', shareUrl).join('\n');
+}
+
+export function buildSelfShareText(natal, shareUrl = '', { nickname = '' } = {}) {
+  const lines = [`${nickname ? `${nickname}의 ` : ''}타고난 사주: ${natal.nature.name}, ${natal.profile.alias}`, `“${natal.profile.analogy}”`, '', natal.self, '', natal.keywords.map((k) => `#${k.replaceAll(' ', '_')}`).join(' ')];
+  return withLink(lines, '나는 어떤 사람인지 보기:', shareUrl).join('\n');
 }
 
 export function buildCompatShareText(compat, { includeNickname = false } = {}) {

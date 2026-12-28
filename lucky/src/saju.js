@@ -1,7 +1,8 @@
 // 순수 JavaScript 만세력(사주 3주/4주), 한국 음력 변환, 절기 천문 계산, 서머타임·진태양시 보정,
 // 12시진 버튼, 10년 대운, 신살·삼재·한글 소리오행 엔진
 
-import { DAEWUN_GROUND, DAEWUN_SKY, DAEWUN_THEMES, STEM_SCENES } from './content.js';
+import { DAEWUN_THEMES } from './content.js';
+import { DECADE_BODY, DECADE_PACE } from './readings.js';
 
 export const STEMS = ['갑', '을', '병', '정', '무', '기', '경', '신', '임', '계'];
 export const STEMS_HANJA = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
@@ -752,6 +753,35 @@ export function calculateSaju({
   };
 }
 
+/* ---------- 십신 분포와 힘의 크기 ---------- */
+
+// 지장간: [천간, 비율]. 본기 하나만 있는 지지는 비율이 1 이다
+const HIDDEN_STEMS = [
+  [[9, 1]], [[5, 0.6], [9, 0.25], [7, 0.15]], [[0, 0.6], [2, 0.25], [4, 0.15]], [[1, 1]], [[4, 0.6], [1, 0.25], [9, 0.15]], [[2, 0.6], [6, 0.25], [4, 0.15]],
+  [[3, 0.7], [5, 0.3]], [[5, 0.6], [3, 0.25], [1, 0.15]], [[6, 0.6], [8, 0.25], [4, 0.15]], [[7, 1]], [[4, 0.6], [7, 0.25], [3, 0.15]], [[8, 0.7], [0, 0.3]],
+];
+const BRANCH_POWER = [1, 3, 1.5, 1]; // 해, 달, 날, 시. 태어난 달이 가장 크다
+const STRONG_MIN = 0.5;
+
+// 나(일간)를 뺀 글자들을 십신 묶음 [비겁, 식상, 재성, 관성, 인성] 비율로 나눈다. 풀이를 고르는 데만 쓰고 화면에는 내지 않는다
+export function analyzeChart(saju) {
+  const me = saju.dayPillar.stemIdx;
+  const pillars = [saju.yearPillar, saju.monthPillar, saju.dayPillar, saju.hourPillar];
+  const power = [0, 0, 0, 0, 0];
+  pillars.forEach((p, i) => {
+    if (!p) return;
+    if (i !== 2) power[getTenGod(me, p.stemIdx).groupIdx] += 1;
+    for (const [stem, share] of HIDDEN_STEMS[p.branchIdx]) power[getTenGod(me, stem).groupIdx] += BRANCH_POWER[i] * share;
+  });
+  const total = power.reduce((a, b) => a + b, 0);
+  const share = power.map((x) => x / total);
+  const monthGod = getTenGod(me, BRANCH_MAIN_STEM[saju.monthPillar.branchIdx]);
+  const dayGod = getTenGod(me, BRANCH_MAIN_STEM[saju.dayPillar.branchIdx]);
+  const top = Math.max(...share);
+  const topGroup = top - share[monthGod.groupIdx] < 0.001 ? monthGod.groupIdx : share.indexOf(top); // 같으면 태어난 달을 따른다
+  return { share, isStrong: share[0] + share[4] >= STRONG_MIN, topGroup, monthGod, dayGod };
+}
+
 /* ---------- 10년 대운 ---------- */
 
 // 양년생 남성과 음년생 여성은 순행, 나머지는 역행.
@@ -771,11 +801,13 @@ export function calculateDaewun(saju, gender, targetDateStr) {
   const startAge = Math.max(1, Math.min(10, Math.round(daysDiff / 3)));
 
   const dayStem = saju.dayPillar.stemIdx;
+  // 힘을 채워야 하는 사주에는 비겁·인성이, 힘이 넉넉한 사주에는 식상·재성·관성이 잘 맞는다
+  const { isStrong } = analyzeChart(saju);
+  const isHelpful = (god) => (god.groupIdx === 0 || god.groupIdx === 4) !== isStrong;
   const periods = Array.from({ length: 8 }, (_, i) => {
     const pillar = formatPillar(saju.monthPillar.idx + (forward ? i + 1 : -(i + 1)));
     const skyGod = getTenGod(dayStem, pillar.stemIdx);
     const groundGod = getTenGod(dayStem, BRANCH_MAIN_STEM[pillar.branchIdx]);
-    const sky = DAEWUN_SKY[skyGod.groupIdx];
     const startYear = y + startAge - 1 + i * 10;
     return {
       index: i,
@@ -788,9 +820,8 @@ export function calculateDaewun(saju, gender, targetDateStr) {
       skyGod,
       groundGod,
       theme: DAEWUN_THEMES[skyGod.groupIdx][groundGod.groupIdx],
-      metaphor: STEM_SCENES[dayStem][pillar.stemIdx].replace(/날$/, '10년'),
-      summary: `${sky.body} ${DAEWUN_GROUND[groundGod.groupIdx].replace('{X}', TWELVE_BRANCH_NATURES[pillar.branchIdx])}`,
-      tip: sky.tip,
+      body: DECADE_BODY[skyGod.groupIdx][groundGod.groupIdx],
+      pace: DECADE_PACE[['slow', 'mixed', 'push'][Number(isHelpful(skyGod)) + Number(isHelpful(groundGod))]],
     };
   });
 
