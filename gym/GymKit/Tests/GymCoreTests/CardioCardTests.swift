@@ -108,10 +108,10 @@ import Testing
                        run("2026-04-29", min: 25), run("2026-05-01", min: 28),
                        run("2026-05-02", min: 22)],
             custom: [], now: today)
-        #expect(w.thisKm == [3.0, 2.7, nil, nil, nil, nil, nil])
-        #expect(w.prevKm == [nil, nil, 2.5, nil, 2.8, 2.2, nil])
-        #expect(w.thisTotalKm == 5.7 && w.thisDays == 2)
-        #expect(w.prevTotalKm == 7.5 && w.prevDays == 3)
+        #expect(w.thisValues == [3.0, 2.7, nil, nil, nil, nil, nil])
+        #expect(w.prevValues == [nil, nil, 2.5, nil, 2.8, 2.2, nil])
+        #expect(w.thisTotal == 5.7 && w.thisDays == 2)
+        #expect(w.prevTotal == 7.5 && w.prevDays == 3)
         #expect(w.todayIndex == 1)   // 화
     }
 
@@ -121,23 +121,23 @@ import Testing
         let w = GymHomeLogic.cardioWeek(sessions: [run("2026-05-04", min: 20),   // 같은 주 월
                                                    run("2026-05-03", min: 40)],  // 전 주 일
                                         custom: [], now: sunday)
-        #expect(w.thisKm[0] == 2.0 && w.thisTotalKm == 2.0)
-        #expect(w.prevKm[6] == 4.0 && w.prevTotalKm == 4.0)
+        #expect(w.thisValues[0] == 2.0 && w.thisTotal == 2.0)
+        #expect(w.prevValues[6] == 4.0 && w.prevTotal == 4.0)
         #expect(w.todayIndex == 6)
     }
 
     // 창 밖(2주 전)은 어느 행에도 안 들어간다.
     @Test func ignoresOlderThanPrevWeek() {
         let w = GymHomeLogic.cardioWeek(sessions: [run("2026-04-26", min: 99)], custom: [], now: today)
-        #expect(w.thisTotalKm == 0 && w.prevTotalKm == 0)
-        #expect(w.thisKm.allSatisfy { $0 == nil } && w.prevKm.allSatisfy { $0 == nil })
+        #expect(w.thisTotal == 0 && w.prevTotal == 0)
+        #expect(w.thisValues.allSatisfy { $0 == nil } && w.prevValues.allSatisfy { $0 == nil })
     }
 
     // 0 유산소도 '뛴 날' — 일수에 포함되고 원은 채워진다(값 0).
     @Test func zeroValueDayStillCounts() {
         let w = GymHomeLogic.cardioWeek(sessions: [run("2026-05-04", min: 0)], custom: [], now: today)
-        #expect(w.thisKm[0] == 0)
-        #expect(w.thisDays == 1 && w.thisTotalKm == 0)
+        #expect(w.thisValues[0] == 0)
+        #expect(w.thisDays == 1 && w.thisTotal == 0)
     }
 }
 

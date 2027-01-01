@@ -80,8 +80,6 @@ struct SessionHero: View {
                                 .font(.sans(10.5, 500)).foregroundStyle(GY.ink3).lineLimit(2)
                                 .multilineTextAlignment(.center).padding(.top, 9)
                                 .accessibilityIdentifier("assisted-load-estimate")
-                            Text("기구에 따라 실제 부하는 다를 수 있습니다")
-                                .font(.sans(10, 400)).foregroundStyle(GY.ink4).padding(.top, 3)
                         } else {
                             Text("당시 체중 없음 · 추정값 없음").font(.sans(11, 500)).foregroundStyle(GY.ink4)
                                 .padding(.top, 9).accessibilityIdentifier("assisted-load-estimate")

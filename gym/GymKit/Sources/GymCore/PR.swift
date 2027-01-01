@@ -48,6 +48,7 @@ public enum GymPRLogic {
         for block in session.blocks {
             guard !GymAssistedLoad.isAssisted(block, custom: custom) else { continue }
             let exId = block.exerciseId
+            guard GymExercises.def(exId, custom: custom)?.equipment != "bodyweight" else { continue }
             for s in block.sets where s.done {
                 let w = s.weight ?? 0, r = s.reps ?? 0
                 let e = roundE1RM(epley(w, r))
@@ -55,6 +56,27 @@ public enum GymPRLogic {
                 if let prev = out[exId], e <= prev.e1rm { continue }
                 out[exId] = BestSet(weight: w, reps: r, e1rm: e)
             }
+        }
+        return out
+    }
+
+    /// 기록의 근거가 되는 완료 세트가 남아 있는가 (되돌리기·수정·삭제 뒤 확인용).
+    public static func isSupported(_ pr: GymPR, by sessions: [GymSession]) -> Bool {
+        sessions.contains { s in
+            s.blocks.contains { b in
+                b.exerciseId == pr.exerciseId
+                    && b.sets.contains { $0.done && $0.weight == pr.weight && $0.reps == pr.reps }
+            }
+        }
+    }
+
+    /// 남아 있는 기록에서 다시 뽑은 최고 기록 — 같은 값이면 먼저 세운 날의 것. 없으면 nil.
+    public static func bestPR(exerciseId: String, in sessions: [GymSession],
+                              custom: [GymCustomExercise] = []) -> GymPR? {
+        var out: GymPR?
+        for s in sessions.sorted(by: { ($0.date, $0.startTime ?? 0) < ($1.date, $1.startTime ?? 0) }) {
+            guard let b = findBestSetsInSession(s, custom: custom)[exerciseId], b.e1rm > (out?.e1rm ?? 0) else { continue }
+            out = buildPR(exerciseId: exerciseId, weight: b.weight, reps: b.reps, date: s.date, sessionId: s.id)
         }
         return out
     }

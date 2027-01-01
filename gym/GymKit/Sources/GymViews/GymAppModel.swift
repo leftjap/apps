@@ -79,6 +79,8 @@ public final class GymAppModel: ObservableObject {
         if snapshotSession == nil, session.id != "demo" {
             sweepStaleSessionIfNeeded()
         }
+        // 재고 있던 유산소 카드로 돌아간다 — 다른 종목이 먼저 뜨면 타이머가 멈춘다.
+        if snapshotSession == nil { restoreRunningCardioSelection() }
         // 레거시 시드 퍼지 — 시드 격리(2026-07-10) 이전 컨테이너에 남은 스캐폴딩이 로그인 sync 로
         // 서버 실데이터를 오염시킨 사고 복구. 스냅샷 컨텍스트는 시드가 픽스처라 제외.
         if !GymSnapshot.isActive { purgeLegacySeedData() }
@@ -235,7 +237,7 @@ public final class GymAppModel: ObservableObject {
     public func dayEntry(_ iso: String) -> GymDayEntry? {
         let xs = sessionsOn(iso)
         guard !xs.isEmpty else { return nil }
-        return GymDayDetailLogic.merged(xs.map { GymDayDetailLogic.entry(for: $0, custom: custom) })
+        return GymDayDetailLogic.merged(xs.map { GymDayDetailLogic.entry(for: $0, custom: custom, now: nowMillis()) })
     }
     // 해당 날짜 완료 세션 삭제 (§9-1 꾹누르기 → 삭제 확인).
     // 삭제 대상 세션 id (그 날짜 전부) — 클라우드 전파용. 순수 함수(테스트 가능).
@@ -260,22 +262,20 @@ public final class GymAppModel: ObservableObject {
         guard !ids.isEmpty else { return }
         LocalStore.saveSessions(all.filter { !ids.contains($0.id) })
         history = LocalStore.loadSessions()
-        Task {
-            do { try await cloud.deleteSessions(ids: Array(ids)) }
-            catch { syncState.lastError = "빈 세션 삭제 동기화 실패: \(String(describing: error))" }
-        }
+        LocalStore.updatePendingDeletes { $0.sessions += ids }
+        syncAfterChange()
     }
 
     public func deleteSessions(on iso: String) {
-        let ids = Self.sessionIdsToDelete(LocalStore.loadSessions(), on: iso)
+        let gone = LocalStore.loadSessions().filter { $0.date == iso }
+        let ids = Self.sessionIdsToDelete(gone, on: iso)
         LocalStore.saveSessions(LocalStore.loadSessions().filter { $0.date != iso })
         history = LocalStore.loadSessions()
         guard !ids.isEmpty else { return }
-        // 서버에서도 삭제 — 안 하면 다음 sync 에 부활. 실패는 상태에 남겨 배너가 알린다.
-        Task {
-            do { try await cloud.deleteSessions(ids: ids) }
-            catch { syncState.lastError = "삭제 동기화 실패: \(String(describing: error))" }
-        }
+        // 서버에서도 삭제 — 안 하면 다음 sync 에 부활. 못 지우면 목록에 남아 다음 동기화가 다시 지운다.
+        LocalStore.updatePendingDeletes { $0.sessions += ids }
+        reconcilePRs(Set(gone.flatMap { $0.blocks.map(\.exerciseId) }), touched: Set(ids))
+        syncAfterChange()
     }
     // 특정 연-월의 운동한 일자 집합 (통계 월 캘린더).
     public func workedDays(year: Int, month: Int) -> Set<Int> {
@@ -369,14 +369,12 @@ public final class GymAppModel: ObservableObject {
             defaultSets: 3, defaultReps: 10, defaultWeight: 0, met: 4.0))
         custom = LocalStore.loadCustomExercises()
     }
-    // 운동 영구 삭제 (§10-1 꾹누르기) — 커스텀은 행 삭제, 빌트인은 deletedExercises 기록.
+    // 운동 영구 삭제 (§10-1 꾹누르기) — 빌트인·커스텀 모두 deletedExercises 에 적는다.
+    // 커스텀을 로컬 행만 지우면 동기화가 서버 행을 되살렸고, 서버 행까지 지우면 지난 기록의 종목 이름이
+    // "cust_1a2b" 로 바뀐다. 정의는 이름표로 남기고 목록에서만 뺀다.
     public func deleteExercise(_ exId: String) {
-        if custom.contains(where: { $0.id == exId }) {
-            LocalStore.saveCustomExercises(custom.filter { $0.id != exId })
-            custom = LocalStore.loadCustomExercises()
-        } else {
-            updateSettings { if !$0.deletedExercises.contains(exId) { $0.deletedExercises.append(exId) } }
-        }
+        updateSettings { if !$0.deletedExercises.contains(exId) { $0.deletedExercises.append(exId) } }
+        syncAfterChange()
     }
     // 부위 내 순서 영속 (§10-1 드래그 정렬).
     public func setExerciseOrder(part: String, ids: [String]) {
@@ -387,8 +385,9 @@ public final class GymAppModel: ObservableObject {
     public func saveWeight(_ kg: Double) -> Bool {
         let today = Self.dayFmt.string(from: Date())
         let isPR = GymWeightLogic.isWeightPR(kg, prev: weights.filter { $0.date != today }.map(\.kg))
-        LocalStore.upsertWeight(GymWeight(date: today, kg: kg, height: settings.height))
+        LocalStore.upsertWeight(GymWeight(date: today, kg: kg, height: settings.height, pending: true))
         weights = LocalStore.loadWeights()
+        syncAfterChange()
         return isPR
     }
     public func isHidden(_ exId: String) -> Bool { settings.hiddenExercises.contains(exId) }
@@ -427,15 +426,25 @@ public final class GymAppModel: ObservableObject {
         }
         syncState.signedIn = cloud.signedIn
         syncState.userEmail = cloud.userEmail
-        if cloud.signedIn {
-            if route == .login { route = .home }   // 기존 세션 복원 → 게이트 통과
-            await syncNow()
-        }
         // 미로그인은 '조용한 정상' 이 아니라 '백업 중단' 이다 — .login 게이트에서 막고 상태도 남긴다.
-        authResolved = true   // 로그인/미로그인 확정 — 스플래시 종료 (미로그인이면 이제 폼 노출)
+        if cloud.signedIn, route == .login { route = .home }   // 기존 세션 복원 → 게이트 통과
+        // 로그인/미로그인 확정 — 스플래시 종료 (미로그인이면 이제 폼 노출). 동기화를 기다리지 않는다:
+        // 첫 동기화가 재시도 중일 때 로그아웃하면 로그인 폼 대신 빈 화면이 떴다.
+        authResolved = true
+        if cloud.signedIn { await syncNow() }
+    }
+    @Published public var loginError: String?
+    /// 로그인 실패 안내 — 사용자가 창을 닫은 것은 실패가 아니다.
+    static func loginErrorText(_ error: Error) -> String? {
+        let ns = error as NSError
+        if ns.domain == "com.apple.AuthenticationServices.WebAuthenticationSession", ns.code == 1 { return nil }
+        if error is CloudStore.AuthError { return "허용되지 않은 계정입니다. 다른 계정으로 로그인해 주세요." }
+        return "로그인하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요."
     }
     public func login() async {
-        try? await cloud.signInWithGoogle()
+        loginError = nil
+        do { try await cloud.signInWithGoogle() }
+        catch { loginError = Self.loginErrorText(error) }
         if cloud.signedIn { route = .home }        // 로그인 성공 → 게이트 통과
         await syncNow()
     }
@@ -456,6 +465,13 @@ public final class GymAppModel: ObservableObject {
     }
 
     private var syncing = false   // 중복 sync 방지 (포그라운드 + endSession 동시 발화)
+    private var syncAgain = false // 동기화 도중 기록이 바뀌었다 — 끝나면 한 번 더 돈다
+
+    /// 기록을 바꾼 쪽이 부른다. 이미 도는 동기화가 있으면 버리지 않고 이어서 한 번 더 돌린다 —
+    /// 안 그러면 방금 끝낸 운동이 빠진 채 "백업 완료" 로 표시된다.
+    func syncAfterChange() {
+        if syncing { syncAgain = true } else { Task { await syncNow() } }
+    }
 
     public func syncNow() async {
         syncState.signedIn = cloud.signedIn
@@ -464,14 +480,33 @@ public final class GymAppModel: ObservableObject {
         guard !syncing else { return }
         syncing = true
         defer { syncing = false }
+        repeat {
+            syncAgain = false
+            await syncOnce()
+        } while syncAgain && syncState.lastError == nil && cloud.signedIn
+    }
+
+    private func syncOnce() async {
         syncState.lastAttemptAt = nowMillis()
         do {
+            // 0. 로컬에서 지운 것을 서버에서도 지운다. 실패하면 목록이 남아 다음에 다시 지운다.
+            let dels = LocalStore.loadPendingDeletes()
+            try await cloud.deleteSessions(ids: dels.sessions)
+            try await cloud.deletePRs(ids: dels.prs)
             // 1. pull
-            let serverSessions = try await cloud.fetchSessions()
-            let serverPRs = try await cloud.fetchPRs()
+            let fetchedSessions = try await cloud.fetchSessions()
+            let fetchedPRs = try await cloud.fetchPRs()
             let serverWeights = try await cloud.fetchWeights()
             let serverCustom = try await cloud.fetchCustomExercises()
             let serverSettings = try await cloud.fetchSettings()
+            // 받는 동안 지운 것까지 뺀다 — 안 빼면 삭제 전 서버 목록이 지운 기록을 되살린다.
+            let gone = LocalStore.loadPendingDeletes()
+            let serverSessions = fetchedSessions.filter { !gone.sessions.contains($0.id) }
+            let serverPRs = fetchedPRs.filter { !gone.prs.contains($0.id) }
+            LocalStore.updatePendingDeletes { p in
+                p.sessions.removeAll { dels.sessions.contains($0) }
+                p.prs.removeAll { dels.prs.contains($0) }
+            }
             // 2. 병합 — completed 만 이력으로 (진행 세션은 로컬 정본 유지)
             let serverCompleted = serverSessions.filter { $0.status == .completed }
             history = GymSyncLogic.mergeSessions(local: history, server: serverCompleted)
@@ -498,8 +533,10 @@ public final class GymAppModel: ObservableObject {
                 let toPush = GymSyncLogic.sessionsToPush(history: history, current: session)
                 try await cloud.upsertSessions(toPush)
             }
-            try await cloud.upsertPRs(prs)
-            try await cloud.upsertWeights(weights)
+            let sentPRs = prs, sentWeights = weights
+            try await cloud.upsertPRs(sentPRs)
+            try await cloud.upsertWeights(sentWeights)
+            clearPending(prs: sentPRs, weights: sentWeights)
             try await cloud.upsertCustomExercises(custom)
             try await cloud.upsertSettings(settings)
             syncState.lastSuccessAt = nowMillis()
@@ -511,17 +548,40 @@ public final class GymAppModel: ObservableObject {
         }
     }
 
+    /// 서버까지 올라간 수정의 표시를 지운다 — 올리는 사이 또 고친 것은 그대로 둔다.
+    private func clearPending(prs sentPRs: [GymPR], weights sentWeights: [GymWeight]) {
+        for sent in sentPRs where sent.pending == true {
+            if let i = prs.firstIndex(where: { $0.id == sent.id && $0.e1rm == sent.e1rm && $0.sessionId == sent.sessionId }) {
+                prs[i].pending = nil
+            }
+        }
+        for sent in sentWeights where sent.pending == true {
+            if let i = weights.firstIndex(where: { $0.date == sent.date && $0.kg == sent.kg }) { weights[i].pending = nil }
+        }
+        LocalStore.savePRs(prs)
+        LocalStore.saveWeights(weights)
+    }
+
     // 세션 종료 (§7-1) — done 세트만 보존·빈 블록 제거(finalize) + 칼로리(MET) + 이력 저장 + 요약.
     public func endSession() {
         confirmEnteredCardio()   // 종목 완료를 안 눌렀어도 입력한 유산소 기록은 확정 (요약·홈 누락 방지)
         session.totalCalories = estimatedCalories()   // finalize 전 (유산소 실시간·done 세트 비례 배분)
-        session.tags = sessionParts()
-        session = GymSessionLogic.finalize(GymAssistedLoad.projected(session, custom: custom), endTime: nowMillis())
+        let exIds = Set(session.blocks.map(\.exerciseId))
+        var done = GymSessionLogic.finalize(GymAssistedLoad.projected(session, custom: custom), endTime: nowMillis())
+        done.tags = parts(of: done)   // finalize 뒤 — 담기만 하고 안 한 종목의 부위가 남지 않게
+        // 남은 기록이 없으면 이력에 넣지 않는다 — 빈 완료 세션도 통계 달력에는 운동일로 찍히고,
+        // 다음 운동의 "직전 세션" 자리를 차지한다. 보여 줄 요약도 없으므로 홈으로 간다.
+        guard !done.blocks.isEmpty else {
+            discardSession()
+            return
+        }
+        session = done
         LocalStore.upsertSessionHistory(session)
         history = LocalStore.loadSessions()
+        reconcilePRs(exIds, touched: [session.id])
         selectedBlockIdx = nil
         route = .summary
-        Task { await syncNow() }
+        syncAfterChange()
     }
 
     /// 손 댄(preset false) 유산소 세트를 done 으로 확정 — 세션 종료·자동 마감 공통.
@@ -544,20 +604,36 @@ public final class GymAppModel: ObservableObject {
     func sweepStaleSessionIfNeeded(now: Date = Date()) {
         let today = Self.dayFmt.string(from: now)
         guard session.status == .active, session.date < today else { return }
+        // 자정을 넘겨 아직 운동 중이면 그대로 둔다 — 앱을 다시 켰다고 하던 운동을 끊지 않는다.
+        guard !GymSessionLogic.isStillWorkingOut(session, now: now.timeIntervalSince1970 * 1000) else { return }
+        let hadBlocks = !session.blocks.isEmpty
         confirmEnteredCardio()   // 방치 마감도 입력된 유산소는 보존
         let hasDone = session.blocks.contains { $0.sets.contains(where: \.done) }
         if hasDone {
             let last = GymSessionLogic.lastActivityMillis(session)
             let endTime = last > 0 ? last : Int64(now.timeIntervalSince1970 * 1000)
             var stale = session
-            stale.totalCalories = estimatedCalories()
+            stale.totalCalories = estimatedCalories(endTime: endTime)   // 지금까지로 재면 하루치가 된다
             stale = GymSessionLogic.finalize(GymAssistedLoad.projected(stale, custom: custom), endTime: endTime)
+            stale.tags = parts(of: stale)
             LocalStore.upsertSessionHistory(stale)
             history = LocalStore.loadSessions()
         }
+        let old = session
         LocalStore.clearSession()
         session = GymSession(id: UUID().uuidString, date: today, status: .active)
+        reconcilePRs(Set(old.blocks.map(\.exerciseId)), touched: [old.id])
         selectedBlockIdx = nil
+        // 보고 있던 운동이 마감됐으면 홈으로 — 세션 화면에 그대로 두면 이유 없이 빈 화면이 뜬다.
+        if hadBlocks, route == .session { route = .home }
+    }
+
+    /// 앱이 살아 있는 채로 날짜를 넘겨 돌아왔을 때 — 자동 마감은 앱을 새로 켤 때만 돌아서,
+    /// 전날 세션에 오늘 운동이 이어 붙었다.
+    public func handleForeground() {
+        objectWillChange.send()   // "오늘" 을 다시 읽게 한다 (referenceToday 는 매번 현재 시각)
+        guard session.id != "demo" else { return }
+        sweepStaleSessionIfNeeded()
     }
 
     // 검증용(--reset) — 완전 히메틱 초기화: 로그아웃 + 로컬 전체 클리어 + 데모 세션.
@@ -579,6 +655,7 @@ public final class GymAppModel: ObservableObject {
         LocalStore.saveWeights([]); weights = []
         LocalStore.saveCustomExercises([]); custom = []
         LocalStore.saveSettings(GymUserSettings()); settings = GymUserSettings()
+        LocalStore.updatePendingDeletes { $0 = .init() }
         LocalStore.clearLastAddexPart()   // 추가시트 기본 부위도 초기화 — 안 지우면 UI 테스트가 비히메틱
         Task { await cloud.signOut() }   // sync 간섭 차단 (키체인 세션은 앱 삭제에도 생존)
         var demo = GymAppModel.demoSession()
@@ -665,7 +742,8 @@ public final class GymAppModel: ObservableObject {
         #endif
     }
 
-    public func loadCardioDemoForVerification() {
+    /// timerSec 를 주면 입력 없이 타이머가 그만큼 돌고 있는 상태로 띄운다 (1분·1시간 뒤 화면을 기다리지 않고 본다).
+    public func loadCardioDemoForVerification(timerSec: Double? = nil) {
         #if targetEnvironment(simulator)
         let cal = GymAppModel.kst
         let now = Date()
@@ -685,7 +763,10 @@ public final class GymAppModel: ObservableObject {
         session = GymSession(id: "cardio-demo-live", date: Self.dayFmt.string(from: now),
                              startTime: Int64(now.timeIntervalSince1970 * 1000) - 18 * 60 * 1000,
                              blocks: [GymBlock(exerciseId: "treadmill",
-                                               sets: [GymSet(duration: 1080, distance: 1.8)])],
+                                               sets: [timerSec.map { sec in
+                                                   GymSet(preset: true, timer: GymCardioTimer(
+                                                    startedAt: now.timeIntervalSince1970 * 1000 - sec * 1000))
+                                               } ?? GymSet(duration: 1080, distance: 1.8)])],
                              tags: ["cardio"], status: .active)
         selectedBlockIdx = nil
         route = .session
@@ -762,7 +843,11 @@ public final class GymAppModel: ObservableObject {
     public var currentSetCursor: Int {
         currentBlock.map { $0.sets.firstIndex { !$0.done } ?? -1 } ?? -1
     }
-    public var currentSetIdx: Int { max(0, currentSetCursor) }
+    // 값을 읽고 쓰는 세트 — 전부 완료면 마지막 세트다. 화면이 마지막 세트를 보여 주므로 같은 세트를 고쳐야 한다
+    // (0 으로 두면 3세트를 보며 누른 ± 가 1세트를 바꿨다).
+    public var currentSetIdx: Int {
+        currentSetCursor >= 0 ? currentSetCursor : max(0, (currentBlock?.sets.count ?? 1) - 1)
+    }
     public var currentSet: GymSet? {
         guard let b = currentBlock, currentSetCursor >= 0 else { return nil }
         return b.sets[currentSetCursor]
@@ -820,9 +905,95 @@ public final class GymAppModel: ObservableObject {
         let r = GymSessionLogic.addExercise(to: session, exerciseId: exId, part: part,
                                             presetSets: sets, now: nowMillis())
         guard r.added else { return }
+        let wasEmpty = session.blocks.isEmpty
         session = r.session
+        // 첫 종목 = 이 세션의 날. 전날 만들어 둔 빈 세션을 이어 쓰면 오늘 운동이 어제로 남았다.
+        if wasEmpty { session.date = Self.dayFmt.string(from: clock()) }
+        touchSession()
+        // 끝낸 종목을 보고 있었으면 아직 안 한 종목으로 넘어간다.
+        if let sel = selectedBlockIdx, session.blocks.indices.contains(sel),
+           GymSessionLogic.isBlockDone(session.blocks[sel]) { selectedBlockIdx = nil }
         impact(.light)
     }
+    /// 첫 화면에서 고른 종목을 고른 순서대로 넣고 시작한다 (시작 시각 = 이 순간).
+    public func startWorkout(with exIds: [String]) {
+        exIds.forEach(addExercise)
+    }
+    /// 이미 한 기록이 있는 종목인가 — 추가 시트에서 눌러 끄지 못하게 한다 (지우기는 레일 꾹누르기의 2단계 확인으로만).
+    public func hasRecord(_ exId: String) -> Bool {
+        guard let b = session.blocks.first(where: { $0.type == "single" && $0.exerciseId == exId }) else { return false }
+        let now = Double(nowMillis())
+        return GymSessionLogic.isBlockLocked(b) || b.sets.contains {
+            $0.done || GymSessionLogic.cardioEntered($0)
+                || ($0.timer?.elapsedSec(now: now) ?? 0) >= GymSessionLogic.cardioTimerMinSec
+        }
+    }
+    /// 지금 종료하면 남을 기록이 있는가.
+    public var hasSavableRecord: Bool {
+        session.blocks.contains { $0.sets.contains { $0.done || GymSessionLogic.cardioEntered($0) } }
+    }
+    func pickHaptic() { impact(.light) }
+    /// 추가 시트의 토글 (§6-2).
+    public func toggleExercise(_ exId: String) {
+        guard hasExercise(exId) else { addExercise(exId); return }
+        if hasRecord(exId) { impact(.light) } else { removeExercise(exId) }
+    }
+    /// 세트를 만졌다 — 종료를 잊었을 때의 끝 시각이 된다.
+    private func touchSession() { session.activityAt = nowMillis() }
+
+    // MARK: - 최고기록 다시 계산 (§6-11 "세트 삭제/수정 시 자동 재계산")
+
+    private func storePR(_ p: GymPR) {
+        var p = p
+        // 서버에 더 큰 옛 값이 남아 있을 수 있는 종목이면(낮춰 고쳤거나 지우는 중) 그 표시를 이어받는다.
+        let deleting = LocalStore.loadPendingDeletes().prs.contains(p.id)
+        if deleting || prs.first(where: { $0.id == p.id })?.pending == true { p.pending = true }
+        if deleting { LocalStore.updatePendingDeletes { $0.prs.removeAll { $0 == p.id } } }
+        LocalStore.upsertPR(p)
+        prs = LocalStore.loadPRs()
+    }
+    /// touched 세션에서 세운 기록인데 근거 세트가 사라졌으면 남은 기록에서 다시 뽑는다.
+    /// 근거가 이력에 없는 옛 기록(다른 세션)은 건드리지 않는다.
+    private func reconcilePRs(_ exIds: Set<String>, touched: Set<String>, excluding: UUID? = nil) {
+        var sources = history.filter { $0.status == .completed && $0.id != session.id }
+        if session.status == .active || history.contains(where: { $0.id == session.id }) { sources.append(session) }
+        for exId in exIds {
+            guard let cur = GymPRLogic.findBestE1RM(prs, exerciseId: exId),
+                  let sid = cur.sessionId, touched.contains(sid),
+                  !GymPRLogic.isSupported(cur, by: sources) else { continue }
+            var from = sources
+            if let excluding {
+                for si in from.indices { for bi in from[si].blocks.indices {
+                    from[si].blocks[bi].sets.removeAll { $0.id == excluding }
+                } }
+            }
+            if var best = GymPRLogic.bestPR(exerciseId: exId, in: from, custom: custom) {
+                best.pending = true
+                storePR(best)
+            } else {
+                LocalStore.deletePR(id: cur.id)
+                LocalStore.updatePendingDeletes { if !$0.prs.contains(cur.id) { $0.prs.append(cur.id) } }
+                prs = LocalStore.loadPRs()
+            }
+        }
+    }
+    /// 이미 완료한 세트를 고쳤을 때 — 기록이 낮아졌으면 다시 뽑고, 높아졌으면 새 기록으로 올린다.
+    private func refreshPR(block bi: Int, set si: Int) {
+        let exId = session.blocks[bi].exerciseId
+        guard session.blocks[bi].sets[si].done, isWeightExercise(exId) else { return }
+        reconcilePRs([exId], touched: [session.id])
+        let s = session.blocks[bi].sets[si]
+        if GymSessionLogic.isPRCandidate(s), let w = s.weight, let reps = s.reps,
+           GymPRLogic.evaluateSetPR(weight: w, reps: reps, prs: prs, exerciseId: exId).isPR {
+            storePR(GymPRLogic.buildPR(exerciseId: exId, weight: w, reps: reps, date: session.date, sessionId: session.id))
+        }
+        let best = GymPRLogic.findBestE1RM(prs, exerciseId: exId)
+        session.blocks[bi].sets[si].pr = best?.sessionId == session.id && best?.weight == s.weight && best?.reps == s.reps
+    }
+    private func isWeightExercise(_ exId: String) -> Bool {
+        GymCardKind.from(equipment: GymExercises.def(exId, custom: custom)?.equipment ?? "barbell") == .weight
+    }
+
     // 운동 제거 (§6-2 토글 OFF·§6-9 삭제).
     public func removeExercise(_ exId: String) {
         // 삭제 전 인덱스 — 커서가 정수라 앞의 블록이 빠지면 그대로 두면 옆 종목을 가리킨다
@@ -833,6 +1004,8 @@ public final class GymAppModel: ObservableObject {
         }
         guard r.removed else { return }
         session = r.session
+        if session.blocks.isEmpty { session.startTime = nil; session.activityAt = nil }   // 종목 없음 = 시작 전 (§6-1)
+        reconcilePRs([exId], touched: [session.id])
         if let sel = selectedBlockIdx, let gone = removedIdx {
             if gone == sel { selectedBlockIdx = nil }            // 보던 블록이 사라짐 → 기본 규칙으로
             else if gone < sel { selectedBlockIdx = sel - 1 }    // 앞이 빠짐 → 같은 종목을 계속 가리키게
@@ -852,14 +1025,31 @@ public final class GymAppModel: ObservableObject {
         guard session.blocks.indices.contains(blockIdx),
               session.blocks[blockIdx].sets.indices.contains(setIdx),
               !GymSessionLogic.isBlockLocked(session.blocks[blockIdx]) else { return }
+        let exId = session.blocks[blockIdx].exerciseId
+        // 마지막 남은 세트를 지우면 종목째 뺀다 — 세트 0개로 두면 완료로 표시되고 아무 입력도 안 먹었다.
+        guard session.blocks[blockIdx].sets.count > 1 else { removeExercise(exId); return }
         session.blocks[blockIdx].sets.remove(at: setIdx)
+        reconcilePRs([exId], touched: [session.id])
+    }
+    /// 완료한 종목 다시 열기 (§6-9 완료 칩 꾹누르기 → 수정).
+    public func reopenBlock(at bi: Int) {
+        guard session.blocks.indices.contains(bi) else { return }
+        session.blocks[bi].finishedAt = nil
+        touchSession()
+        selectBlock(bi)
     }
     // 세션 삭제 (§6-9 종료 꾹누르기 → 삭제) — 빈 활성 세션으로 교체 + 홈.
     public func discardSession() {
+        let old = session
         LocalStore.clearSession()
         session = GymSession(id: UUID().uuidString, date: Self.dayFmt.string(from: Date()), status: .active)
         selectedBlockIdx = nil
         route = .home
+        guard !old.blocks.isEmpty else { return }
+        // 진행 중에 이미 올라간 사본이 있으면 서버에서도 지운다.
+        LocalStore.updatePendingDeletes { $0.sessions.append(old.id) }
+        reconcilePRs(Set(old.blocks.map(\.exerciseId)), touched: [old.id])
+        syncAfterChange()
     }
     // 블록 명시적 완료 (§6-9 꾹누르기 "완료") — 빈 세트 폐기 + finishedAt + 첫 미완료로 이동.
     public func finishBlock(at bi: Int) {
@@ -867,6 +1057,7 @@ public final class GymAppModel: ObservableObject {
         let isCardio = GymExercises.def(session.blocks[bi].exerciseId, custom: custom)?.isCardio ?? false
         session.blocks[bi] = GymSessionLogic.finishBlock(session.blocks[bi], now: Double(nowMillis()),
                                                          isCardio: isCardio)
+        touchSession()
         selectedBlockIdx = GymSessionLogic.firstUnfinishedBlockIdx(session)
         impact(.heavy)
     }
@@ -900,16 +1091,21 @@ public final class GymAppModel: ObservableObject {
                                             prevSessionSets: prevBlock(forExercise: exId)?.sets)
         session.blocks[bi].sets = r.sets
         guard let ci = r.committed else { impact(.light); return }
+        touchSession()
         captureAssistedSet(block: bi, set: ci, isNewCommit: true)
+        // 되돌려서 고친 뒤 다시 완료한 세트일 수 있다 — 고치기 전 값으로 남은 기록부터 걷어 낸다.
+        if !isSamePR(session.blocks[bi].sets[ci], exId: exId) {
+            session.blocks[bi].sets[ci].pr = false
+            reconcilePRs([exId], touched: [session.id], excluding: session.blocks[bi].sets[ci].id)
+        }
         let committed = session.blocks[bi].sets[ci]
-        if GymSessionLogic.isPRCandidate(committed) {
+        if isWeightExercise(exId), GymSessionLogic.isPRCandidate(committed) {
             let w = committed.weight ?? 0, reps = committed.reps ?? 0
             let res = GymPRLogic.evaluateSetPR(weight: w, reps: reps, prs: prs, exerciseId: exId)
             if res.isPR {
                 session.blocks[bi].sets[ci].pr = true
-                LocalStore.upsertPR(GymPRLogic.buildPR(exerciseId: exId, weight: w, reps: reps,
-                                                       date: session.date, sessionId: session.id))
-                prs = LocalStore.loadPRs()
+                storePR(GymPRLogic.buildPR(exerciseId: exId, weight: w, reps: reps,
+                                           date: session.date, sessionId: session.id))
                 prMoment += 1
                 impactPRDouble()
                 return
@@ -917,20 +1113,42 @@ public final class GymAppModel: ObservableObject {
         }
         impact(.heavy)
     }
-    // 유산소 저장 (좌 스와이프, 사용자 2026-09-26) — 트레드밀은 거리만 받는다. 입력이 없으면 직전
-    // 기록 거리를 확정한다 (GymSessionLogic.commitCardio). 저장할 값이 없으면 false — 호출부가 되돌린다.
+    /// 이 세트가 지금 저장된 최고기록 그 자체인가.
+    private func isSamePR(_ s: GymSet, exId: String) -> Bool {
+        guard let p = GymPRLogic.findBestE1RM(prs, exerciseId: exId) else { return false }
+        return p.sessionId == session.id && p.weight == s.weight && p.reps == s.reps
+    }
+    /// 타이머가 돌 세트 — 지금 카드가 유산소이고 저장·완료 전일 때만. 바뀌면 세션 화면이 syncCardioTimer 를 부른다.
+    public var cardioTimerTarget: UUID? {
+        guard currentCardKind == .cardio, !currentBlockLocked else { return nil }
+        return currentSet?.id
+    }
+    /// 화면에 나온 카드에 타이머를 맞춘다 — 유산소면 시작하거나 이어 재고, 아니면 재던 것을 멈춘다.
+    public func syncCardioTimer() {
+        guard session.status == .active,
+              let next = GymSessionLogic.focusCardioTimer(session, on: cardioTimerTarget,
+                                                          now: Double(nowMillis())) else { return }
+        session = next
+    }
+    func restoreRunningCardioSelection() {
+        if let bi = GymSessionLogic.runningCardioBlockIdx(session) { selectedBlockIdx = bi }
+    }
+
+    // 유산소 저장 (좌 스와이프) — 화면에 보이는 시간(입력 > 1분 넘은 타이머 > 직전 기록)을 확정한다.
     @discardableResult
     public func commitCardio() -> Bool {
         let bi = currentBlockIdx, si = currentSetIdx
         guard session.blocks.indices.contains(bi), session.blocks[bi].sets.indices.contains(si),
               !GymSessionLogic.isBlockLocked(session.blocks[bi]) else { return false }
         let ref = GymSessionLogic.recentCardioRuns(history: history, exerciseId: session.blocks[bi].exerciseId,
-                                                   limit: 1).last?.distanceKm
-        guard let saved = GymSessionLogic.commitCardio(session.blocks[bi].sets[si], refDistance: ref) else {
+                                                   limit: 1).last?.durationSec
+        guard let saved = GymSessionLogic.commitCardio(session.blocks[bi].sets[si], refDurationSec: ref,
+                                                       now: Double(nowMillis())) else {
             impact(.light)
             return false
         }
         session.blocks[bi].sets[si] = saved
+        touchSession()
         impact(.heavy)
         return true
     }
@@ -945,7 +1163,13 @@ public final class GymAppModel: ObservableObject {
             // Undo edits an existing record: preserve its unknown bodyweight provenance.
             session.blocks[bi].sets[lastDone] = GymAssistedLoad.snapshot(session.blocks[bi].sets[lastDone], bodyWeightKg: nil)
         }
-        session.blocks[bi].sets[lastDone].done = false   // pr 플래그는 유지 (handleRightSwipe 정합)
+        if GymExercises.def(session.blocks[bi].exerciseId, custom: custom)?.isCardio == true {
+            session.blocks[bi].sets[lastDone] = GymSessionLogic.revertCardio(session.blocks[bi].sets[lastDone],
+                                                                             now: Double(nowMillis()))
+        } else {
+            session.blocks[bi].sets[lastDone].done = false   // pr 플래그는 유지 (handleRightSwipe 정합)
+        }
+        touchSession()
         impact(.medium)
     }
 
@@ -961,6 +1185,8 @@ public final class GymAppModel: ObservableObject {
         session.blocks[bi].sets[si].weight = next
         captureAssistedSet(block: bi, set: si)
         session.blocks[bi].sets[si].preset = false   // 사용자 입력 → placeholder 해제 (§6-3-3)
+        touchSession()
+        refreshPR(block: bi, set: si)
         impact(.light)
     }
     // 현재 세트 횟수 증감 (±1).
@@ -972,11 +1198,13 @@ public final class GymAppModel: ObservableObject {
         session.blocks[bi].sets[si].reps = max(0, cur + dir)
         captureAssistedSet(block: bi, set: si)
         session.blocks[bi].sets[si].preset = false
+        touchSession()
+        refreshPR(block: bi, set: si)
         impact(.light)
     }
 
     // 키패드 값 적용 (§6-3-2) — duration 은 분 입력 → 초 저장 (§6-4).
-    // 유산소 5필드는 applyCardio 경유 — 입력 즉시 확정(done), 설계 2026-08-10 §1.
+    // 유산소 입력은 applyCardio를 경유한다. 저장 스와이프나 세션 종료에서 done이 확정된다.
     public enum KeypadField: String { case weight, reps, duration, distance, speed, incline, calories }
     public func applyKeypad(_ field: KeypadField, value: Double, setIdx: Int? = nil) {
         let bi = currentBlockIdx
@@ -984,39 +1212,48 @@ public final class GymAppModel: ObservableObject {
               !GymSessionLogic.isBlockLocked(session.blocks[bi]) else { return }
         let si = setIdx ?? currentSetIdx
         guard session.blocks[bi].sets.indices.contains(si) else { return }
+        touchSession()
         switch field {
-        case .weight:   session.blocks[bi].sets[si].weight = max(0, (value * 10).rounded() / 10)
+        case .weight:
+            // 맨몸 운동에는 중량 칸이 없다 — 들어가면 보이지 않는 볼륨·최고기록이 된다.
+            guard isWeightExercise(session.blocks[bi].exerciseId) else { return }
+            session.blocks[bi].sets[si].weight = max(0, (value * 10).rounded() / 10)
         case .reps:     session.blocks[bi].sets[si].reps = max(0, Int(value))
         case .duration, .distance, .speed, .incline, .calories:
             let cf = GymSessionLogic.GymCardioField(rawValue: field.rawValue)!
             session.blocks[bi].sets[si] = GymSessionLogic.applyCardio(session.blocks[bi].sets[si],
                                                                       field: cf, value: value)
+            // 저장한 값을 0 으로 지웠으면 저장도 푼다 — 0분짜리 완료 기록이 이력에 남았다.
+            if session.blocks[bi].sets[si].done, !GymSessionLogic.cardioEntered(session.blocks[bi].sets[si]) {
+                session.blocks[bi].sets[si].done = false
+            }
             impact(.light)
             return
         }
         captureAssistedSet(block: bi, set: si)
         session.blocks[bi].sets[si].preset = false
+        refreshPR(block: bi, set: si)
         impact(.light)
     }
 
     // MARK: - 세션 파생값 (요약·칼로리)
 
-    private func sessionParts() -> [String] {
+    private func parts(of s: GymSession) -> [String] {
         var seen: [String] = []
-        for b in session.blocks {
+        for b in s.blocks {
             let p = GymExercises.resolvePart(b.exerciseId, custom: custom)
             if !p.isEmpty && !seen.contains(p) { seen.append(p) }
         }
         return seen
     }
-    public func elapsedMinutes() -> Int {
+    public func elapsedMinutes(endTime: Int64? = nil) -> Int {
         guard let st = session.startTime, st > 0 else { return 0 }
-        let end = session.endTime ?? nowMillis()
+        let end = endTime ?? session.endTime ?? nowMillis()
         return max(0, Int((end - st) / 60000))
     }
     // 칼로리 = Σ(MET × 체중 × 시간(시) × 1.05), 종목별 시간 균등 배분 (spec §7-3).
     // 배분 로직은 GymSessionLogic.estimateCalories (유산소 실시간·done 세트 비례 — 2026-08-02 정확화).
-    public func estimatedCalories() -> Int {
+    public func estimatedCalories(endTime: Int64? = nil) -> Int {
         let bodyKg = weights.first?.kg ?? 70
         let entries = session.blocks.map { b -> GymSessionLogic.GymCalorieEntry in
             let def = GymExercises.def(b.exerciseId, custom: custom)
@@ -1031,10 +1268,11 @@ public final class GymAppModel: ObservableObject {
                          enteredKcal: kcals.isEmpty ? nil : kcals.reduce(0, +))
         }
         return GymSessionLogic.estimateCalories(entries: entries, bodyKg: bodyKg,
-                                                elapsedMin: elapsedMinutes())
+                                                elapsedMin: elapsedMinutes(endTime: endTime))
     }
 
-    private func nowMillis() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    var clock: () -> Date = { Date() }   // 테스트만 바꾼다
+    private func nowMillis() -> Int64 { Int64(clock().timeIntervalSince1970 * 1000) }
 
     #if canImport(UIKit)
     // 세트 완료 진동은 제너레이터를 재사용하고 스와이프 시작에 prepare() 로 예열한다.

@@ -35,10 +35,10 @@ public enum GymTrendChart {
                       width: barW, height: h)
     }
 
-    /// 선/점 — step = 320/(n-1), 0 도 baseline 을 따라간다.
+    /// 선/점 — 막대 가운데에 맞춘다. 0 도 baseline 을 따라간다.
     public static func point(index i: Int, count n: Int, value v: Double, maxValue: Double) -> CGPoint {
-        let step = n > 1 ? vbW / CGFloat(n - 1) : 0
+        let slot = vbW / CGFloat(max(1, n))
         let ratio = maxValue > 0 ? CGFloat(v / maxValue) : 0
-        return CGPoint(x: CGFloat(i) * step, y: padTop + (chartH - ratio * chartH))
+        return CGPoint(x: (CGFloat(i) + 0.5) * slot, y: padTop + (chartH - ratio * chartH))
     }
 }

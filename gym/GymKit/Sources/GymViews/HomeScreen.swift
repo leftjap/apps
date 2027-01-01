@@ -17,17 +17,19 @@ public struct HomeScreenView: View {
     var onStart: () -> Void
     var onStats: () -> Void
     var onAdmin: () -> Void
+    var onSyncFix: () -> Void     // 백업 배너 → 관리 프로필 탭 (로그인·상태)
     var onWeight: () -> Void      // 체중 카드 탭 → 관리 체중 탭 (§9)
     public init(model: GymAppModel, onStart: @escaping () -> Void = {},
                 onStats: @escaping () -> Void = {}, onAdmin: @escaping () -> Void = {},
-                onWeight: @escaping () -> Void = {}) {
+                onWeight: @escaping () -> Void = {}, onSyncFix: @escaping () -> Void = {}) {
+        self.onSyncFix = onSyncFix
         self.model = model; self.onStart = onStart; self.onStats = onStats; self.onAdmin = onAdmin
         self.onWeight = onWeight
     }
     // 데모/스냅샷 편의 init.
     public init(onStart: @escaping () -> Void = {}, onStats: @escaping () -> Void = {}) {
         self.model = GymAppModel(); self.onStart = onStart; self.onStats = onStats; self.onAdmin = {}
-        self.onWeight = {}
+        self.onWeight = {}; self.onSyncFix = {}
     }
 
     // 진행 중 세션 존재 → HomeC(이어하기), 아니면 HomeA(idle) — mocks home.html 이중 분기 (spec §5-5).
@@ -72,10 +74,7 @@ public struct HomeScreenView: View {
         .overlay {
             ZStack(alignment: .bottom) {
                 if let iso = detailISO {
-                    Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                        .contentShape(Rectangle())
-                        .onTapGesture { detailISO = nil }
-                        .transition(.opacity)
+                    SheetBackdrop(onTap: { detailISO = nil })
                     DayDetailSheet(iso: iso, entry: model.dayEntry(iso),
                                    onDelete: { detailISO = nil }, onCancel: { detailISO = nil })
                         .transition(.move(edge: .bottom))
@@ -87,9 +86,7 @@ public struct HomeScreenView: View {
         .overlay {
             ZStack(alignment: .bottom) {
                 if weightKeypad != nil {
-                    Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                        .contentShape(Rectangle()).onTapGesture { weightKeypad = nil }
-                        .transition(.opacity)
+                    SheetBackdrop(onTap: { weightKeypad = nil })
                     KeypadSheet(ctx: weightKeypad!,
                                 refValue: model.weights.first.map { Self.wf.string(from: NSNumber(value: $0.kg)) ?? "\($0.kg)" },
                                 bare: true, title: "오늘 체중", doneLabel: "저장",
@@ -97,7 +94,7 @@ public struct HomeScreenView: View {
                                 onQuick: { _ in }, onMode: { _ in },
                                 onDone: {
                                     defer { weightKeypad = nil }
-                                    guard let kp = weightKeypad, let v = Double(kp.buffer), v > 0 else { return }
+                                    guard let kp = weightKeypad, let v = kp.value, v > 0 else { return }
                                     model.saveWeight((v * 10).rounded() / 10)
                                 })
                         .transition(.move(edge: .bottom))
@@ -128,14 +125,15 @@ public struct HomeScreenView: View {
         let last = model.lastCompletedSession()
         let sessions = model.allWorkedSessions()
         let bal = GymHomeLogic.weeklyBalance(sessions: sessions, custom: model.custom, now: ref)
-        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref)
+        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref, metric: .duration)
 
         return VStack(spacing: 0) {
             header
-            if GymSyncHealth.isAtRisk(model.syncState, now: ref) { syncBanner }
+            let atRisk = GymSyncHealth.isAtRisk(model.syncState, now: ref)
+            if atRisk { syncBanner }
             weekCalendar(model.weekCells(around: ref), compact: compact)
             if last != nil { lastWorkoutRow(last, ref: ref) }   // empty 시 행 숨김 (home.js)
-            balance(bal, compact: compact)
+            balance(bal, compact: compact || atRisk)   // 배너 높이만큼 막대를 줄인다 — 안 그러면 머리글이 밀린다
             Spacer(minLength: 0)   // 남는 공간은 여기 한 곳 — 차트 위아래로 갈라지지 않게
             cardioCard(cw)
             weightCard(ref: ref)
@@ -163,12 +161,13 @@ public struct HomeScreenView: View {
         let ref = model.referenceToday
         let sessions = model.allWorkedSessions()
         let bal = GymHomeLogic.weeklyBalance(sessions: sessions, custom: model.custom, now: ref)
-        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref)
+        let cw = GymHomeLogic.cardioWeek(sessions: sessions, custom: model.custom, now: ref, metric: .duration)
         return VStack(spacing: 0) {
             header
-            if GymSyncHealth.isAtRisk(model.syncState, now: ref) { syncBanner }
+            let atRisk = GymSyncHealth.isAtRisk(model.syncState, now: ref)
+            if atRisk { syncBanner }
             weekCalendar(model.weekCells(around: ref), compact: compact)
-            balance(bal, compact: compact)
+            balance(bal, compact: compact || atRisk)   // 배너 높이만큼 막대를 줄인다 — 안 그러면 머리글이 밀린다
             Spacer(minLength: 0)   // homeA 와 동일 — 여백은 밸런스 아래 한 곳
             cardioCard(cw)
             weightCard(ref: ref)
@@ -182,7 +181,7 @@ public struct HomeScreenView: View {
         let session = model.session
         // 표시 블록·세트 줄은 순수 로직이 정한다 — 전 종목 완료 시 이름 공백·"SET 1/0" 으로 깨지던
         // 것과 세트 0개 종목을 '현재 운동중' 으로 표기하던 불일치 수정 (감사 #11·#12).
-        let sum = GymHomeLogic.resumeSummary(session: session)
+        let sum = GymHomeLogic.resumeSummary(session: session, selectedIdx: model.selectedBlockIdx)
         let exName = sum.blockIdx.map { model.exerciseName(session.blocks[$0].exerciseId) } ?? ""
         let totalVol = model.sessionDoneVolume
 
@@ -239,7 +238,7 @@ public struct HomeScreenView: View {
     // 백업 위험 배너 — 미로그인/오래된 백업/최근 실패 시 홈 상단 노출 (2026-07-14 데이터 소실 사고).
     // 탭하면 관리>프로필(로그인·상태)로 이동.
     var syncBanner: some View {
-        Button(action: onAdmin) {
+        Button(action: onSyncFix) {
             HStack(spacing: 9) {
                 Circle().fill(GY.crailBase).frame(width: 7, height: 7)
                 Text(GymSyncHealth.statusText(model.syncState, now: model.referenceToday))
@@ -247,12 +246,12 @@ public struct HomeScreenView: View {
                 Spacer(minLength: 8)
                 Text("해결").font(.sans(12.5, 600)).foregroundStyle(GY.crailDeep)
             }
-            .padding(.horizontal, 14).padding(.vertical, 11)
+            .padding(.horizontal, 14).padding(.vertical, 7)
             .background(GY.crailTint, in: RoundedRectangle(cornerRadius: GY.rMd))
             .overlay(RoundedRectangle(cornerRadius: GY.rMd).strokeBorder(GY.crailSoft, lineWidth: 1))
         }
         .buttonStyle(.plain).accessibilityIdentifier("home-sync-banner")
-        .padding(.horizontal, 24).padding(.top, 12)
+        .padding(.horizontal, 24).padding(.top, 4)
     }
 
     // §4 헤더 — padding 8px 24px 0.
@@ -441,26 +440,23 @@ public struct HomeScreenView: View {
             .accessibilityIdentifier("home-balance-delta")
     }
 
-    /// km 표기 — 세션 유산소 카드(`GymCardioMetric.format`)와 같은 소수 1자리로 맞춘다.
-    /// 두 화면이 같은 값을 다르게 쓰면 어느 쪽이 맞는지 알 수 없다.
-    static func km(_ v: Double) -> String { String(format: "%.1f", v) }
-
     // MARK: - §8 유산소 카드 (이번 변경의 핵심)
 
     // 채움 = 이번 주, 테두리 + 회색 숫자 = 지난주 같은 요일. 별도 설명 텍스트 없음 (§8·§13).
     // 원 크기는 30 고정 — 시간에 비례해 바꾸지 않는다. 아이콘도 넣지 않는다 (§13).
     func cardioCard(_ cw: GymHomeLogic.CardioWeek) -> some View {
         let labels = ["월", "화", "수", "목", "금", "토", "일"]
-        let chip = GymHomeLogic.cardioRenewChip(thisTotal: cw.thisTotalKm, prevTotal: cw.prevTotalKm)
+        let metric = GymCardioMetric.duration
+        let chip = GymHomeLogic.cardioRenewChip(thisTotal: cw.thisTotal, prevTotal: cw.prevTotal, metric: metric)
         return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text("유산소").font(.sans(13.5, 600)).foregroundStyle(GY.ink1)
                 Text("이번 주").font(.sans(11.5, 500)).foregroundStyle(GY.ink4).padding(.leading, 7)
                 Spacer(minLength: 7)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(Self.km(cw.thisTotalKm)).font(.mono(26, 700)).tracking(-0.78)
+                    Text(metric.format(cw.thisTotal)).font(.mono(26, 700)).tracking(-0.78)
                         .foregroundStyle(GY.ink1)
-                    Text("km").font(.sans(12, 500)).foregroundStyle(GY.ink4)
+                    Text(metric.unit).font(.sans(12, 500)).foregroundStyle(GY.ink4)
                     Rectangle().fill(GY.line).frame(width: 1, height: 12).padding(.horizontal, 7)
                     Text("\(cw.thisDays)").font(.mono(16, 700)).foregroundStyle(GY.ink2)
                     Text("일").font(.sans(12, 500)).foregroundStyle(GY.ink4)
@@ -470,13 +466,13 @@ public struct HomeScreenView: View {
             HStack(spacing: 0) {
                 ForEach(0..<7, id: \.self) { i in
                     if i > 0 { Spacer(minLength: 0) }
-                    CardioDayCircle(label: labels[i], text: GymHomeLogic.cardioCellText(cw.cellKm[i]),
-                                    ran: cw.cellKm[i] != nil && !cw.cellIsRef[i], isToday: i == cw.todayIndex)
+                    CardioDayCircle(label: labels[i], text: GymHomeLogic.cardioCellText(cw.cellValues[i], metric: metric),
+                                    ran: cw.cellValues[i] != nil && !cw.cellIsRef[i], isToday: i == cw.todayIndex)
                 }
             }
             .padding(.top, 9)
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("지난주 \(Self.km(cw.prevTotalKm))km · \(cw.prevDays)일")
+                Text("지난주 \(metric.format(cw.prevTotal))\(metric.unit) · \(cw.prevDays)일")
                     .font(.sans(11.5, 500)).foregroundStyle(GY.ink3)
                 Spacer(minLength: 8)
                 if let chip {

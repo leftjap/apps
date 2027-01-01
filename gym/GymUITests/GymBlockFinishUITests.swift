@@ -230,7 +230,7 @@ final class GymBlockFinishUITests: XCTestCase {
             XCTAssertTrue(add.waitForExistence(timeout: 5))
             add.tap()
         }
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         chip(app, "current", "바벨 컬").press(forDuration: 0.8)
         XCTAssertTrue(app.buttons["action-finish"].waitForExistence(timeout: 5))
         app.buttons["action-finish"].tap()
@@ -275,7 +275,7 @@ final class GymBlockFinishUITests: XCTestCase {
             if !add.isHittable { app.swipeUp() }
             add.tap()
         }
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         chip(app, "upcoming", "루마니안 데드리프트").tap()
         let current = chip(app, "current", "루마니안 데드리프트")
         XCTAssertTrue(current.waitForExistence(timeout: 5))
@@ -317,9 +317,9 @@ final class GymBlockFinishUITests: XCTestCase {
         shot(app, "90-out-of-order-finish")
     }
 
-    // 빈 세션 첫 종목 선택 시 시트가 닫히지 않아야 한다 (사용자 2026-07-23 — 2개 이상 담을 수 있어야).
-    // PWA 정본(session.js:3757 "다중 선택 유지") 정합 — 네이티브만 empty→active 화면 스왑으로 시트가 소멸했다.
-    func testFirstExercisePickKeepsSheetOpenForMultiSelect() {
+    // 첫 화면에서는 고르기만 하고, 버튼을 눌러야 시작한다 (2026-12-31). 여러 종목을 이어 고르는 것은
+    // 그대로다 (사용자 2026-07-23). 누른 순서가 레일 순서가 된다.
+    func testFirstScreenCollectsPicksThenStarts() {
         let app = XCUIApplication()
         app.launchArguments = ["--reset", "--empty-session"]
         app.launch()
@@ -329,14 +329,17 @@ final class GymBlockFinishUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 15), "빈 세션은 인라인 운동추가 시트로 시작해야 한다")
         first.tap()
 
-        // 첫 종목을 골라도 시트가 열려 있어 두 번째 종목을 이어서 담을 수 있어야 한다
+        // 첫 종목을 골라도 화면이 바뀌지 않아 두 번째 종목을 이어서 담을 수 있어야 한다
+        XCTAssertTrue(app.staticTexts["NEW SESSION"].exists, "고르는 동안에는 첫 화면에 머문다")
+        XCTAssertEqual(app.buttons["session-start-picked"].label, "1개로 시작")
         let second = app.buttons["addex-barbell_row"]
         XCTAssertTrue(second.waitForExistence(timeout: 5), "첫 선택 후에도 시트가 열려 있어야 한다 (다중 선택)")
         second.tap()
-        shot(app, "70-sheet-kept-after-first-pick")
+        XCTAssertEqual(app.buttons["session-start-picked"].label, "2개로 시작")
+        shot(app, "70-two-picked-before-start")
 
-        // 시트 닫기(백드롭 탭) → 레일에 두 종목 모두 확인
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        // 시작 → 레일에 두 종목 모두 확인
+        app.finishPickingExercises()
         XCTAssertTrue(chip(app, "current", "랫 풀다운").waitForExistence(timeout: 5),
                       "첫 종목이 현재 칩이어야 한다")
         XCTAssertTrue(chip(app, "upcoming", "바벨 로우").exists, "둘째 종목이 예정 칩으로 붙어야 한다")
@@ -374,8 +377,7 @@ final class GymBlockFinishUITests: XCTestCase {
         app.buttons["하체"].tap()
         XCTAssertTrue(app.buttons["addex-squat"].waitForExistence(timeout: 5))
         app.buttons["addex-squat"].tap()
-        // 시트는 배경(백드롭) 탭으로 닫는다 (SessionScreen: onTapGesture { addexOpen = false })
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         XCTAssertTrue(chip(app, "upcoming", "스쿼트").waitForExistence(timeout: 5),
                       "추가한 종목이 레일에 예정 칩으로 붙어야 한다")
         shot(app, "51-rail-after-add")

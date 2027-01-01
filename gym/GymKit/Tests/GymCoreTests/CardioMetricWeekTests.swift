@@ -233,8 +233,8 @@ import Testing
                                                     exerciseId: "treadmill",
                                                     metric: .distance, now: sunday)
         #expect(home.thisDays == card.dayCount, "홈 \(home.thisDays)일 vs 카드 \(card.dayCount)일")
-        #expect(String(format: "%.1f", home.thisTotalKm) == card.total,
-                "홈 \(home.thisTotalKm)km vs 카드 \(card.total)km")
+        #expect(String(format: "%.1f", home.thisTotal) == card.total,
+                "홈 \(home.thisTotal)km vs 카드 \(card.total)km")
     }
 }
 

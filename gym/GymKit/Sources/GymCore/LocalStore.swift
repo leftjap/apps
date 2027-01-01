@@ -11,6 +11,7 @@ public enum LocalStore {
     static let customExKey = "gym.customExercises.v1"
     static let settingsKey = "gym.settings.v1"
     static let syncStateKey = "gym.syncState.v1"      // 동기화 시도/성공/실패 (조용한 실패 차단)
+    static let pendingDeletesKey = "gym.pendingDeletes.v1"   // 서버에서 아직 못 지운 것
     static let lastAddexPartKey = "gym.lastAddexPart.v1"   // 운동 추가 시트 기본 부위 (마지막 선택 기억)
 
     // MARK: - generic JSON persist
@@ -46,6 +47,7 @@ public enum LocalStore {
         xs.append(p)
         savePRs(xs)
     }
+    public static func deletePR(id: String) { savePRs(loadPRs().filter { $0.id != id }) }
     public static func prsByExercise(_ exerciseId: String) -> [GymPR] {
         loadPRs().filter { $0.exerciseId == exerciseId }
     }
@@ -76,6 +78,22 @@ public enum LocalStore {
     // MARK: - 설정 (단일 레코드, 없으면 기본값)
     public static func loadSettings() -> GymUserSettings { load(GymUserSettings.self, settingsKey) ?? GymUserSettings() }
     public static func saveSettings(_ s: GymUserSettings) { save(s, settingsKey) }
+
+    // MARK: - 삭제 대기 (로컬에서 지웠지만 서버에서 아직 못 지운 id)
+    // 병합이 id 합집합이라, 이 목록이 없으면 오프라인 삭제·동기화 도중 삭제가 다음 동기화에 되살아난다.
+    public struct PendingDeletes: Codable, Equatable, Sendable {
+        public var sessions: [String] = []
+        public var prs: [String] = []
+        public init() {}
+    }
+    public static func loadPendingDeletes() -> PendingDeletes {
+        load(PendingDeletes.self, pendingDeletesKey) ?? PendingDeletes()
+    }
+    public static func updatePendingDeletes(_ mutate: (inout PendingDeletes) -> Void) {
+        var p = loadPendingDeletes()
+        mutate(&p)
+        save(p, pendingDeletesKey)
+    }
 
     // MARK: - 동기화 상태 (백업이 멈춘 걸 화면·진단으로 알 수 있게)
     public static func loadSyncState() -> GymSyncState { load(GymSyncState.self, syncStateKey) ?? GymSyncState() }

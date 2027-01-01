@@ -15,7 +15,7 @@ final class GymSetBarHeightUITests: XCTestCase {
         let pick = app.buttons["addex-\(exercise)"]
         XCTAssertTrue(pick.waitForExistence(timeout: 5))
         pick.tap()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         let title = app.staticTexts["session-exname"]
         expectation(for: NSPredicate(format: "label == %@", name), evaluatedWith: title)
         waitForExpectations(timeout: 5)

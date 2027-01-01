@@ -21,7 +21,7 @@ final class GymKeypadModeSwitchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["addex-\(exercise)"].waitForExistence(timeout: 5))
         app.buttons["addex-\(exercise)"].tap()
         Thread.sleep(forTimeInterval: 0.8)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()   // 오버레이 시트 닫기
+        app.finishPickingExercises()
         Thread.sleep(forTimeInterval: 1.0)
     }
 

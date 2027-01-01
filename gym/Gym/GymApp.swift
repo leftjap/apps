@@ -54,7 +54,11 @@ struct GymApp: App {
         // (gymshot ImageRenderer 는 ScrollView 오프셋을 못 잡아 정렬 검증 불가)
         if args.contains("--demo-session") { model.loadDemoSessionForVerification() }
         if args.contains("--demo-week") { model.loadWeekStripDemoForVerification() }
-        if args.contains("--demo-cardio") { model.loadCardioDemoForVerification() }
+        if args.contains("--demo-cardio") {
+            // `--cardio-timer <초>` — 입력 없이 타이머가 그만큼 돌고 있는 상태로 시작
+            let i = args.firstIndex(of: "--cardio-timer")
+            model.loadCardioDemoForVerification(timerSec: i.flatMap { args.count > $0 + 1 ? Double(args[$0 + 1]) : nil })
+        }
         if args.contains("--demo-assisted") { model.loadAssistedDemoForVerification() }
         if args.contains("--demo-weights") { model.loadWeightsDemoForVerification() }
         // 검증 훅(시뮬 전용) — 빈 세션에서 시작 (운동추가 시트 다중선택 검증)
@@ -81,8 +85,7 @@ struct GymApp: App {
                 // (콜드런치의 .task 만으로는, 로그인 직후 앱을 닫으면 백업이 영영 안 올라간다)
                 .onChange(of: scenePhase) { _, phase in
                     guard phase == .active else { return }
-                    // 날짜를 넘겨 돌아왔으면 "오늘" 을 다시 읽게 한다 (referenceToday 는 매번 현재 시각).
-                    model.objectWillChange.send()
+                    model.handleForeground()   // 날짜를 넘겨 돌아왔으면 오늘로 갱신·전날 세션 마감
                     Task { await model.syncOnForeground() }
                 }
         }

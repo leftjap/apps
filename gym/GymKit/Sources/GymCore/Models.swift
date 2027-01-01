@@ -19,11 +19,12 @@ public struct GymSet: Codable, Sendable, Identifiable, Hashable {
     public var calories: Double? // 유산소 — 콘솔 칼로리 kcal (세션 총계에 입력값 우선 병합, 설계 §3)
     public var weightMode: String? // "assistance" = 입력값은 보조 중량, 일반 외부 중량과 분리
     public var bodyWeightKg: Double? // 새 보조 세트 저장 당시 체중 기준. 과거에 없던 값은 추정해 채우지 않음.
+    public var timer: GymCardioTimer? // 유산소 — 진행 중에만 있는 타이머 상태 (CardioTimer.swift). 완료 기록에는 없다.
 
     public init(id: UUID = UUID(), weight: Double? = nil, reps: Int? = nil, done: Bool = false,
                 pr: Bool = false, preset: Bool = false, duration: Double? = nil, distance: Double? = nil,
                 speed: Double? = nil, incline: Double? = nil, calories: Double? = nil,
-                weightMode: String? = nil, bodyWeightKg: Double? = nil) {
+                weightMode: String? = nil, bodyWeightKg: Double? = nil, timer: GymCardioTimer? = nil) {
         self.id = id
         self.weight = weight
         self.reps = reps
@@ -37,6 +38,7 @@ public struct GymSet: Codable, Sendable, Identifiable, Hashable {
         self.calories = calories
         self.weightMode = weightMode
         self.bodyWeightKg = bodyWeightKg
+        self.timer = timer
     }
 
     // 구 데이터(pr·preset·duration·distance 키 없음) 관용 디코딩 — 온디바이스 진행 세션 파손 방지.
@@ -55,6 +57,7 @@ public struct GymSet: Codable, Sendable, Identifiable, Hashable {
         calories = try c.decodeIfPresent(Double.self, forKey: .calories)
         weightMode = try c.decodeIfPresent(String.self, forKey: .weightMode)
         bodyWeightKg = try c.decodeIfPresent(Double.self, forKey: .bodyWeightKg)
+        timer = try c.decodeIfPresent(GymCardioTimer.self, forKey: .timer)
     }
 
     // 세트 볼륨 = 중량 × 횟수 (nil 방어).
@@ -110,6 +113,9 @@ public struct GymSession: Codable, Sendable, Identifiable {
     public var totalCalories: Int
     public var durationMin: Int
     public var status: GymSessionStatus
+    // 마지막으로 세트를 만진 시각(ms) — 종료를 잊은 세션의 실제 끝과, 자정을 넘겨 아직 운동 중인지를 가른다.
+    // 이 기기의 진행 상태라 서버에는 올리지 않는다.
+    public var activityAt: Int64? = nil
 
     public init(id: String, date: String, startTime: Int64? = nil, endTime: Int64? = nil,
                 blocks: [GymBlock] = [], tags: [String] = [], totalVolume: Double = 0,
@@ -139,6 +145,8 @@ public struct GymPR: Codable, Sendable, Identifiable {
     public var e1rm: Double
     public var date: String
     public var sessionId: String?
+    // 로컬에서 낮춰 다시 계산한 기록 — 서버에 올라갈 때까지 "큰 쪽 우선" 병합에서 지지 않게 한다.
+    public var pending: Bool? = nil
     // gym_prs PK = exerciseId + '_' + type (pr.js buildPR / queries.upsertPR 정합).
     public var id: String { "\(exerciseId)_\(type.rawValue)" }
     public init(exerciseId: String, type: GymPRType = .e1rm, weight: Double, reps: Int,
@@ -153,9 +161,11 @@ public struct GymWeight: Codable, Sendable, Identifiable {
     public var date: String
     public var kg: Double
     public var height: Int?      // Optional → 구 데이터(height 키 없음) 자연 관용
+    // 아직 서버에 올리지 못한 입력 — 올라갈 때까지 서버의 옛 값에 덮이지 않는다.
+    public var pending: Bool? = nil
     public var id: String { date }
-    public init(date: String, kg: Double, height: Int? = nil) {
-        self.date = date; self.kg = kg; self.height = height
+    public init(date: String, kg: Double, height: Int? = nil, pending: Bool? = nil) {
+        self.date = date; self.kg = kg; self.height = height; self.pending = pending
     }
 }
 

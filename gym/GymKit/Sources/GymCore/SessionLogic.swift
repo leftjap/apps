@@ -129,6 +129,7 @@ public enum GymSessionLogic {
                 if cardioEntered(s) { s.done = true }
                 return s.done && !s.preset ? s : nil
             }
+            b.sets = withoutCardioTimers(b.sets)
         } else {
             b.sets = b.sets.filter(\.done)
         }
@@ -154,24 +155,14 @@ public enum GymSessionLogic {
     public static func applyCardio(_ set: GymSet, field: GymCardioField, value: Double) -> GymSet {
         var s = set
         switch field {
-        case .duration: s.duration = max(0, (value * 60).rounded())
+        case .duration:
+            s.duration = max(0, (value * 60).rounded())
+            s.timer?.filled = false   // 저장한 뒤 고친 값도 직접 입력이다
         case .distance: s.distance = max(0, (value * 10).rounded() / 10)
         case .speed:    s.speed = max(0, (value * 10).rounded() / 10)
         case .incline:  s.incline = max(0, (value * 10).rounded() / 10)
         case .calories: s.calories = max(0, value.rounded())
         }
-        s.preset = false
-        return s
-    }
-
-    /// 유산소 저장 (좌 스와이프, 사용자 2026-09-26) — 트레드밀은 거리 하나만 받는다.
-    /// 입력한 거리가 없으면 직전 기록 거리를 확정한다: 근력 스와이프가 미리 채운 무게·횟수를
-    /// 그대로 확정하는 것과 같은 규칙이다. 둘 다 없으면 저장할 값이 없으므로 nil.
-    public static func commitCardio(_ set: GymSet, refDistance: Double?) -> GymSet? {
-        guard let km = (set.distance ?? 0) > 0 ? set.distance : refDistance, km > 0 else { return nil }
-        var s = set
-        s.distance = km
-        s.done = true
         s.preset = false
         return s
     }
@@ -422,10 +413,11 @@ public enum GymSessionLogic {
     public static func finalize(_ session: GymSession, endTime: Int64) -> GymSession {
         var s = session
         s.blocks = s.blocks
-            .map { b -> GymBlock in var x = b; x.sets = x.sets.filter(\.done); return x }
+            .map { b -> GymBlock in var x = b; x.sets = withoutCardioTimers(x.sets.filter(\.done)); return x }
             .filter { !($0.type == "single" && $0.sets.isEmpty) }
         s.totalVolume = s.blocks.reduce(0.0) { $0 + $1.sets.reduce(0.0) { $0 + $1.externalVolume } }
         s.endTime = endTime
+        s.activityAt = nil
         let start = s.startTime ?? endTime
         s.durationMin = max(1, Int((Double(endTime - start) / 60_000).rounded()))
         // 귀속일 = 실제 운동 시각(startTime = 첫 종목 추가 순간, 없으면 endTime) 의 KST 날짜.
@@ -436,11 +428,18 @@ public enum GymSessionLogic {
         return s
     }
 
-    // 마지막 활동 시각 — 블록 finishedAt 최대, 없으면 startTime (§8 sweep — duration 과대계산 방지).
+    // 마지막 활동 시각 — 세트를 만진 시각·블록 완료·시작 중 가장 늦은 것 (§8 sweep — duration 과대계산 방지).
+    // 블록 완료만 보면, 종목 완료를 안 누른 세션은 끝이 시작과 같아져 1분 운동으로 남았다.
     public static func lastActivityMillis(_ session: GymSession) -> Int64 {
-        let finished = session.blocks.compactMap(\.finishedAt).max()
-        if let f = finished { return Int64(f) }
-        return session.startTime ?? 0
+        let finished = session.blocks.compactMap(\.finishedAt).max().map { Int64($0) }
+        return max(finished ?? 0, session.activityAt ?? 0, session.startTime ?? 0)
+    }
+
+    /// 지난 날짜 세션이 아직 진행 중인가 — 자정을 넘겨 운동하는 중이면 3시간 안에 만진 흔적이 있다.
+    public static func isStillWorkingOut(_ session: GymSession, now: Double) -> Bool {
+        guard !session.blocks.isEmpty else { return false }
+        return isCardioRunning(session, now: now)
+            || (0..<(3 * 3_600_000)).contains(now - Double(lastActivityMillis(session)))
     }
 
     // MARK: - 유산소 페이스 (spec §6-4) — "9:23/km". 시간·거리 둘 다 있어야 표시.

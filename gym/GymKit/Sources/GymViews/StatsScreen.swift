@@ -72,10 +72,7 @@ public struct StatsScreenView: View {
         .overlay {
             ZStack(alignment: .bottom) {
                 if let iso = detailISO {
-                    Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                        .contentShape(Rectangle())
-                        .onTapGesture { detailISO = nil }
-                        .transition(.opacity)
+                    SheetBackdrop(onTap: { detailISO = nil })
                     DayDetailSheet(iso: iso, entry: model.dayEntry(iso), step: detailStep,
                                    onDelete: { model.deleteSessions(on: iso); detailISO = nil },
                                    onCancel: { detailISO = nil })

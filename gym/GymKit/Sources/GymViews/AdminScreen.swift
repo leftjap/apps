@@ -12,6 +12,7 @@ public struct AdminScreenView: View {
     @State private var deleteTarget: GymExerciseDef? = nil   // 꾹누르기 삭제 확인
     @State private var dragIndex: Int? = nil                 // 그립 드래그 정렬
     @State private var dragOffset: CGFloat = 0
+    @GestureState private var dragActive = false             // 드래그가 취소돼도 저절로 꺼진다
     @State private var weightKeypad: KeypadContext? = nil    // 오늘 체중 입력 (§10-2)
     @State private var weightPRPop = false                   // 최저 신기록 팝
     @State private var profileKeypad: KeypadContext? = nil   // 프로필 필드 편집 (§10-3)
@@ -55,9 +56,7 @@ public struct AdminScreenView: View {
         .overlay {
             ZStack(alignment: .bottom) {
                 if let target = deleteTarget {
-                    Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                        .contentShape(Rectangle()).onTapGesture { deleteTarget = nil }
-                        .transition(.opacity)
+                    SheetBackdrop(onTap: { deleteTarget = nil })
                     GymActionSheet(title: target.name,
                                    items: [.init(id: "delete", label: "삭제", danger: true)],
                                    onSelect: { id in
@@ -74,9 +73,7 @@ public struct AdminScreenView: View {
         .overlay {
             ZStack(alignment: .bottom) {
                 if weightKeypad != nil {
-                    Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                        .contentShape(Rectangle()).onTapGesture { weightKeypad = nil }
-                        .transition(.opacity)
+                    SheetBackdrop(onTap: { weightKeypad = nil })
                     KeypadSheet(ctx: weightKeypad!,
                                 refValue: model.weights.first.map { Self.wf.string(from: NSNumber(value: $0.kg)) ?? "\($0.kg)" },
                                 bare: true, title: "오늘 체중", doneLabel: "저장",
@@ -92,10 +89,7 @@ public struct AdminScreenView: View {
         .overlay {
             ZStack(alignment: .bottom) {
                 if profileKeypad != nil {
-                    Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                        .contentShape(Rectangle())
-                        .onTapGesture { profileKeypad = nil; profileField = nil }
-                        .transition(.opacity)
+                    SheetBackdrop(onTap: { profileKeypad = nil; profileField = nil })
                     KeypadSheet(ctx: profileKeypad!,
                                 refValue: nil,
                                 bare: true, title: profileField.map { Self.profileFieldLabel($0) },
@@ -107,6 +101,10 @@ public struct AdminScreenView: View {
                 }
             }
             .animation(.easeOut(duration: 0.2), value: profileKeypad != nil)
+        }
+        // 시스템이 드래그를 취소하면 onEnded 가 오지 않는다 — 행이 뜬 채 남지 않게 되돌린다.
+        .onChange(of: dragActive) { _, on in
+            if !on { dragIndex = nil; dragOffset = 0 }
         }
         // 체중 최저 신기록 팝 (§10-2 — §6-11 과 동일 방식)
         .overlay(alignment: .top) {
@@ -120,7 +118,7 @@ public struct AdminScreenView: View {
 
     func saveWeightFromKeypad() {
         defer { weightKeypad = nil }
-        guard let kp = weightKeypad, let v = Double(kp.buffer), v > 0 else { return }
+        guard let kp = weightKeypad, let v = kp.value, v > 0 else { return }
         let isPR = model.saveWeight((v * 10).rounded() / 10)
         if isPR {
             weightPRPop = true
@@ -178,11 +176,7 @@ public struct AdminScreenView: View {
     var exPane: some View {
         let rows = model.exercisesForPart(activePart)
         return VStack(alignment: .leading, spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(GymExercises.partOrder, id: \.self) { p in partChip(p) }
-                }.padding(.horizontal, 20)
-            }.padding(.top, 14)
+            PartChipsRow(active: activePart) { activePart = $0 }.padding(.top, 6)
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, ex in
                     let shown = !model.isHidden(ex.id)
@@ -191,6 +185,7 @@ public struct AdminScreenView: View {
                         Image(systemName: "line.3.horizontal").font(.system(size: 14)).foregroundStyle(GY.ink4).frame(width: 24, height: 36)
                             .contentShape(Rectangle())
                             .gesture(DragGesture()
+                                .updating($dragActive) { _, on, _ in on = true }
                                 .onChanged { v in dragIndex = i; dragOffset = v.translation.height }
                                 .onEnded { v in
                                     let delta = Int((v.translation.height / Self.exRowH).rounded())
@@ -255,16 +250,6 @@ public struct AdminScreenView: View {
             }.padding(.horizontal, 16).padding(.top, 6)
         }
     }
-    func partChip(_ p: String) -> some View {
-        let on = activePart == p
-        return Button { activePart = p } label: {
-            Text(GymExercises.partName(p)).font(.sans(14, on ? 600 : 500)).foregroundStyle(on ? GY.ink1 : GY.ink3)
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .background(on ? GY.crailSoft : GY.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(on ? GY.crailBase : GY.line, lineWidth: 1))
-        }.buttonStyle(.plain)
-    }
-
     // MARK: - 체중 탭 (실 기록)
     static let md: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M월 d일"; f.locale = Locale(identifier: "ko_KR"); f.timeZone = TimeZone(identifier: "Asia/Seoul"); return f }()
     func mdLabel(_ dayStr: String) -> String {
@@ -667,6 +652,11 @@ public struct AdminScreenView: View {
             }
             .buttonStyle(.plain).accessibilityIdentifier("profile-auth")
             .padding(.horizontal, 26).padding(.top, 16)
+            if let err = model.loginError, !signedIn {
+                Text(err).font(.sans(12, 500)).foregroundStyle(GY.danger)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity).padding(.horizontal, 26).padding(.top, 10)
+            }
             // 푸터 (mock "GYM · EST 2026")
             Spacer(minLength: 40)
             Text("GYM · EST 2026").font(.mono(12, 500)).tracking(1.92).foregroundStyle(GY.ink4)

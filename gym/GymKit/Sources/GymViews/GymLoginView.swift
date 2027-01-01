@@ -3,8 +3,11 @@ import SwiftUI
 // 로그인 게이트 — 형제 앱(readingtime Screen01Login·PWA) 정합. 미로그인 시 홈 대신 이 화면.
 // 2026-07-14 사고 재발 방지: 로그인 없이 앱이 열려 데이터가 백업 안 된 채 로컬에만 쌓이던 결함.
 public struct GymLoginView: View {
+    var errorText: String?
     var onLogin: () -> Void
-    public init(onLogin: @escaping () -> Void = {}) { self.onLogin = onLogin }
+    public init(errorText: String? = nil, onLogin: @escaping () -> Void = {}) {
+        self.errorText = errorText; self.onLogin = onLogin
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,8 +22,10 @@ public struct GymLoginView: View {
                 .lineSpacing(6).padding(.top, 20)
             Spacer()
             googleButton
-            Text("허용된 계정만 로그인할 수 있어요.")
-                .font(.sans(11.5, 500)).foregroundStyle(GY.ink4)
+            Text(errorText ?? "허용된 계정만 로그인할 수 있어요.")
+                .font(.sans(11.5, 500)).foregroundStyle(errorText == nil ? GY.ink4 : GY.danger)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("login-note")
                 .frame(maxWidth: .infinity).padding(.top, 14)
         }
         .padding(.init(top: 0, leading: 32, bottom: 40, trailing: 32))

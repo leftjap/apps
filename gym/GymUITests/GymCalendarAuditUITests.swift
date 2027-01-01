@@ -106,7 +106,7 @@ final class GymCalendarAuditUITests: XCTestCase {
         app.buttons["유산소"].tap()
         XCTAssertTrue(app.buttons["addex-treadmill"].waitForExistence(timeout: 5), "유산소에 트레드밀이 있어야")
         app.buttons["addex-treadmill"].tap()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()   // 시트 닫기
+        app.finishPickingExercises()
 
         chip(app, "트레드밀").tap()
         XCTAssertEqual(app.staticTexts["session-exname"].label, "트레드밀")
@@ -189,12 +189,12 @@ final class GymCalendarAuditUITests: XCTestCase {
         app.buttons["유산소"].tap()
         XCTAssertTrue(app.buttons["addex-treadmill"].waitForExistence(timeout: 5))
         app.buttons["addex-treadmill"].tap()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         XCTAssertTrue(app.otherElements["cardio-card"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["lift-card-title"].waitForExistence(timeout: 5),
                       "트레드밀 화면에 2주 카드가 없다")
 
-        // 히어로(거리) 탭 → 키패드 5 → 확인
+        // 히어로(시간) 탭 → 키패드 5 → 확인
         var hero = (label: "(none)", frame: CGRect.zero)
         for e in app.staticTexts.allElementsBoundByIndex where e.identifier == "cardio-card" {
             if e.frame.height > hero.frame.height { hero = (e.label, e.frame) }
@@ -218,7 +218,7 @@ final class GymCalendarAuditUITests: XCTestCase {
         waitForExpectations(timeout: 8)
         XCTAssertEqual(app.descendants(matching: .any)["lift-card-title"].label,
                        "최근 2주, 지난주 0일, 이번 주 1일")
-        XCTAssertEqual(app.descendants(matching: .any)["cardio-week-title"].label, "이번 주 5.0km, 1일")
+        XCTAssertEqual(app.descendants(matching: .any)["cardio-week-title"].label, "이번 주 5분, 1일")
 
         // 같은 날 근력 종목을 추가하면 그 카드는 비어 있어야 한다 — 유산소가 새면 안 된다.
         app.buttons["rail-add"].tap()
@@ -226,7 +226,7 @@ final class GymCalendarAuditUITests: XCTestCase {
         app.buttons["등"].tap()
         XCTAssertTrue(app.buttons["addex-lat_pulldown"].waitForExistence(timeout: 5))
         app.buttons["addex-lat_pulldown"].tap()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         chip(app, "랫 풀다운").tap()
         XCTAssertEqual(app.staticTexts["session-exname"].label, "랫 풀다운")
         expectEmpty(app, "랫 풀다운")
@@ -385,7 +385,7 @@ final class GymCalendarAuditUITests: XCTestCase {
         app.buttons["등"].tap()
         XCTAssertTrue(app.buttons["addex-lat_pulldown"].waitForExistence(timeout: 5))
         app.buttons["addex-lat_pulldown"].tap()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         chip(app, "랫 풀다운").tap()
         XCTAssertEqual(app.staticTexts["session-exname"].label, "랫 풀다운")
         XCTAssertTrue(app.descendants(matching: .any)["lift-card-title"].waitForExistence(timeout: 5))

@@ -12,10 +12,15 @@ struct KeypadContext: Equatable {
     var unitOverride: String? = nil   // 프로필 등 field 매핑 밖 단위 ("cm"·"")
     var digitLimit: Int = 6           // 버퍼 최대 자릿수 (생년월일 8)
     var asDate: Bool = false          // YYYYMMDD 버퍼 → "YYYY.MM.DD" 점진 표시
+    var fromTimer: Bool = false       // 유산소 타이머 값으로 채움 — 고치지 않고 닫으면 입력이 아니다
 
     var weightLabel: String = "무게"
+    var edited: Bool = false          // 키를 한 번이라도 눌렀다
 
-    // 모드 세그 페어 — weight↔reps. 유산소 필드는 세그 없음: 트레드밀은 거리만 받는다 (사용자 2026-09-26).
+    /// 완료를 눌렀을 때 들어갈 값 — 다 지우면 화면에 보이는 대로 0 이다. 손대지 않은 빈 칸은 입력이 아니다.
+    var value: Double? { buffer.isEmpty ? (edited ? 0 : nil) : Double(buffer) }
+
+    // 모드 세그 페어 — weight↔reps. 유산소 필드는 세그 없이 시간만 받는다.
     var pair: [(GymAppModel.KeypadField, String)] {
         switch field {
         case .weight, .reps: return [(.weight, weightLabel), (.reps, "횟수")]
@@ -141,9 +146,7 @@ struct KeypadSheet: View {
         }
         .padding(.top, 12).padding(.horizontal, 20).padding(.bottom, 24)
         .background {   // 시트 그림자는 배경 셰이프에만 (compositing — 내부 키 그림자 오염 방지)
-            UnevenRoundedRectangle(cornerRadii: .init(topLeading: GY.rXl, topTrailing: GY.rXl))
-                .fill(GY.card)
-                .shadow(color: Color(hex: 0x14120E).opacity(0.4), radius: 25, y: -10)
+            SheetSurface()
         }
     }
 
@@ -160,6 +163,7 @@ struct KeypadSheet: View {
 // 키패드 버퍼 편집 규칙 — 숫자 append(fresh 면 교체), '.' 1개 제한, del 한 자리 삭제.
 enum KeypadBuffer {
     static func apply(_ key: String, to ctx: inout KeypadContext) {
+        ctx.edited = true
         switch key {
         case "del":
             ctx.fresh = false

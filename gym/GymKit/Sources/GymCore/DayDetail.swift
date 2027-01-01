@@ -31,7 +31,7 @@ public enum GymDayDetailLogic {
     public static func loc(_ v: Double) -> String { nf.string(from: NSNumber(value: v.rounded())) ?? "\(Int(v))" }
 
     // 세션 → 상세 entry. done 0 종목 제외, cardio 는 시간·거리 표기 (stats.js formatExEntrySpec).
-    public static func entry(for storedSession: GymSession, custom: [GymCustomExercise]) -> GymDayEntry {
+    public static func entry(for storedSession: GymSession, custom: [GymCustomExercise], now: Int64? = nil) -> GymDayEntry {
         let session = GymAssistedLoad.projected(storedSession, custom: custom)
         var ex: [GymDayEntryEx] = []
         var prCount = 0
@@ -64,7 +64,13 @@ public enum GymDayDetailLogic {
                                     setCount: doneSets.count, vol: total, durSec: 0, distKm: 0))
         }
         let tag = session.tags.map { GymExercises.partName($0) }.joined(separator: " · ")
-        return GymDayEntry(tag: tag, vol: session.totalVolume, min: session.durationMin,
+        // 진행 중 세션은 합계가 아직 저장되지 않았다 — 지금까지의 값으로 채운다.
+        let live = session.status == .active
+        let vol = live ? session.blocks.reduce(0.0) { $0 + $1.sets.filter(\.done).reduce(0.0) { $0 + $1.externalVolume } }
+                       : session.totalVolume
+        let min = live ? now.flatMap { n in session.startTime.map { max(1, Int((Double(n - $0) / 60_000).rounded())) } } ?? 0
+                       : session.durationMin
+        return GymDayEntry(tag: tag, vol: vol, min: min,
                            pr: prCount, ex: ex, sessionId: session.id)
     }
 

@@ -7,8 +7,7 @@ import Foundation
 //   여기 = **종목 하나**(트레드밀 등), 3지표        → 세션 화면 유산소 카드
 // 같은 주 경계(월~일 KST)를 쓰지만 집계 범위가 달라 수치가 서로 다를 수 있다 — 의도된 것이다(§5).
 
-/// 유산소 세 지표. 트레드밀 카드는 **거리만 입력**한다 (사용자 2026-09-26 — 시간·칼로리 입력과
-/// 지표 로테이션 폐지). 시간·칼로리는 옛 기록 표기와 주간 집계를 위해 타입에 남는다.
+/// 유산소 세 지표. 세션 카드는 시간을 입력하며, 거리·칼로리는 기존 기록에 남는다.
 public enum GymCardioMetric: String, CaseIterable, Sendable {
     case distance, duration, calories
 
@@ -33,6 +32,9 @@ public enum GymCardioMetric: String, CaseIterable, Sendable {
     public func format(_ v: Double) -> String {
         self == .distance ? String(format: "%.1f", (v * 10).rounded() / 10) : String(Int(v.rounded()))
     }
+    /// 저장 단위 그대로의 값 (시간은 초) — 더할 때는 이것을 쓴다.
+    func raw(in s: GymSet) -> Double? { self == .duration ? s.duration : value(in: s) }
+    func fromRaw(_ v: Double) -> Double { self == .duration ? (v / 60).rounded() : v }
     /// 세트에서 이 지표의 화면 단위 값 (시간은 초 → 분).
     public func value(in s: GymSet) -> Double? {
         switch self {
@@ -86,19 +88,20 @@ extension GymSessionLogic {
                     // (실기기 2026-08-19: 홈 6일 vs 카드 4일).
                     if out[s.date] == nil { out[s.date] = [:] }
                     for m in GymCardioMetric.allCases {
-                        guard let v = m.value(in: set) else { continue }
+                        guard let v = m.raw(in: set) else { continue }
                         out[s.date, default: [:]][m, default: 0] += v
                     }
                 }
             }
         }
-        return out
+        // 분은 그날 합계에서 한 번만 반올림한다 — 세트마다 하면 홈과 1분씩 어긋났다.
+        return out.mapValues { $0.reduce(into: [:]) { $0[$1.key] = $1.key.fromRaw($1.value) } }
     }
 
     /// 진행 중 세트들(오늘) 의 지표 합 — 하나도 없으면 nil.
     static func cardioTodayValue(_ sets: [GymSet], _ m: GymCardioMetric) -> Double? {
-        let vs = sets.compactMap { m.value(in: $0) }
-        return vs.isEmpty ? nil : vs.reduce(0, +)
+        let vs = sets.compactMap { m.raw(in: $0) }
+        return vs.isEmpty ? nil : m.fromRaw(vs.reduce(0, +))
     }
 
     /// 카드 주간 모듈. `todaySets` 는 진행 중 블록의 세트들(오늘 값의 출처),

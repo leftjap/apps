@@ -47,7 +47,11 @@ public enum GymSyncLogic {
         var out = history
         let alreadyInHistory = history.contains { $0.id == current.id }
         if current.status == .active, !current.blocks.isEmpty, !alreadyInHistory {
-            out.append(current)
+            var live = current   // 타이머는 이 기기의 진행 상태다 — 서버에 올리지 않는다
+            for i in live.blocks.indices {
+                live.blocks[i].sets = GymSessionLogic.withoutCardioTimers(live.blocks[i].sets)
+            }
+            out.append(live)
         }
         var seen = Set<String>()
         return out.filter { seen.insert($0.id).inserted }
@@ -79,19 +83,19 @@ public enum GymSyncLogic {
         return byId.values.sorted { ($0.startTime ?? 0) > ($1.startTime ?? 0) }
     }
 
-    // PR 리스트 병합 — id(exerciseId_type) union + e1rm 큰 쪽.
+    // PR 리스트 병합 — id(exerciseId_type) union + e1rm 큰 쪽. 로컬에서 다시 계산해 아직 못 올린 것은 로컬.
     public static func mergePRs(local: [GymPR], server: [GymPR]) -> [GymPR] {
         var byId: [String: GymPR] = Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0) })
-        for p in server {
+        for p in server where byId[p.id]?.pending != true {
             byId[p.id] = resolvePR(local: byId[p.id], server: p)
         }
         return Array(byId.values)
     }
 
-    // 체중 병합 — date PK, 서버 우선 bulkPut 정합 (로컬 전용 date 는 보존).
+    // 체중 병합 — date PK, 서버 우선 bulkPut 정합 (로컬 전용 date 는 보존). 아직 못 올린 입력은 로컬.
     public static func mergeWeights(local: [GymWeight], server: [GymWeight]) -> [GymWeight] {
         var byDate: [String: GymWeight] = Dictionary(uniqueKeysWithValues: local.map { ($0.date, $0) })
-        for w in server { byDate[w.date] = w }
+        for w in server where byDate[w.date]?.pending != true { byDate[w.date] = w }
         return byDate.values.sorted { $0.date > $1.date }
     }
 

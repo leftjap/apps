@@ -27,7 +27,7 @@ struct SessionCardioWeek: View {
 
     private var header: some View {
         // 지난주 = 이 종목의 지난주 합계. 홈은 유산소 전 종목 합산이라 숫자가 다를 수 있다 (의도된 것).
-        let chip = GymHomeLogic.cardioRenewChip(thisTotal: week.totalValue, prevTotal: week.prevTotalValue)
+        let chip = GymHomeLogic.cardioRenewChip(thisTotal: week.totalValue, prevTotal: week.prevTotalValue, metric: .duration)
         let numAnim: Animation? = reduceMotion ? nil : .linear(duration: 0.2)
         return HStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -84,7 +84,7 @@ struct SessionCardioWeek: View {
             let date = day(i)
             circle
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(date.label), \(Self.stateLabel(d, isFuture: i > todayIndex))")
+                .accessibilityLabel("\(date.label), \(Self.stateLabel(d, isFuture: i > todayIndex, unit: week.unit))")
                 .accessibilityIdentifier("cardio-week-day-\(date.iso)")
         }
     }
@@ -101,16 +101,16 @@ struct SessionCardioWeek: View {
     }
 
     /// 칸 상태 문구 (§4-5). 숫자 "—" 는 뛰었지만 거리를 안 적은 날이다.
-    static func stateLabel(_ d: GymSessionLogic.CardioDay, isFuture: Bool) -> String {
-        let km = d.text.flatMap { $0 == "—" ? nil : "\($0)km" }
+    static func stateLabel(_ d: GymSessionLogic.CardioDay, isFuture: Bool, unit: String) -> String {
+        let value = d.text.flatMap { $0 == "—" ? nil : "\($0)\(unit)" }
         switch d.style {
         case .filled:
-            return km ?? "거리 없음"
+            return value ?? "값 없음"
         case .todayRef:
-            return km.map { "직전 기록 \($0)" } ?? "기록 없음"
+            return value.map { "직전 기록 \($0)" } ?? "기록 없음"
         case .ring, .ringFaint:
             guard isFuture, d.text != nil else { return "기록 없음" }
-            return km.map { "지난주 \($0)" } ?? "지난주 거리 없음"
+            return value.map { "지난주 \($0)" } ?? "지난주 값 없음"
         }
     }
 }

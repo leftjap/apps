@@ -3,10 +3,9 @@ import GymCore
 
 // 유산소 카드 — 확정 시안 7a / 작업지시서 2026-08-18 (`specs/2026-08-18-cardio-input-design.md`).
 //
-// **거리 하나만 입력하고 좌 스와이프로 저장한다** (사용자 2026-09-26). 시간·칼로리 입력과 지표
-// 로테이션은 없앴다. 좌 스와이프 = 저장, 우 스와이프 = 되돌리기 — 근력 히어로와 같은 판정
-// (GymSwipeMath, ±60pt). 입력 없이 밀면 직전 기록 거리가 저장된다(근력이 미리 채운 값을 확정하는
-// 것과 같은 규칙). 밀지 않고 종료해도 입력한 거리는 cardioEntered 술어 + 종료/마감이 보존한다.
+// 운동 시간(분)만 입력한다. 왼쪽 스와이프는 저장, 오른쪽은 되돌리기다.
+// 카드가 나오면 타이머가 저절로 돈다 (시안 A, 2026-12-30). 1분이 지나면 큰 숫자가 타이머를 따라가고
+// 입력 없이 밀면 그 시간이 저장된다. 1분 전에는 직전 기록의 시간이 저장된다. 직접 넣은 값이 늘 우선이다.
 //
 // 집계는 **이 종목만** (트레드밀 카드는 트레드밀 기록만). 홈 유산소 행(전 종목 합산)과 수치가
 // 달라지는 것은 의도된 것이다 (§5).
@@ -20,11 +19,12 @@ struct CardioPanel: View {
     var onCommit: (() -> Bool)? = nil     // 좌 스와이프 저장 — false 면 저장할 값이 없다
     var onRevert: (() -> Void)? = nil     // 우 스와이프 되돌리기
 
-    private let metric = GymCardioMetric.distance
+    private let metric = GymCardioMetric.duration
     @State private var dragX: CGFloat = 0
     @State private var dragging = false
     @GestureState private var gestureActive = false
     @State private var flash = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var prevRun: GymSessionLogic.GymCardioRun? {
         GymSessionLogic.recentCardioRuns(history: history, exerciseId: exerciseId, limit: 1).last
@@ -57,7 +57,7 @@ struct CardioPanel: View {
         }
     }
 
-    // MARK: - 제스처 영역 — 좌우 여백 탭 = ±0.1km, 숫자 탭 = 키패드, 수평 드래그 = 저장/되돌리기
+    // MARK: - 제스처 영역 — 좌우 여백 탭 = ±1분, 숫자 탭 = 키패드, 수평 드래그 = 저장/되돌리기
 
     private func gestureArea(_ L: GymCardioLayout) -> some View {
         let revealP = GymSwipeMath.revealProgress(Double(dragX))
@@ -69,7 +69,11 @@ struct CardioPanel: View {
             }
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                heroCell(W: L.contentWidth).offset(x: dragX)
+                // 초마다 다시 읽는다. 박자를 시작 시각에 맞춰 1초가 찬 순간에 바뀐다.
+                TimelineView(.periodic(from: timerAnchor, by: 1)) { ctx in
+                    heroCell(W: L.contentWidth, now: ctx.date)
+                }
+                .offset(x: dragX)
                 Spacer(minLength: 0)
             }
         }
@@ -125,19 +129,18 @@ struct CardioPanel: View {
             .accessibilityIdentifier(dir > 0 ? "cardio-inc" : "cardio-dec")
     }
 
-    // 증감 — 현재값(없으면 직전 러닝) ± 0.1, 하한 0. 쓰기는 호출부가 applyCardio 로 넘긴다 (§5-1).
+    // 증감 — 화면에 보이는 값(입력 · 타이머 · 직전 러닝) ± 1분, 하한 0. 쓰기는 호출부가 applyCardio 로 넘긴다 (§5-1).
     private func step(_ dir: Int) {
         guard !locked else { return }
-        let base = currentValue ?? refValue ?? 0
-        onSetValue?(metric.stepped(from: base, dir: dir))
+        onSetValue?(metric.stepped(from: minutes(reading(at: Date())), dir: dir))
         flash = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { flash = false }
     }
 
     // MARK: - 히어로
 
-    private func heroCell(W: CGFloat) -> some View {
-        let d = display
+    private func heroCell(W: CGFloat, now: Date) -> some View {
+        let d = display(at: now)
         let size = heroFontSize(d.text, unit: metric.unit, W: W)
         return VStack(spacing: 0) {
             // 저장되면 라벨이 pine + 체크 — 레일 완료 칩과 같은 글리프 (2026-09-28 §6-2). 문구는 그대로.
@@ -146,7 +149,7 @@ struct CardioPanel: View {
                     CheckGlyph().stroke(GY.pine, style: CheckGlyph.stroke(11)).frame(width: 11, height: 11)
                 }
                 Text(Self.heroLabel(metric, source: d.source)).font(.sans(12, 600)).tracking(1.2)
-                    .foregroundStyle(d.source == .saved ? GY.pine : Color(oklch: 0.70, 0.006, 60))
+                    .foregroundStyle(Self.labelColor(d.source))
                     .lineLimit(1)
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -155,13 +158,19 @@ struct CardioPanel: View {
                     .accessibilityIdentifier("cardio-hero-\(metric.rawValue)")
                 Text(metric.unit).font(.sans(15, 500)).foregroundStyle(Color(oklch: 0.74, 0.006, 60))
             }
-            // 직전 대비 칩 — 숫자 행 아래 14pt 에 겹쳐 둔다. VStack 에 넣으면 저장 순간 칩 높이만큼
-            // 히어로 전체가 위로 튄다 (§6-3). 레이아웃 높이는 바뀌지 않는다.
+            .padding(.top, 12)
+            .opacity(flash ? 0.45 : 1)
+            .contentShape(Rectangle())
+            .onTapGesture { if !locked { onKeypad?() } }
+            // 타이머와 직전 대비 칩은 숫자 행 아래 같은 자리를 번갈아 쓴다. VStack 에 넣으면 저장 순간
+            // 높이가 바뀌어 히어로 전체가 튄다 (§6-3). 겹쳐 두므로 레이아웃 높이는 바뀌지 않는다.
             // alignmentGuide 는 `if` 블록 바깥에 건다 — 안쪽 뷰에 걸면 SwiftUI 가 무시하고 하단 정렬로
             // 둔다 (2026-09-29 실측, lessons/swiftui-alignment-guide-in-conditional.md).
             .overlay(alignment: .bottom) {
-                Group {
-                    if let chip = renewChip {
+                ZStack {
+                    if let sec = timerSeconds(at: now) {
+                        timerRow(sec).transition(.opacity)
+                    } else if let chip = renewChip(d) {
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             if let v = chip.value { Text(v).font(.mono(11.5, 700)) }
                             Text(chip.label).font(.sans(10.5, 600))
@@ -169,17 +178,37 @@ struct CardioPanel: View {
                         .foregroundStyle(GY.pine)
                         .padding(.horizontal, 9).padding(.vertical, 3)
                         .background(GY.ghostTint, in: Capsule())
+                        .transition(.opacity)
                     }
                 }
-                .alignmentGuide(.bottom) { $0[.top] - 14 }
+                .frame(height: 28)
+                .animation(reduceMotion || GymSnapshot.isActive ? nil : .easeOut(duration: 0.18),
+                           value: d.source == .saved)
+                .alignmentGuide(.bottom) { $0[.top] - 10 }
                 .allowsHitTesting(false)
             }
-            .padding(.top, 12)
-            .opacity(flash ? 0.45 : 1)
-            .contentShape(Rectangle())
-            .onTapGesture { if !locked { onKeypad?() } }
         }
         .frame(width: W)
+    }
+
+    // 맨 위 전체 운동 시간(18pt 잉크 · crail 점)과 색·크기로 구별한다. 유산소 색은 teal/pine.
+    // 글꼴이 고정폭 숫자라 초가 바뀌어도 폭이 흔들리지 않는다.
+    private func timerRow(_ sec: Int) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(GY.teal).frame(width: 7, height: 7)
+            Text(GymSessionLogic.clockText(seconds: sec)).font(.mono(22, 500)).foregroundStyle(GY.pine)
+        }
+        .lineLimit(1).fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("유산소 타이머")
+        .accessibilityValue(Self.spokenTime(sec))
+        .accessibilityAddTraits([.isStaticText, .updatesFrequently])
+    }
+
+    static func spokenTime(_ sec: Int) -> String {
+        let h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60
+        return [h > 0 ? "\(h)시간" : nil, h > 0 || m > 0 ? "\(m)분" : nil, "\(s)초"]
+            .compactMap { $0 }.joined(separator: " ")
     }
 
     /// 값+단위가 넘치면 단계 축소 100 → 88 → 76 (§6-1). 줄바꿈·생략 없음.
@@ -194,32 +223,56 @@ struct CardioPanel: View {
 
     // MARK: - 표시값
 
-    private var currentValue: Double? { self.set.flatMap { metric.value(in: $0) } }
-    /// 직전 러닝 거리. 0 은 "안 적은 것" 으로 보고 고스트를 내밀지 않는다.
-    private var refValue: Double? {
-        guard let v = prevRun?.distanceKm, v > 0 else { return nil }
-        return v
-    }
-    /// 히어로 숫자의 출처 — 라벨이 이걸 밝혀 고스트를 이번 기록으로 오인하는 것을 막는다.
-    enum HeroSource { case saved, entered, ghost, empty }
+    typealias HeroSource = GymSessionLogic.CardioReading.Source
 
-    /// 저장됨·입력값(잉크) > 직전 러닝 고스트(ink4) > "0" 고스트.
-    private var display: (text: String, color: Color, source: HeroSource) {
-        if let v = currentValue {
-            return (metric.format(v), locked ? GY.ink4 : GY.ink1, set?.done == true ? .saved : .entered)
+    /// 숫자의 값과 출처 — 저장·키패드와 같은 규칙을 읽어 화면과 저장값이 갈리지 않는다.
+    /// 출처는 라벨이 밝혀 고스트를 이번 기록으로 오인하는 것을 막는다.
+    /// 시간 없는 과거 거리 기록은 0분 프리필로 쓰지 않는다.
+    private func reading(at now: Date) -> GymSessionLogic.CardioReading {
+        GymSessionLogic.cardioReading(self.set, refDurationSec: prevRun?.durationSec,
+                                      now: now.timeIntervalSince1970 * 1000)
+    }
+    private func minutes(_ r: GymSessionLogic.CardioReading) -> Double { (r.seconds / 60).rounded() }
+
+    /// 저장됨·입력값(ink1) > 타이머(ink3 — 재는 중이지만 뛰면서 읽힌다) > 직전 기록·"0"(ink4).
+    private func display(at now: Date) -> (text: String, color: Color, source: HeroSource, value: Double) {
+        let r = reading(at: now), v = minutes(r)
+        let color: Color = switch r.source {
+        case .saved, .entered: locked ? GY.ink4 : GY.ink1
+        case .timer: GY.ink3
+        case .previous, .empty: GY.ink4
         }
-        if let r = refValue { return (metric.format(r), GY.ink4, .ghost) }
-        return (metric.format(0), GY.ink4, .empty)
+        return (metric.format(v), color, r.source, v)
     }
 
-    /// 저장한 거리 − 직전 러닝 거리 (2026-09-28 §6-3). 늘었으면 "+0.2km 갱신", 같으면 "직전과 동률",
+    /// 돌고 있는 타이머의 초. 저장했거나 완료한 카드에는 없다.
+    private func timerSeconds(at now: Date) -> Int? {
+        guard !locked, let s = self.set, !s.done, let t = s.timer else { return nil }
+        return t.elapsedSec(now: now.timeIntervalSince1970 * 1000)
+    }
+    /// 0초였을 시각 — 이 박자로 초가 바뀐다.
+    private var timerAnchor: Date {
+        guard let t = self.set?.timer, let st = t.startedAt else { return Date(timeIntervalSince1970: 0) }
+        return Date(timeIntervalSince1970: (st - t.bankedMs) / 1000)
+    }
+
+    /// 저장 시간 − 직전 기록 시간. 늘었으면 "+2분 갱신", 같으면 "직전과 동률",
     /// 줄었으면 칩 없음. 저장 전이거나 직전 기록이 없으면 칩 없음.
-    private var renewChip: (value: String?, label: String)? {
-        guard display.source == .saved, let saved = currentValue, let ref = refValue else { return nil }
-        let delta = ((saved - ref) * 10).rounded() / 10
-        if delta > 0 { return ("+\(String(format: "%.1f", delta))km", "갱신") }
+    private func renewChip(_ d: (text: String, color: Color, source: HeroSource, value: Double))
+        -> (value: String?, label: String)? {
+        guard d.source == .saved, let ref = prevRun?.durationSec, ref > 0 else { return nil }
+        let delta = d.value - (ref / 60).rounded()
+        if delta > 0 { return ("+\(metric.format(delta))\(metric.unit)", "갱신") }
         if delta == 0 { return (nil, "직전과 동률") }
         return nil
+    }
+
+    private static func labelColor(_ source: HeroSource) -> Color {
+        switch source {
+        case .saved: GY.pine
+        case .timer: GY.ink3
+        case .entered, .previous, .empty: Color(oklch: 0.70, 0.006, 60)
+        }
     }
 
     /// 고스트 숫자는 회색이라는 것만으로는 이번 기록과 구별되지 않는다 — 값을 넣지 않고 넘어가
@@ -228,7 +281,8 @@ struct CardioPanel: View {
         switch source {
         case .saved:   "\(m.label) · 저장됨"
         case .entered: m.label
-        case .ghost:   "\(m.label) · 직전 기록"
+        case .timer:   "\(m.label) · 타이머"
+        case .previous: "\(m.label) · 직전 기록"
         case .empty:   "\(m.label) · 미입력"
         }
     }

@@ -42,9 +42,9 @@ import Testing
         #expect(abs(g.height - 4.0) < 1e-9)        // max(4, ratio×chartH)
     }
 
-    @Test func linePointsSpanFullViewBoxWidth() {
-        #expect(abs(GymTrendChart.point(index: 0, count: 8, value: 0, maxValue: 100).x - 0) < 1e-9)
-        #expect(abs(GymTrendChart.point(index: 7, count: 8, value: 0, maxValue: 100).x - 320) < 1e-9)
+    @Test func linePointsSitOnBarCenters() {
+        #expect(abs(GymTrendChart.point(index: 0, count: 8, value: 0, maxValue: 100).x - GymTrendChart.bar(index: 0, count: 8, value: 0, maxValue: 100).midX) < 1e-9)
+        #expect(abs(GymTrendChart.point(index: 7, count: 8, value: 0, maxValue: 100).x - GymTrendChart.bar(index: 7, count: 8, value: 0, maxValue: 100).midX) < 1e-9)
         // 값 100/100 → y = padTop
         #expect(abs(GymTrendChart.point(index: 7, count: 8, value: 100, maxValue: 100).y - 14) < 1e-9)
     }

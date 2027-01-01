@@ -34,9 +34,7 @@ struct DayDetailSheet: View {
         .padding(.init(top: 12, leading: 20, bottom: 24, trailing: 20))
         .frame(maxWidth: .infinity)
         .background {
-            UnevenRoundedRectangle(cornerRadii: .init(topLeading: GY.rXl, topTrailing: GY.rXl))
-                .fill(GY.card)
-                .shadow(color: Color(hex: 0x14120E).opacity(0.4), radius: 25, y: -10)
+            SheetSurface()
         }
     }
 

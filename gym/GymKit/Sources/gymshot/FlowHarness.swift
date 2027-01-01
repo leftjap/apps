@@ -125,21 +125,26 @@ enum FlowHarness {
         render(SessionScreenView(model: m), outdir, "flow-05-session-locked-bench")
         m.selectBlock(1)
 
-        print("[5] 유산소 — 트레드밀 (시간·거리 키패드, 페이스)")
+        print("[5] 유산소 — 트레드밀 (시간 키패드)")
         m.addExercise("treadmill")
         check(m.session.blocks[2].sets.count == 1, "유산소 = 단일 세트")
         m.selectBlock(2)
+        m.syncCardioTimer()                    // 세션 화면이 카드가 나온 순간 부르는 경로
+        check(m.currentSet?.timer?.startedAt != nil && m.currentSet?.duration == nil,
+              "카드가 나오면 타이머 시작 (세트 값은 그대로)")
         m.applyKeypad(.duration, value: 25)   // 분 입력 → 초 저장
-        m.applyKeypad(.distance, value: 3.0)
-        check(m.currentSet?.duration == 1500 && m.currentSet?.distance == 3.0, "25분 → 1500초·3km 저장")
-        check(GymSessionLogic.paceText(durationSec: 1500, distanceKm: 3.0) == "8:20/km", "페이스 8:20/km")
+        check(m.currentSet?.duration == 1500 && m.currentSet?.distance == nil, "25분 → 1500초 입력")
         render(SessionScreenView(model: m), outdir, "flow-06-session-cardio")
-        // HomeC "다음" 미리보기 — current=스쿼트(2/4 진행), 다음=[트레드밀 25분·3km]
+        // HomeC "다음" 미리보기 — current=스쿼트(2/4 진행), 다음=[트레드밀 25분]
         let nexts = GymHomeLogic.nextBlockPreviews(session: m.session, custom: m.custom)
-        check(nexts == [GymNextBlockPreview(name: "트레드밀", summary: "25분 · 3km")],
-              "홈 다음 미리보기 = 트레드밀 25분 · 3km (실측 \(nexts))")
+        check(nexts == [GymNextBlockPreview(name: "트레드밀", summary: "25분")],
+              "홈 다음 미리보기 = 트레드밀 25분 (실측 \(nexts))")
         render(HomeScreenView(model: m), outdir, "flow-06b-home-next")
-        m.completeCurrentSet()
+        check(m.commitCardio(), "유산소 25분 저장")
+        check(m.session.blocks[2].sets[0].timer?.startedAt == nil, "저장하면 타이머 정지")
+        m.revertToPreviousSet()
+        check(m.currentSet?.timer?.startedAt != nil && m.currentSet?.duration == 1500, "되돌리면 이어서 재고 입력값 유지")
+        check(m.commitCardio(), "유산소 25분 다시 저장")
         check(m.prMoment == 2, "유산소 완료 — PR 미발화 (0중량 가드)")
         m.finishBlock(at: 2)
 
@@ -151,6 +156,7 @@ enum FlowHarness {
         check(m.session.status == .completed, "완료 처리")
         check(m.session.totalVolume == expectedVol, "총볼륨 \(Int(expectedVol)) (수기 계산 일치)")
         check(m.session.blocks.count == 3, "3종목 보존")
+        check(m.session.blocks.flatMap(\.sets).allSatisfy { $0.timer == nil }, "완료 기록에 타이머 상태 없음")
         check(m.session.blocks[1].sets.count == 2, "스쿼트 미완료 세트 폐기 (4→2)")
         check(m.session.durationMin >= 1, "소요 최소 1분")
         check(m.history.count == 5, "이력 4→5 적재")
@@ -172,7 +178,7 @@ enum FlowHarness {
         let entry = m.dayEntry(today)
         check(entry?.ex.first { $0.n == "벤치프레스" }?.s == "5세트 · 2,738kg", "상세 벤치 5세트·2,738kg")
         check(entry?.ex.first { $0.n == "스쿼트" }?.s == "2세트 · 1,328kg", "상세 스쿼트 2세트·1,328kg")
-        check(entry?.ex.first { $0.n == "트레드밀" }?.s == "25분 · 3km", "상세 트레드밀 25분·3km")
+        check(entry?.ex.first { $0.n == "트레드밀" }?.s == "25분", "상세 트레드밀 25분")
         render(StatsScreenView(model: m, initialTab: .cal, embedScroll: false), outdir, "flow-09-stats-after")
         render(StatsScreenView(model: m, initialTab: .cal, embedScroll: false, initialDetailISO: today),
                outdir, "flow-10-stats-day-detail")

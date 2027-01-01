@@ -37,11 +37,12 @@ public final class CloudStore: ObservableObject {
     }()
 
     // 기존 세션 복원 (재로그인 불필요) — 화이트리스트 외 계정은 즉시 로그아웃 (spec §3).
+    // 기기에 저장된 세션만 본다. auth.user() 는 매번 서버에 물어보므로 신호가 없는 체육관에서 앱을 새로 켜면
+    // 로그인 화면에 막혀 기록을 못 했다. 만료·폐기된 로그인은 이어지는 동기화가 실패로 드러낸다.
     public func restore() async {
-        if let user = try? await client.auth.user() {
-            guard Self.isAllowedEmail(user.email) else { await signOut(); return }
-            ownerID = user.id; signedIn = true; userEmail = user.email
-        }
+        guard let user = client.auth.currentSession?.user else { return }
+        guard Self.isAllowedEmail(user.email) else { await signOut(); return }
+        ownerID = user.id; signedIn = true; userEmail = user.email
     }
 
     // prompt=select_account — Safari 의 기존 구글 세션을 그대로 쓰면 계정 선택 없이 즉시
@@ -138,6 +139,13 @@ public final class CloudStore: ObservableObject {
         let rows = xs.map { PRRow(from: $0, owner: owner) }
         try await withRetry {
             try await client.from("gym_prs").upsert(rows, onConflict: "id").execute()
+        }
+    }
+    public func deletePRs(ids: [String]) async throws {
+        guard let owner = ownerID, !ids.isEmpty else { return }
+        try await withRetry {
+            try await client.from("gym_prs")
+                .delete().eq("user_id", value: owner.uuidString).in("id", values: ids).execute()
         }
     }
     public func fetchPRs() async throws -> [GymPR] {

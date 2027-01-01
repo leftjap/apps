@@ -304,13 +304,15 @@ public enum GymScreens {
         healthySync(m); return m
     }
 
-    // 트레드밀 이번 주 원 모듈 (작업지시서 2026-09-28 §9) — 픽셀 오라클과 같은 데이터, 세 상태.
-    // 오늘 = 2026-09-26(토). 이번 주 월 2.0 · 목 거리 없음 · 금 2.1 = 4.1km 3일,
-    // 지난주 월 1.8 · 금 2.0 · 토 1.8 · 일 1.9 = 7.5km 4일.
-    //   ghost   — 들어온 직후 (입력 없음, 히어로 = 직전 기록 2.1 고스트)
-    //   entered — 2.3 입력, 저장 전 (카드·모듈 변화 없음)
-    //   saved   — 좌 스와이프 저장 (카드·모듈 오늘 칸 채움, 히어로 pine ✓ + "+0.2km 갱신")
+    // 트레드밀 이번 주 시간 모듈. 직전 기록 15분, 오늘 18분 입력·저장 세 상태.
     enum CardioWeekDemoState { case ghost, entered, saved }
+    // 유산소 타이머 (시안 A, 2026-12-30) — 위 화면에 돌고 있는 타이머를 얹는다. 표시 초는 렌더 시각에서 계산된다.
+    @MainActor static func demoCardioTimerModel(_ state: CardioWeekDemoState, elapsedSec: Double) -> GymAppModel {
+        let m = demoCardioWeekModel(state)
+        m.session.blocks[0].sets[0].timer =
+            GymCardioTimer(startedAt: Date().timeIntervalSince1970 * 1000 - elapsedSec * 1000 - 200)
+        return m
+    }
     @MainActor static func demoCardioWeekModel(_ state: CardioWeekDemoState) -> GymAppModel {
         func run(_ d: String, _ km: Double?) -> GymSession {
             var set = GymSet(done: true); set.duration = 900; set.distance = km
@@ -319,8 +321,8 @@ public enum GymScreens {
         }
         let today: GymSet = switch state {
         case .ghost:   GymSet(preset: true)
-        case .entered: GymSet(preset: false, distance: 2.3)
-        case .saved:   GymSet(done: true, preset: false, distance: 2.3)
+        case .entered: GymSet(preset: false, duration: 1080)
+        case .saved:   GymSet(done: true, preset: false, duration: 1080)
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let s = GymSession(id: "cardio-week", date: "2026-09-26", startTime: now - 18 * 60 * 1000,
@@ -465,6 +467,10 @@ public enum GymScreens {
         case "cardio-week-ghost":   return AnyView(SessionScreenView(model: demoCardioWeekModel(.ghost)).frame(width: 375, height: 812))
         case "cardio-week-entered": return AnyView(SessionScreenView(model: demoCardioWeekModel(.entered)).frame(width: 375, height: 812))
         case "cardio-week-saved":   return AnyView(SessionScreenView(model: demoCardioWeekModel(.saved)).frame(width: 375, height: 812))
+        case "cardio-timer-start":   return AnyView(SessionScreenView(model: demoCardioTimerModel(.ghost, elapsedSec: 7)).frame(width: 375, height: 812))
+        case "cardio-timer-running": return AnyView(SessionScreenView(model: demoCardioTimerModel(.ghost, elapsedSec: 724)).frame(width: 375, height: 812))
+        case "cardio-timer-entered": return AnyView(SessionScreenView(model: demoCardioTimerModel(.entered, elapsedSec: 1094)).frame(width: 375, height: 812))
+        case "cardio-timer-hour":    return AnyView(SessionScreenView(model: demoCardioTimerModel(.ghost, elapsedSec: 6129)).frame(width: 375, height: 812))
         case "home-nocardio": return AnyView(HomeScreenView(model: demoNoCardioModel()).frame(width: 375, height: 812))
         case "home-resume":  return AnyView(HomeScreenView(model: demoResumeModel()).frame(width: 375, height: 812))
         // §12 작은 화면(SE 375×667) 컴팩트 레이아웃 — 스크롤 콘텐츠의 자연 높이를 그대로 렌더한다

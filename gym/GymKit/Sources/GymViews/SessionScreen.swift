@@ -15,9 +15,7 @@ struct SessionToolbar: View {
     // 경과 포맷 — <1h: m:ss, ≥1h: h:mm:ss (spec §6-6 "18:42").
     static func fmtElapsed(_ startMillis: Int64?, now: Date) -> String {
         guard let st = startMillis, st > 0 else { return "0:00" }
-        let total = max(0, Int(Int64(now.timeIntervalSince1970 * 1000) - st) / 1000)
-        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+        return GymSessionLogic.clockText(seconds: Int(Int64(now.timeIntervalSince1970 * 1000) - st) / 1000)
     }
 
     func timer(_ t: String) -> some View {
@@ -40,7 +38,9 @@ struct SessionToolbar: View {
             if let displayTime {
                 timer(displayTime)
             } else {
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                // 시작 시각에 맞춘 박자 — 유산소 타이머와 초가 어긋나 보이지 않고 제때 바뀐다.
+                TimelineView(.periodic(from: startMillis.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? .now,
+                                       by: 1)) { ctx in
                     timer(Self.fmtElapsed(startMillis, now: ctx.date))
                 }
             }
@@ -72,6 +72,7 @@ struct SessionHeader: View {
     var recordAmt: Int = 0
     var pulseMoment: Int = 0      // 돌파 1회성 — 누적 숫자 펄스 (topRecordPulse)
     var exSwapMoment: Int = 0     // 종목 전환 1회성 — 이름 스왑 IN (로테이션 확인 신호, 2026-07-23)
+    var showVolume: Bool = true   // 맨몸·유산소만 하는 날은 볼륨이 없다 — "0 / 0kg 0%" 를 그리지 않는다
     var volumeTitle: String = "세션 볼륨"
     @State private var pulsing = false
     @State private var ringPulseOn = false
@@ -116,6 +117,7 @@ struct SessionHeader: View {
                             Text("신기록 +\(Self.amtF.string(from: NSNumber(value: recordAmt)) ?? "\(recordAmt)")kg")
                                 .font(.mono(10.5, 700))
                         }
+                        .lineLimit(1).fixedSize()
                         .foregroundStyle(GY.cloudyDeep)
                         .transition(.offset(y: 6).combined(with: .opacity))
                         .accessibilityIdentifier("session-record-tag")
@@ -136,6 +138,7 @@ struct SessionHeader: View {
                         .contentTransition(.numericText())
                 }
             }
+            .opacity(showVolume ? 1 : 0).accessibilityHidden(!showVolume)   // 높이는 유지 — 아래가 밀리지 않게
         }
         .padding(.horizontal, 24).padding(.top, 10)   // 시안 #6b 581행 padding:10px 24px 0
         .onAppear { startRingPulseIfNeeded(record) }
@@ -178,6 +181,7 @@ public struct SessionScreenView: View {
     var onHome: () -> Void
     @State private var keypad: KeypadContext? = nil
     @State private var addexOpen: Bool
+    @State private var picks: [String] = []    // 첫 화면에서 고른 종목 (누른 순서) — 시작하기 전에는 세션에 넣지 않는다
     @State private var actionTarget: ActionTarget? = nil
     @State private var prPopVisible: Bool
     @State private var prPopRise = false
@@ -296,10 +300,9 @@ public struct SessionScreenView: View {
                 prPopVisible = false; prPopRise = false
             }
         }
-        // 첫 종목 추가로 empty→active 화면이 스왑되면 인라인 시트가 소멸한다 — 오버레이 시트를
-        // 이어서 열어 다중 선택 유지 (PWA session.js:3757 "다중 선택 유지" 정합, 사용자 2026-07-23).
-        .onChange(of: model.session.blocks.isEmpty) { wasEmpty, isEmpty in
-            if wasEmpty && !isEmpty { addexOpen = true }
+        // 종목을 모두 빼면 첫 화면으로 돌아간다 — 열려 있던 추가 시트를 닫지 않으면 같은 목록이 두 겹 뜬다.
+        .onChange(of: model.session.blocks.isEmpty) { _, isEmpty in
+            if isEmpty { addexOpen = false; picks = [] }
         }
         // 표시 종목 전환(레일 탭·종목완료 자동 전환 공통) — 이름 스왑 + 컨텍스트 딥 1회 재생.
         .onChange(of: model.currentExerciseId) { _, _ in
@@ -307,6 +310,11 @@ public struct SessionScreenView: View {
             heroDragX = 0
             guard !reduceMotion else { return }
             exSwapMoment += 1
+        }
+        // 유산소 타이머 — 카드가 화면에 나온 순간 시작하고, 저장·되돌리기·종목 이동에 맞춰 멈추거나 잇는다.
+        // 홈이나 다른 앱에 다녀오는 동안은 이 화면이 불리지 않으므로 계속 돈다.
+        .onChange(of: model.cardioTimerTarget, initial: true) { _, _ in
+            if !GymSnapshot.isActive { model.syncCardioTimer() }
         }
         // 세션 화면을 벗어나면 예약된 안착 진동을 버린다 — 홈에서 울리는 유령 진동 차단 (감사 #10)
         .onDisappear {
@@ -333,7 +341,7 @@ public struct SessionScreenView: View {
     var emptyState: some View {
         VStack(spacing: 0) {
             SessionToolbar(startMillis: nil, onHome: onHome,
-                           onEndLongPress: { actionTarget = .end })
+                           onEndLongPress: onHome)   // 시작 전 — 종료할 것도 지울 것도 없다
             VStack(spacing: 0) {
                 Text("NEW SESSION").font(.mono(11, 600)).tracking(2.2).foregroundStyle(GY.crailDeep)
                 Text("오늘은 어디부터\n시작할까요?")
@@ -342,9 +350,11 @@ public struct SessionScreenView: View {
                     .foregroundStyle(GY.ink1)
                     .padding(.top, 18)
             }
-            .padding(.top, 32).padding(.horizontal, 32)
-            Spacer()
-            AddExerciseSheet(model: model, initialPart: model.lastAddexPart, inline: true)
+            .padding(.top, 32).padding(.bottom, 22).padding(.horizontal, 32)
+            // 한 화면에서 여러 종목을 고르고 아래 버튼으로 시작한다 (2026-12-31 — 첫 종목을 누르는 순간
+            // 화면이 바뀌며 같은 시트가 다시 올라오던 것을 대체). 여러 개를 이어 고르는 동작은 그대로다.
+            AddExerciseSheet(model: model, initialPart: model.lastAddexPart, picks: $picks,
+                             onDone: { model.startWorkout(with: picks) })
         }
     }
 
@@ -383,7 +393,7 @@ public struct SessionScreenView: View {
         }
         let bestPR = model.prs.first { $0.exerciseId == exId && $0.type == .e1rm }
         let best: (top: String, bottom: String)? = kind == .weight && !model.currentIsAssisted
-            ? bestPR.map { ("\(Int($0.weight.rounded()))", "×\($0.reps)") } : nil
+            ? bestPR.map { (Self.fmtW($0.weight), "×\($0.reps)") } : nil
 
         // 히어로 표시 세트 — 커서 세트, 전부 done 이면 마지막 세트.
         let dispSet = model.currentSet ?? sets.last
@@ -412,15 +422,16 @@ public struct SessionScreenView: View {
                           record: topRecord,
                           recordAmt: Int((model.sessionDoneVolume - prevTotal).rounded()),
                           pulseMoment: headerPulseMoment, exSwapMoment: exSwapMoment,
+                          showVolume: sessDenom > 0,
                           volumeTitle: model.session.blocks.contains { GymAssistedLoad.isAssisted($0, custom: model.custom) } ? "일반 볼륨" : "세션 볼륨")
             let revealP = GymSwipeMath.revealProgress(Double(heroDragX))
             // 유산소 이번 주 값 — 2주 카드와 아래 이번 주 원 모듈이 이 값 하나를 같이 쓴다.
             // 저장(done) 세트만 넘긴다: 입력만으로는 바뀌지 않고 좌 스와이프 저장 때 함께 바뀐다 —
             // 근력 카드가 첫 세트 커밋에 채워지는 것과 같은 시점이다 (작업지시서 2026-09-28 §5).
-            // 유산소 원의 채움은 지표와 무관하게 '그날 뛰었나' 이므로 지표는 실앱 기본값(.distance)으로 고정해 읽는다.
+            // 유산소 원의 채움은 지표와 무관하게 '그날 뛰었나' 이므로 지표는 실앱 기본값(.duration)으로 고정해 읽는다.
             let cardioWeek: GymSessionLogic.CardioMetricWeek? = kind == .cardio
                 ? GymSessionLogic.cardioMetricWeek(history: model.metricHistory, todaySets: sets.filter(\.done),
-                                                   exerciseId: exId, metric: .distance, now: model.sessionDay)
+                                                   exerciseId: exId, metric: .duration, now: model.sessionDay)
                 : nil
             // 이 종목 히스토리 카드 (작업지시서 2026-09-17). 카드가 자기 표면을 가지므로
             // 세트바와 사이에 구분선을 두지 않는다. 수평 24 는 홈 카드·세트바와 같은 인셋.
@@ -453,11 +464,11 @@ public struct SessionScreenView: View {
             }
             if !slots.isEmpty && kind != .cardio {
                 PrevRecordBars(slots: slots, best: best, dragP: CGFloat(revealP),
-                               onLongPressSlot: { i in actionTarget = .setRow(i) },
+                               onLongPressSlot: { i in if !locked { actionTarget = .setRow(i) } },
                                showHeader: false)
                     .modifier(ExSwitchDip(trigger: exSwapMoment))
             }
-            if kind != .cardio { Spacer() }
+            if kind != .cardio { Spacer(minLength: 0) }   // 보조 운동은 안내 줄이 더 있어 세로가 빠듯하다
             // 유산소 이번 주 원 — 홈 유산소 카드와 같은 요일 원 + 합계 · 갱신 칩 (작업지시서 2026-09-28).
             // CardioPanel 전체에 식별자 `cardio-card` 가 걸려 있어 그 안에 두면 모듈 식별자가 덮이므로
             // 패널 밖에 둔다. 기록이 없어도 항상 그린다 — 저장 순간 나타나며 히어로를 밀지 않도록.
@@ -468,12 +479,12 @@ public struct SessionScreenView: View {
                     .modifier(ExSwitchDip(trigger: exSwapMoment))
             }
             if kind == .cardio {
-                // 유산소 — 거리 하나만, 좌 스와이프 저장·우 스와이프 되돌리기 (사용자 2026-09-26).
+                // 유산소 — 시간만 입력, 좌 스와이프 저장·우 스와이프 되돌리기.
                 // 이번 주 원 모듈 아래 남은 높이를 카드가 전부 쓴다.
                 CardioPanel(history: model.metricHistory, set: dispSet,
                             exerciseId: exId, locked: locked,
-                            onKeypad: { openKeypad(.distance) },
-                            onSetValue: { v in model.applyKeypad(.distance, value: v) },
+                            onKeypad: { openKeypad(.duration) },
+                            onSetValue: { v in model.applyKeypad(.duration, value: v) },
                             onCommit: { model.commitCardio() },
                             onRevert: { model.revertToPreviousSet() })
                     .modifier(ExSwitchDip(trigger: exSwapMoment))
@@ -556,11 +567,11 @@ public struct SessionScreenView: View {
                     }
                 })
             }
-            if kind != .cardio { Spacer() }
+            if kind != .cardio { Spacer(minLength: 0) }
             if kind != .cardio {   // 유산소는 볼륨 링 없음 (§6-4)
                 VStack(spacing: 4) {
                     if model.currentIsAssisted {
-                        Text("보조 운동 추정 볼륨").font(.sans(10.5, 500)).foregroundStyle(GY.ink4)
+                        Text("보조 운동 추정 볼륨 · 기구에 따라 실제 부하는 다를 수 있습니다").font(.sans(10.5, 500)).foregroundStyle(GY.ink4)
                             .accessibilityIdentifier("assisted-volume-label")
                     }
                     ExerciseVolumeRing(
@@ -568,6 +579,8 @@ public struct SessionScreenView: View {
                         curVol: blockDone, totVol: Self.fmt(exDenom),
                         exOver: prevExVol > 0 && blockDone >= prevExVol,
                         over: ov, burstMoment: burstMoment)
+                        .opacity(exDenom > 0 ? 1 : 0)   // 무게가 없는 운동 — "0 / 0kg 0%" 대신 자리만 둔다
+                        .accessibilityHidden(exDenom <= 0)
                 }
             }
             // 레일 순서 = [완료(완료순) 좌측 · 현재·미완료는 삽입 순서 유지] (2026-07-24).
@@ -701,8 +714,9 @@ public struct SessionScreenView: View {
         switch field {
         case .weight:   return set?.weight
         case .reps:     return set?.reps.map(Double.init)
-        case .duration: return set?.duration.map { ($0 / 60).rounded() }
-                            ?? prevRun.map { ($0.durationSec / 60).rounded() }
+        case .duration:
+            let r = GymSessionLogic.cardioReading(set, refDurationSec: prevRun?.durationSec, now: nowMs)
+            return r.source == .empty ? nil : (r.seconds / 60).rounded()
         case .distance: return set?.distance ?? prevRun?.distanceKm
         case .speed:    return set?.speed ?? prevRun?.speed
         case .incline:  return set?.incline ?? prevRun?.incline
@@ -716,14 +730,18 @@ public struct SessionScreenView: View {
         guard let exId = model.currentBlock?.exerciseId else { return [] }
         return GymSessionLogic.recentCardioRuns(history: model.metricHistory, exerciseId: exId, limit: 1)
     }
+    private var nowMs: Double { Date().timeIntervalSince1970 * 1000 }
     func openKeypad(_ field: GymAppModel.KeypadField, setIdx: Int? = nil) {
         guard !model.currentBlockLocked else { return }
+        let fromTimer = field == .duration && GymSessionLogic.cardioReading(
+            model.currentSet, refDurationSec: nil, now: nowMs).source == .timer
         let pre = prefillValue(field, setIdx: setIdx)
         keypad = KeypadContext(field: field,
                                buffer: pre.map { Self.fmtW($0) } ?? "",
                                fresh: pre != nil,
                                pairHidesWeight: model.currentCardKind == .bodyweight,
-                               setIdx: setIdx, weightLabel: model.currentIsAssisted ? "보조 중량" : "무게")
+                               setIdx: setIdx, fromTimer: fromTimer,
+                               weightLabel: model.currentIsAssisted ? "보조 중량" : "무게")
     }
     func switchKeypadMode(_ field: GymAppModel.KeypadField) {
         guard var kp = keypad, kp.field != field else { return }
@@ -731,7 +749,7 @@ public struct SessionScreenView: View {
         // 버퍼를 새 필드 프리필로 덮어쓰기만 하면 앞 필드 값이 사라진다 (실기기 9/24: 거리 → [시간]
         // → 완료 에서 거리 소실, 무게↔횟수도 같음). 미리 채워진 직전 값도 저장한다: 완료가 그 값을
         // 저장하는데 전환만 버리면, 직전과 같은 거리를 뛴 날 떠 있는 값을 믿고 넘어간 기록이 사라진다.
-        if let v = Double(kp.buffer), v >= 0 {
+        if let v = kp.value, v >= 0 {
             model.applyKeypad(kp.field, value: v, setIdx: kp.setIdx)
         }
         let pre = prefillValue(field, setIdx: kp.setIdx)
@@ -750,7 +768,11 @@ public struct SessionScreenView: View {
     // 완료/배경 탭 — buf 파싱 유효 시 적용, 아니면 단순 닫기 (applyKeypadValue 정합).
     func keypadDone() {
         defer { keypad = nil }
-        guard let kp = keypad, let v = Double(kp.buffer), v >= 0 else { return }
+        guard let kp = keypad, let v = kp.value, v >= 0 else { return }
+        // 저장된 시간은 초 단위다 — 열어만 보고 닫았는데 화면의 분 값으로 반올림되지 않게 한다.
+        if kp.field == .duration, kp.fresh, (model.currentSet ?? model.currentBlock?.sets.last)?.duration != nil { return }
+        // 뛰다가 숫자를 잘못 건드리고 닫았을 때 그 순간의 타이머 값으로 굳지 않게 한다.
+        if kp.fromTimer && kp.fresh { return }
         model.applyKeypad(kp.field, value: v, setIdx: kp.setIdx)
     }
 
@@ -758,18 +780,17 @@ public struct SessionScreenView: View {
         // 슬라이드업 (mock translateY(100%)→0 200ms ease + 백드롭 페이드)
         ZStack(alignment: .bottom) {
             if keypad != nil {
-                Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                    .contentShape(Rectangle())
-                    .onTapGesture { keypadDone() }   // 배경 탭 = 적용 (PWA backdrop apply)
-                    .transition(.opacity)
-                // 유산소 필드 — 세그 대신 타이틀 (bare, 체중 키패드 패턴). 트레드밀은 거리만 받는다 (2026-09-26)
+                SheetBackdrop(onTap: { keypadDone() })   // 배경 탭 = 적용 (PWA backdrop apply)
+                // 유산소 필드 — 세그 대신 타이틀 (bare, 체중 키패드 패턴).
                 let bareTitle: String? = switch keypad!.field {
                 case .distance: "거리"; case .duration: "시간"
                 case .speed: "평균 속도"; case .incline: "평균 경사"; case .calories: "칼로리"
                 default: nil
                 }
                 KeypadSheet(ctx: keypad!,
-                            refValue: prefillValue(keypad!.field, setIdx: keypad!.setIdx).map { Self.fmtW($0) },
+                            refValue: (keypad!.fromTimer
+                                ? cardioRuns.last.flatMap { $0.durationSec > 0 ? ($0.durationSec / 60).rounded() : nil }
+                                : prefillValue(keypad!.field, setIdx: keypad!.setIdx)).map { Self.fmtW($0) },
                             bare: bareTitle != nil,
                             title: bareTitle,
                             onKey: { k in if keypad != nil { KeypadBuffer.apply(k, to: &keypad!) } },
@@ -789,10 +810,7 @@ public struct SessionScreenView: View {
     var dayDetailOverlay: some View {
         ZStack(alignment: .bottom) {
             if let iso = detailISO {
-                Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                    .contentShape(Rectangle())
-                    .onTapGesture { detailISO = nil }
-                    .transition(.opacity)
+                SheetBackdrop(onTap: { detailISO = nil })
                 DayDetailSheet(iso: iso, entry: model.dayEntry(iso),
                                onDelete: { detailISO = nil }, onCancel: { detailISO = nil })
                     .transition(.move(edge: .bottom))
@@ -804,11 +822,8 @@ public struct SessionScreenView: View {
     var addexOverlay: some View {
         ZStack(alignment: .bottom) {
             if addexOpen {
-                Color(oklch: 0.22, 0.008, 60).opacity(0.32)
-                    .contentShape(Rectangle())
-                    .onTapGesture { addexOpen = false }
-                    .transition(.opacity)
-                AddExerciseSheet(model: model, initialPart: model.lastAddexPart)
+                SheetBackdrop(opacity: 0.32, onTap: { addexOpen = false })
+                AddExerciseSheet(model: model, initialPart: model.lastAddexPart, onDone: { addexOpen = false })
                     .transition(.move(edge: .bottom))
             }
         }
@@ -834,7 +849,8 @@ public struct SessionScreenView: View {
             return ("\(i + 1)세트", [.init(id: "edit", label: "수정"),
                                      .init(id: "delete", label: "삭제", danger: true)])
         case .end:
-            return ("세션", [.init(id: "finish", label: "종료"),
+            return (model.hasSavableRecord ? "세션" : "완료한 기록이 없어 저장되지 않습니다",
+                    [.init(id: "finish", label: "종료"),
                             .init(id: "discard", label: "세션 삭제", danger: true)])
         }
     }
@@ -848,12 +864,12 @@ public struct SessionScreenView: View {
             case "delete":
                 guard model.session.blocks.indices.contains(i) else { return }
                 model.removeExercise(model.session.blocks[i].exerciseId)
-            case "edit": model.selectBlock(i)
+            case "edit": model.reopenBlock(at: i)
             default: break
             }
         case .setRow(let i):
             switch id {
-            case "edit": openKeypad(.weight, setIdx: i)
+            case "edit": openKeypad(model.currentCardKind == .bodyweight ? .reps : .weight, setIdx: i)
             case "delete": model.removeSet(blockIdx: model.currentBlockIdx, setIdx: i)
             default: break
             }
@@ -870,10 +886,7 @@ public struct SessionScreenView: View {
         ZStack(alignment: .bottom) {
             if let target = actionTarget {
                 let spec = actionSheetSpec(target)
-                Color(oklch: 0.22, 0.008, 60).opacity(0.42)
-                    .contentShape(Rectangle())
-                    .onTapGesture { actionTarget = nil }
-                    .transition(.opacity)
+                SheetBackdrop(onTap: { actionTarget = nil })
                 GymActionSheet(title: spec.title, items: spec.items,
                                onSelect: { handleAction($0, target: target) },
                                onCancel: { actionTarget = nil })

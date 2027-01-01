@@ -49,7 +49,7 @@ final class GymSwipeFrameUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["NEW SESSION"].waitForExistence(timeout: 15))
         app.buttons["코어"].tap()
         app.buttons["addex-hanging_leg_raise"].tap()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        app.finishPickingExercises()
         let hero = app.staticTexts["hero-reps"]
         XCTAssertTrue(hero.waitForExistence(timeout: 5))
         checkInterruptedDrags(app, hero: hero)
