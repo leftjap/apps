@@ -16,6 +16,7 @@ import { Sync } from '../db/sync.js';
 import { sameInstant } from '../db/merge.js';
 import { supabase } from '../services/supabase.js';
 import { htmlToText, charCount, charsToSheets, countedChars } from './entryVolume.js';
+import { displayNumber, nextNaviNumber } from './entryNumber.js';
 
 export { charCount, charsToSheets, countedChars } from './entryVolume.js';
 
@@ -122,14 +123,16 @@ export function formatMetaTime(iso, now = new Date()) {
  *  - 정렬: created_at asc (옛 글 #1, 최신 글 #N)
  *  - allRows 에 없는 row (새 글 작성 중 아직 add 전) → max + 1
  *  - 삭제 시 번호 변동 허용 (동적 계산, DB 컬럼 없음)
+ *  - 네비는 해마다 #1 부터 다시 센다 (entryNumber.js)
  */
-export function computeEntryNumber(rowId, kind, allRows, userId) {
+export function computeEntryNumber(rowId, kind, allRows, userId, now = new Date()) {
   if (!userId || !Array.isArray(allRows)) return null;
   // 1차: DB 영구 일련번호 (0023 마이그). 안정 → deep link `#/navi/79` 가 영원히 같은 글.
   const row = allRows.find((r) => r.id === rowId);
-  if (row && row.kind_number != null) return row.kind_number;
+  if (row && row.kind_number != null) return displayNumber(row, allRows);
   // 2차 (fallback): 옛 row 가 kind_number 없는 경우 (sync 전 등) — 동적 계산.
   const isNaviGroup = kind === 'navi' || kind === 'soyoun_navi';
+  if (!row && isNaviGroup) return nextNaviNumber(userId, allRows, now);
   const filtered = allRows.filter((r) => {
     if (r.deleted_at) return false;
     if (r.owner_id !== userId) return false;
@@ -2574,6 +2577,7 @@ let _activeMainView = 'article';
 let _listViewKind = null;
 let _listViewFilter = 'all';
 let _listViewRows = null;
+let _listViewAllRows = null;
 
 export function getActiveMainView() {
   return _activeMainView;
@@ -2678,7 +2682,7 @@ export function renderListView(kind, rows, doc = document, opts = {}) {
   const partnerName = PARTNER_NAME_BY_USER_ID[userId] || '소연';
   const partnerChipLabel = `${partnerName}${hasBatchim(partnerName) ? '이' : '가'} 공유한 글`;
   const rowsHtml = filtered.map((r) => {
-    const num = r.kind_number != null ? String(r.kind_number) : (r.id || '').toString().slice(0, 4).toUpperCase();
+    const num = r.kind_number != null ? String(displayNumber(r, opts.allRows || rows)) : (r.id || '').toString().slice(0, 4).toUpperCase();
     const partnerShared = isPartnerRow(r, userId) && r.is_shared;
     const meta = `${fmtDate(r.created_at)} <span class="sep">·</span> ${countWords(r.content)}단어 <span class="sep">·</span> ${charsToSheets(countedChars(r))}매`;
     return `
@@ -2719,15 +2723,25 @@ export function renderListView(kind, rows, doc = document, opts = {}) {
   return true;
 }
 
+/** 네비 번호 계산용 — 삭제된 글까지 포함한 전체 행. 못 읽으면 null (목록 행만으로 계산). */
+async function fetchAllRowsForNumber() {
+  try {
+    return await globalThis.todayDB.entries.toArray();
+  } catch (_) {
+    return null;
+  }
+}
+
 export async function enterListView(kind, doc = document) {
   if (!WRITING_KINDS_FOR_LIST.includes(kind)) return false;
   try {
     const rows = await fetchEntriesForCategory(kind);
     _listViewKind = kind;
     _listViewRows = rows;
+    _listViewAllRows = await fetchAllRowsForNumber();
     _listViewFilter = 'all';
     _activeMainView = 'list';
-    renderListView(kind, rows, doc);
+    renderListView(kind, rows, doc, { allRows: _listViewAllRows });
     buildListBreadcrumbExtra(doc);
     // 대화 패널은 comments.js article observer 가 article 부재 감지 → 자동 숨김 (리디자인 §4)
     return true;
@@ -2741,6 +2755,7 @@ export function exitListView(doc = document) {
   _activeMainView = 'article';
   _listViewKind = null;
   _listViewRows = null;
+  _listViewAllRows = null;
   removeListBreadcrumbExtra(doc);
 }
 
@@ -2759,7 +2774,7 @@ function installListViewClickHandler() {
     const chipBtn = e.target.closest?.('.doc-list__chip[data-list-filter]');
     if (chipBtn && _activeMainView === 'list' && _listViewRows) {
       _listViewFilter = chipBtn.dataset.listFilter || 'all';
-      renderListView(_listViewKind, _listViewRows, document, { filter: _listViewFilter });
+      renderListView(_listViewKind, _listViewRows, document, { filter: _listViewFilter, allRows: _listViewAllRows });
       return;
     }
     const row = e.target.closest?.('.doc-list__row[data-doc-id]');
@@ -2909,7 +2924,8 @@ export async function refreshAfterSync(doc = (typeof document !== 'undefined' ? 
     const list = await fetchEntriesForCategory(kind);
     if (_activeMainView === 'list') {
       _listViewRows = list;
-      renderListView(kind, list, doc, { filter: _listViewFilter });
+      _listViewAllRows = await fetchAllRowsForNumber();
+      renderListView(kind, list, doc, { filter: _listViewFilter, allRows: _listViewAllRows });
       if (list.length > 0) await renderRecentsFromRows(kind, list, doc);
       return;
     }

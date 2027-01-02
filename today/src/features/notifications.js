@@ -18,6 +18,7 @@
  */
 import { Queries } from '../db/queries.js';
 import { Entries } from './entries.js';
+import { displayNumber } from './entryNumber.js';
 import { Sync } from '../db/sync.js';
 
 let _currentUser = null;
@@ -243,12 +244,12 @@ export function groupNotifsByEntry(notifs) {
   return [...groups.values()].sort((a, b) => (b.latest_at || '').localeCompare(a.latest_at || ''));
 }
 
-/** 그룹 카드 HTML — head(글 제목 + #kind_number) + N개 stack-row. entryRow 없으면 폴백. */
-export function buildNotifGroupHtml(group, entryRow, now = new Date()) {
+/** 그룹 카드 HTML — head(글 제목 + #번호) + N개 stack-row. entryRow 없으면 폴백. allRows 는 네비의 연도별 번호 계산용. */
+export function buildNotifGroupHtml(group, entryRow, now = new Date(), allRows = null) {
   const entryId = escapeHtml(group.entry_id || '');
   const title = escapeHtml(entryRow?.title || '(글)');
   const num = entryRow?.kind_number != null
-    ? `<span class="notif-dropdown__group-num">#${escapeHtml(String(entryRow.kind_number))}</span>`
+    ? `<span class="notif-dropdown__group-num">#${escapeHtml(String(allRows ? displayNumber(entryRow, allRows) : entryRow.kind_number))}</span>`
     : '';
   const rows = group.notifs.map((n) => buildNotifRowHtml(n, now)).join('');
   return `<div class="notif-dropdown__group" data-entry-id="${entryId}"><button class="notif-dropdown__group-head" data-entry-id="${entryId}" type="button"><span class="notif-dropdown__group-title">${title}</span>${num}</button>${rows}</div>`;
@@ -455,8 +456,9 @@ export async function renderNotifDropdown(notifs, doc = document) {
       ? Queries.getEntry(g.entry_id).catch(() => null)
       : Promise.resolve(null))),
   );
+  const allRows = await Promise.resolve(globalThis.todayDB?.entries?.toArray?.()).catch(() => null);
   const now = new Date();
-  list.innerHTML = groups.map((g, i) => buildNotifGroupHtml(g, entryRows[i], now)).join('');
+  list.innerHTML = groups.map((g, i) => buildNotifGroupHtml(g, entryRows[i], now, allRows)).join('');
   return true;
 }
 
