@@ -837,6 +837,7 @@ async function _saveArticleNow(article, user, kind) {
       article.dataset.entryId = row.id;
       if (article.dataset.entryKind !== row.kind) article.dataset.entryKind = row.kind;
       article.dataset.shareUrl = buildEntryShareUrl(row) || '';
+      if (typeof document !== 'undefined') refreshNewDocNumber(article, row.kind).catch(() => {});
       if (row?.id) {
         _selfSaveInflight.set(row.id, (_selfSaveInflight.get(row.id) || 0) + 1);
       }
@@ -1443,6 +1444,25 @@ function installNewDocHandler() {
 }
 
 /**
+ * 새 글의 제목 칸·crumb 번호를 다시 맞춘다. 본문은 건드리지 않는다.
+ * 새 글을 열 때, 첫 저장으로 번호가 정해졌을 때, 다른 기기의 글이 동기화됐을 때 부른다.
+ */
+async function refreshNewDocNumber(article, kind, doc = document) {
+  const userId = _currentUser?.id;
+  if (!article || !userId || !kind) return;
+  const all = await fetchAllRowsForNumber();
+  // 읽는 동안 다른 글로 옮겼으면 그 화면의 번호를 덮지 않는다.
+  if (!all || doc.querySelector?.('#mainView article.doc') !== article) return;
+  const n = computeEntryNumber(article.dataset.entryId, kind, all, userId);
+  if (n == null) return;
+  const h1 = article.querySelector?.('.doc__h1');
+  if (h1) h1.dataset.emptyTitle = `#${n} 제목 없음`;
+  const numEl = doc.querySelector?.('.crumb__num-val');
+  if (numEl) numEl.textContent = String(n);
+  doc.querySelector?.('.crumb__num')?.classList?.remove('is-empty');
+}
+
+/**
  * mocks newDoc (L4669-4691) 가 그린 article 의 본문 `<p class="doc__p">` 영역을
  * contenteditable `<div class="doc__body">` 로 wrap. 이미 wrap 됐으면 no-op.
  * 임시 entryId `new-<ts>` 마킹 — saveArticle 의 createEntry 분기 트리거.
@@ -1486,22 +1506,7 @@ export function wrapNewArticle(doc = document) {
   if (doc.body) doc.body.dataset.docReadonly = '';
   // 새 글 placeholder + crumb #N — 본인 카테고리 다음 번호 동적 계산 (사용자 요청 2026-05-12).
   // mocks fixture totalCount stub (#1337) 대신 computeEntryNumber 사용.
-  const h1 = article.querySelector?.('.doc__h1');
-  const numEl = doc.querySelector?.('.crumb__num-val');
-  const numContainer = doc.querySelector?.('.crumb__num');
-  const userId = _currentUser?.id;
-  const db = globalThis.todayDB;
-  const kindForNum = getCurrentKind(doc);
-  if (userId && db?.entries && kindForNum) {
-    db.entries.toArray().then((all) => {
-      const next = computeEntryNumber('__new__', kindForNum, all, userId);
-      if (next != null) {
-        if (h1) h1.dataset.emptyTitle = `#${next} 제목 없음`;
-        if (numEl) numEl.textContent = String(next);
-        numContainer?.classList?.remove('is-empty');
-      }
-    }).catch(() => {});
-  }
+  refreshNewDocNumber(article, getCurrentKind(doc), doc);
   return true;
 }
 
@@ -2735,10 +2740,10 @@ async function fetchAllRowsForNumber() {
 export async function enterListView(kind, doc = document) {
   if (!WRITING_KINDS_FOR_LIST.includes(kind)) return false;
   try {
-    const rows = await fetchEntriesForCategory(kind);
+    const [rows, allRows] = await Promise.all([fetchEntriesForCategory(kind), fetchAllRowsForNumber()]);
     _listViewKind = kind;
     _listViewRows = rows;
-    _listViewAllRows = await fetchAllRowsForNumber();
+    _listViewAllRows = allRows;
     _listViewFilter = 'all';
     _activeMainView = 'list';
     renderListView(kind, rows, doc, { allRows: _listViewAllRows });
@@ -2921,10 +2926,11 @@ export async function refreshAfterSync(doc = (typeof document !== 'undefined' ? 
   const kind = getCurrentKind(doc);
   if (!kind || kind === 'expense' || !Queries.ENTRY_KINDS.includes(kind)) return;
   try {
-    const list = await fetchEntriesForCategory(kind);
+    // 둘 다 읽은 뒤에 화면 상태를 본다 — 확인과 그리기 사이에 await 가 있으면 새로 연 글을 목록이 덮는다.
+    const [list, allRows] = await Promise.all([fetchEntriesForCategory(kind), fetchAllRowsForNumber()]);
     if (_activeMainView === 'list') {
       _listViewRows = list;
-      _listViewAllRows = await fetchAllRowsForNumber();
+      _listViewAllRows = allRows;
       renderListView(kind, list, doc, { filter: _listViewFilter, allRows: _listViewAllRows });
       if (list.length > 0) await renderRecentsFromRows(kind, list, doc);
       return;
@@ -2940,7 +2946,11 @@ export async function refreshAfterSync(doc = (typeof document !== 'undefined' ? 
     const isRealOpen = Boolean(open && openId && !openId.startsWith('entry-fixture-'));
     if (isRealOpen) {
       // 새 글 작성 중이거나 편집·조합 중이면 화면 유지
-      if (openId.startsWith('new-') || isEditorDirty(open) || isComposing(open)) return;
+      if (openId.startsWith('new-')) {
+        await refreshNewDocNumber(open, open.dataset.entryKind || kind, doc);
+        return;
+      }
+      if (isEditorDirty(open) || isComposing(open)) return;
       const fresh = await Queries.getEntry(openId);
       if (fresh && !fresh.deleted_at) {
         renderDocFromRow(fresh, doc);
